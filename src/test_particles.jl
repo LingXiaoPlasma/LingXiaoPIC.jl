@@ -19,12 +19,13 @@ mutable struct TestParticleTracker
     qom::Float64
     relativistic::Bool
     pbc::ParticleBCConfig
-    pc::AMReX.JlParticleContainer
+    pc::AMReX.JlParticleContainerAllocated
     next_id::Int64
     record_history::Bool
     trajectories::Dict{Int64, Vector{TestParticleState}}
     time::Float64
     step::Int
+    timer::TimerOutput
 end
 
 function TestParticleTracker(
@@ -40,7 +41,7 @@ function TestParticleTracker(
     return TestParticleTracker(
         grid, charge, mass, qom, relativistic, pbc, pc,
         Int64(1), record_history, Dict{Int64, Vector{TestParticleState}}(),
-        0.0, 0
+        0.0, 0, TimerOutput("FLEKS TestParticles")
     )
 end
 
@@ -193,9 +194,10 @@ function step_test_particles!(
     tracker::TestParticleTracker, dt::Float64;
     node_E::Union{Nothing, AbstractVector{<:AMReX.JlMultiFab}}=nothing,
     node_B::Union{Nothing, AbstractVector{<:AMReX.JlMultiFab}}=nothing,
-    E_fn::Union{Nothing, Function}=nothing,
-    B_fn::Union{Nothing, Function}=nothing
-)
+    E_fn::FE=nothing,
+    B_fn::FB=nothing
+) where {FE, FB}
+    @timeit tracker.timer "step_test_particles!" begin
     grid = tracker.grid
     nlev = n_levels(grid)
     qdto2mc = tracker.qom * 0.5 * dt
@@ -321,8 +323,9 @@ function step_test_particles!(
         end
     end
 
-    AMReX.redistribute!(tracker.pc)
-    tracker.time = t_new
-    tracker.step += 1
+        AMReX.redistribute!(tracker.pc)
+        tracker.time = t_new
+        tracker.step += 1
+    end
     return nothing
 end

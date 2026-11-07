@@ -45,19 +45,23 @@ function split_particles!(
             wpv = AMReX.tile_real_vec(sp.pc, lev, gidx, tidx, iwp_)
             supv = AMReX.tile_int_vec(sp.pc, lev, gidx, tidx, isupID_)
 
-            # Bin active particle indices by cell (i, j, k)
-            cell_bins = Dict{Tuple{Int, Int, Int}, Vector{Int}}()
-            for p in 1:np
+            # Bin active particle indices by cell (i, j, k) using a flat cell-linked-list
+            rx, ry, rz = AMReX.bounds(vbx)
+            cell_head = OffsetArray(zeros(Int, length(rx), length(ry), length(rz)), rx, ry, rz)
+            p_next = zeros(Int, np)
+            @inbounds for p in 1:np
                 if !AMReX.is_valid_idcpu(idv[p])
                     continue
                 end
-                ci = unsafe_trunc(Int, floor((pxv[p] - plo[1]) * inv_dx[1]))
-                cj = unsafe_trunc(Int, floor((pyv[p] - plo[2]) * inv_dx[2]))
-                ck = is_fake_2d ? 0 : unsafe_trunc(Int, floor((pzv[p] - plo[3]) * inv_dx[3]))
-                bin = get!(cell_bins, (ci, cj, ck), Int[])
-                push!(bin, p)
+                ci = clamp(unsafe_trunc(Int, floor((pxv[p] - plo[1]) * inv_dx[1])), first(rx), last(rx))
+                cj = clamp(unsafe_trunc(Int, floor((pyv[p] - plo[2]) * inv_dx[2])), first(ry), last(ry))
+                ck = is_fake_2d ? 0 : clamp(unsafe_trunc(Int, floor((pzv[p] - plo[3]) * inv_dx[3])), first(rz), last(rz))
+                p_next[p] = cell_head[ci, cj, ck]
+                cell_head[ci, cj, ck] = p
             end
 
+            p_indices = Int[]
+            sizehint!(p_indices, 64)
             new_idcpu = UInt64[]
             new_px = Float64[]
             new_py = Float64[]
@@ -68,11 +72,18 @@ function split_particles!(
             new_wp = Float64[]
             new_sup = Int32[]
 
-            for ((ci, cj, ck), p_indices) in cell_bins
-                ncell = length(p_indices)
-                if ncell == 0
+            for ck in rz, cj in ry, ci in rx
+                head = cell_head[ci, cj, ck]
+                if head == 0
                     continue
                 end
+                empty!(p_indices)
+                curr = head
+                while curr != 0
+                    push!(p_indices, curr)
+                    curr = p_next[curr]
+                end
+                ncell = length(p_indices)
                 total_abs_q = sum(abs(qpv[p]) for p in p_indices)
                 target_q = total_abs_q / max(1, ppc_target)
                 q_thresh = cfg.split_limit * target_q
@@ -308,19 +319,33 @@ function merge_particles!(
             vpv = AMReX.tile_real_vec(sp.pc, lev, gidx, tidx, ivp_)
             wpv = AMReX.tile_real_vec(sp.pc, lev, gidx, tidx, iwp_)
 
-            cell_bins = Dict{Tuple{Int, Int, Int}, Vector{Int}}()
-            for p in 1:np
+            rx, ry, rz = AMReX.bounds(vbx)
+            cell_head = OffsetArray(zeros(Int, length(rx), length(ry), length(rz)), rx, ry, rz)
+            p_next = zeros(Int, np)
+            @inbounds for p in 1:np
                 if !AMReX.is_valid_idcpu(idv[p])
                     continue
                 end
-                ci = unsafe_trunc(Int, floor((pxv[p] - plo[1]) * inv_dx[1]))
-                cj = unsafe_trunc(Int, floor((pyv[p] - plo[2]) * inv_dx[2]))
-                ck = is_fake_2d ? 0 : unsafe_trunc(Int, floor((pzv[p] - plo[3]) * inv_dx[3]))
-                bin = get!(cell_bins, (ci, cj, ck), Int[])
-                push!(bin, p)
+                ci = clamp(unsafe_trunc(Int, floor((pxv[p] - plo[1]) * inv_dx[1])), first(rx), last(rx))
+                cj = clamp(unsafe_trunc(Int, floor((pyv[p] - plo[2]) * inv_dx[2])), first(ry), last(ry))
+                ck = is_fake_2d ? 0 : clamp(unsafe_trunc(Int, floor((pzv[p] - plo[3]) * inv_dx[3])), first(rz), last(rz))
+                p_next[p] = cell_head[ci, cj, ck]
+                cell_head[ci, cj, ck] = p
             end
 
-            for (_, p_indices) in cell_bins
+            p_indices = Int[]
+            sizehint!(p_indices, 64)
+            for ck in rz, cj in ry, ci in rx
+                head = cell_head[ci, cj, ck]
+                if head == 0
+                    continue
+                end
+                empty!(p_indices)
+                curr = head
+                while curr != 0
+                    push!(p_indices, curr)
+                    curr = p_next[curr]
+                end
                 if length(p_indices) <= max_cell_p
                     continue
                 end

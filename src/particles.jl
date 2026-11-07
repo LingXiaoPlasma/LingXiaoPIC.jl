@@ -46,7 +46,7 @@ mutable struct PicParticles
     mass::Float64
     qom::Float64
     qom_sign::Float64
-    pc::AMReX.JlParticleContainer
+    pc::AMReX.JlParticleContainerAllocated
     next_id::Int64
     backups::Dict{Tuple{Int, Int, Int}, ParticleTileBackup}
 end
@@ -163,10 +163,10 @@ Populate `sp` across all unrefined cells on all AMR levels.
 """
 function init_particles_maxwellian!(
     sp::PicParticles, grid::FLEKSGrid;
-    density_fn=nothing, u_bulk_fn=nothing, u_th_fn=nothing,
-    weight_mod_fn=nothing, rng::AbstractRNG=Random.default_rng(),
+    density_fn::FD=nothing, u_bulk_fn::FU=nothing, u_th_fn::FT=nothing,
+    weight_mod_fn::FW=nothing, rng::AbstractRNG=Random.default_rng(),
     random_pos::Bool=false
-)
+) where {FD, FU, FT, FW}
     nlev = n_levels(grid)
     ppc = sp.config.ppc
     nx_p = ppc[1]
@@ -384,10 +384,29 @@ function restore_particles_from_pc!(sp::PicParticles, grid::FLEKSGrid)
     return nothing
 end
 
+@inline function _esirkepov_1d(x0_d::Float64, x1_d::Float64, plo_d::Float64, inv_dx_d::Float64)
+    s0 = (x0_d - plo_d) * inv_dx_d
+    s1 = (x1_d - plo_d) * inv_dx_d
+    i0 = unsafe_trunc(Int, floor(s0))
+    i1 = unsafe_trunc(Int, floor(s1))
+    di = i1 - i0
+    if abs(di) > 1
+        return (false, 0, 0, (0.0, 0.0, 0.0), (0.0, 0.0, 0.0))
+    end
+    b = min(i0, i1)
+    nd = 2 + abs(di)
+    f0 = s0 - i0
+    f1 = s1 - i1
+    s0_t = i0 == b ? (1.0 - f0, f0, 0.0) : (0.0, 1.0 - f0, f0)
+    s1_t = i1 == b ? (1.0 - f1, f1, 0.0) : (0.0, 1.0 - f1, f1)
+    ds_t = (s1_t[1] - s0_t[1], s1_t[2] - s0_t[2], s1_t[3] - s0_t[3])
+    return (true, b, nd, s0_t, ds_t)
+end
+
 """
     deposit_esirkepov!(j_arr, x0, x1, q, v_out, plo, inv_dx, dx, inv_dt, inv_vol, is_fake_2d)
 
-Charge-conserving Esirkepov current deposition matching `ParticlesMover.cpp`.
+Charge-conserving Esirkepov current deposition matching `ParticlesMover.cpp` (zero-allocation).
 """
 @inline function deposit_esirkepov!(
     j_arr, x0::NTuple{3, Float64}, x1::NTuple{3, Float64},
@@ -395,63 +414,47 @@ Charge-conserving Esirkepov current deposition matching `ParticlesMover.cpp`.
     plo::NTuple{3, Float64}, inv_dx::NTuple{3, Float64}, dx::NTuple{3, Float64},
     inv_dt::Float64, inv_vol::Float64, is_fake_2d::Bool
 )::Bool
-    ndim = is_fake_2d ? 2 : 3
-    base1, base2, base3 = 0, 0, 0
-    n1, n2, n3 = 1, 1, 1
-    S0 = zeros(Float64, 3, 3)
-    DS = zeros(Float64, 3, 3)
+    ok1, base1, n1, S0_1, DS_1 = _esirkepov_1d(x0[1], x1[1], plo[1], inv_dx[1])
+    ok1 || return false
+    ok2, base2, n2, S0_2, DS_2 = _esirkepov_1d(x0[2], x1[2], plo[2], inv_dx[2])
+    ok2 || return false
 
-    for d in 1:3
-        if d > ndim
-            S0[d, 1] = 1.0
-            continue
-        end
-        s0 = (x0[d] - plo[d]) * inv_dx[d]
-        s1 = (x1[d] - plo[d]) * inv_dx[d]
-        i0 = unsafe_trunc(Int, floor(s0))
-        i1 = unsafe_trunc(Int, floor(s1))
-        if abs(i1 - i0) > 1
-            return false
-        end
-        b = min(i0, i1)
-        nd = 2 + abs(i1 - i0)
-        if d == 1
-            base1, n1 = b, nd
-        elseif d == 2
-            base2, n2 = b, nd
-        else
-            base3, n3 = b, nd
-        end
-        f0 = s0 - i0
-        f1 = s1 - i1
-        S0[d, i0 - b + 1] += 1.0 - f0
-        S0[d, i0 - b + 2] += f0
-        s1_a = 1.0 - f1
-        s1_b = f1
-        for a in 1:nd
-            s1_val = (a == i1 - b + 1 ? s1_a : 0.0) + (a == i1 - b + 2 ? s1_b : 0.0)
-            DS[d, a] = s1_val - S0[d, a]
-        end
+    if is_fake_2d
+        base3, n3 = 0, 1
+        S0_3 = (1.0, 0.0, 0.0)
+        DS_3 = (0.0, 0.0, 0.0)
+    else
+        ok3, base3, n3, S0_3, DS_3 = _esirkepov_1d(x0[3], x1[3], plo[3], inv_dx[3])
+        ok3 || return false
     end
 
+    ndim = is_fake_2d ? 2 : 3
     bases = (base1, base2, base3)
     ns = (n1, n2, n3)
+    S0 = (S0_1, S0_2, S0_3)
+    DS = (DS_1, DS_2, DS_3)
 
     @inline function transverse(e::Int, f::Int, ie::Int, jf::Int)
-        return S0[e, ie] * S0[f, jf] + 0.5 * DS[e, ie] * S0[f, jf] +
-               0.5 * S0[e, ie] * DS[f, jf] + DS[e, ie] * DS[f, jf] / 3.0
+        @inbounds begin
+            s0e = S0[e][ie]
+            s0f = S0[f][jf]
+            dse = DS[e][ie]
+            dsf = DS[f][jf]
+            return s0e * s0f + 0.5 * dse * s0f + 0.5 * s0e * dsf + dse * dsf / 3.0
+        end
     end
 
-    for d in 1:ndim
+    @inbounds for d in 1:ndim
         e = mod1(d + 1, 3)
         f = mod1(d + 2, 3)
         coef = -q * dx[d] * inv_dt * inv_vol
+        DS_d = DS[d]
         for ie in 1:ns[e], jf in 1:ns[f]
             wt = transverse(e, f, ie, jf)
             f_prev = 0.0
             f_cum = 0.0
             for a in 1:ns[d]
-                f_cum += coef * DS[d, a] * wt
+                f_cum += coef * DS_d[a] * wt
                 j_node = 0.5 * (f_cum + f_prev)
                 f_prev = f_cum
                 if j_node == 0.0
@@ -467,7 +470,7 @@ Charge-conserving Esirkepov current deposition matching `ParticlesMover.cpp`.
 
     if is_fake_2d
         coef = q * v_out * inv_vol
-        for a in 1:n1, b in 1:n2
+        @inbounds for a in 1:n1, b in 1:n2
             w = transverse(1, 2, a, b)
             if w != 0.0
                 j_arr[base1 + a - 1, base2 + b - 1, 0, 3] += coef * w

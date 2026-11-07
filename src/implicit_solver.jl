@@ -38,49 +38,60 @@ mutable struct ImplicitPICSimulation
     species::Vector{PicParticles}
 
     # Electromagnetic fields per level
-    center_B::Vector{AMReX.JlMultiFab}
-    node_B::Vector{AMReX.JlMultiFab}
-    node_E::Vector{AMReX.JlMultiFab}
-    node_E_theta::Vector{AMReX.JlMultiFab}
-    node_J_hat::Vector{AMReX.JlMultiFab}
-    node_J_tot::Vector{AMReX.JlMultiFab}
-    node_mm::Vector{AMReX.JlMultiFab}
+    center_B::Vector{AMReX.JlMultiFabAllocated}
+    node_B::Vector{AMReX.JlMultiFabAllocated}
+    node_E::Vector{AMReX.JlMultiFabAllocated}
+    node_E_theta::Vector{AMReX.JlMultiFabAllocated}
+    node_J_hat::Vector{AMReX.JlMultiFabAllocated}
+    node_J_tot::Vector{AMReX.JlMultiFabAllocated}
+    node_mm::Vector{AMReX.JlMultiFabAllocated}
 
     # Scratch MultiFabs for matrix-free Maxwell operator
-    node_rhs::Vector{AMReX.JlMultiFab}
-    node_matvec_in::Vector{AMReX.JlMultiFab}
-    node_matvec_out::Vector{AMReX.JlMultiFab}
-    center_curl_E::Vector{AMReX.JlMultiFab}
-    node_curl_curl_E::Vector{AMReX.JlMultiFab}
-    center_div_E::Vector{AMReX.JlMultiFab}
-    node_grad_div_E::Vector{AMReX.JlMultiFab}
-    node_curl_B::Vector{AMReX.JlMultiFab}
-    smooth_scratch3::Vector{AMReX.JlMultiFab}
+    node_rhs::Vector{AMReX.JlMultiFabAllocated}
+    node_matvec_in::Vector{AMReX.JlMultiFabAllocated}
+    node_matvec_out::Vector{AMReX.JlMultiFabAllocated}
+    center_curl_E::Vector{AMReX.JlMultiFabAllocated}
+    node_curl_curl_E::Vector{AMReX.JlMultiFabAllocated}
+    center_div_E::Vector{AMReX.JlMultiFabAllocated}
+    node_grad_div_E::Vector{AMReX.JlMultiFabAllocated}
+    node_curl_B::Vector{AMReX.JlMultiFabAllocated}
+    smooth_scratch3::Vector{AMReX.JlMultiFabAllocated}
 
     # Accurate div(E) cleaning MultiFabs per level
-    center_phi::Vector{AMReX.JlMultiFab}
-    center_divE_rhs::Vector{AMReX.JlMultiFab}
-    center_divE_in::Vector{AMReX.JlMultiFab}
-    center_divE_out::Vector{AMReX.JlMultiFab}
-    center_mm::Vector{AMReX.JlMultiFab}
-    node_grad_phi::Vector{AMReX.JlMultiFab}
-    node_flux_phi::Vector{AMReX.JlMultiFab}
-    node_net_charge::Vector{AMReX.JlMultiFab}
+    center_phi::Vector{AMReX.JlMultiFabAllocated}
+    center_divE_rhs::Vector{AMReX.JlMultiFabAllocated}
+    center_divE_in::Vector{AMReX.JlMultiFabAllocated}
+    center_divE_out::Vector{AMReX.JlMultiFabAllocated}
+    center_mm::Vector{AMReX.JlMultiFabAllocated}
+    node_grad_phi::Vector{AMReX.JlMultiFabAllocated}
+    node_flux_phi::Vector{AMReX.JlMultiFabAllocated}
+    node_net_charge::Vector{AMReX.JlMultiFabAllocated}
 
     # Hyperbolic div(B) cleaning scalar phi_B per level
-    center_hyp_phi::Vector{AMReX.JlMultiFab}
-    node_div_B::Vector{AMReX.JlMultiFab}
+    center_hyp_phi::Vector{AMReX.JlMultiFabAllocated}
+    node_div_B::Vector{AMReX.JlMultiFabAllocated}
 
     # Moments per species and total
-    node_plasma::Vector{Vector{AMReX.JlMultiFab}}
+    node_plasma::Vector{Vector{AMReX.JlMultiFabAllocated}}
     species_energy::Vector{Float64}
     total_plasma_energy::Float64
+
+    # Preallocated Krylov & DOF workspaces
+    owned_dofs::Vector{Tuple{Int, Int, Int, Int, SMatrix{3, 3, Float64, 9}}}
+    owned_cells::Vector{NTuple{4, Int}}
+    rhs_vec::Vector{Float64}
+    sol_vec::Vector{Float64}
+    divE_rhs_vec::Vector{Float64}
+    gmres_ws::Union{Nothing, Krylov.GmresWorkspace{Float64, Float64, Vector{Float64}}}
+    bicgstab_ws::Union{Nothing, Krylov.BicgstabWorkspace{Float64, Float64, Vector{Float64}}}
+    divE_gmres_ws::Union{Nothing, Krylov.GmresWorkspace{Float64, Float64, Vector{Float64}}}
 
     # Diagnostics from most recent linear solve
     last_krylov_iters::Int
     last_krylov_rnorm::Float64
     time::Float64
     step::Int
+    timer::TimerOutput
 end
 
 function ImplicitPICSimulation(
@@ -139,7 +150,12 @@ function ImplicitPICSimulation(
         center_mm, node_grad_phi, node_flux_phi, node_net_charge,
         center_hyp_phi, node_div_B,
         node_plasma, zeros(Float64, nspec), 0.0,
-        0, 0.0, 0.0, 0
+        Tuple{Int, Int, Int, Int, SMatrix{3, 3, Float64, 9}}[],
+        NTuple{4, Int}[],
+        Float64[], Float64[], Float64[],
+        nothing, nothing, nothing,
+        0, 0.0, 0.0, 0,
+        TimerOutput("FLEKS Implicit-PIC")
     )
 end
 
@@ -150,9 +166,9 @@ Initialize `center_B`, `node_B`, `node_E`, and deposit initial moments for all s
 """
 function init_implicit_fields!(
     sim::ImplicitPICSimulation;
-    B_fn::Function=(x, y, z) -> (0.0, 0.0, 0.0),
-    E_fn::Function=(x, y, z) -> (0.0, 0.0, 0.0)
-)
+    B_fn::FB=(x, y, z) -> (0.0, 0.0, 0.0),
+    E_fn::FE=(x, y, z) -> (0.0, 0.0, 0.0)
+) where {FB, FE}
     grid = sim.grid
     nlev = n_levels(grid)
 
@@ -243,6 +259,11 @@ function sum_implicit_species_moments!(sim::ImplicitPICSimulation)
     return sim.total_plasma_energy
 end
 
+const _MM_CORNERS = (
+    (0, 0, 0), (1, 0, 0), (0, 1, 0), (1, 1, 0),
+    (0, 0, 1), (1, 0, 1), (0, 1, 1), (1, 1, 1)
+)
+
 """
     calc_mass_matrix!(sim::ImplicitPICSimulation, dt::Float64)
 
@@ -259,16 +280,7 @@ function calc_mass_matrix!(sim::ImplicitPICSimulation, dt::Float64)
         AMReX.set_val!(sim.node_mm[lev + 1], 0.0)
     end
 
-    # Precompute corner offsets and stencil indices
-    if is_fake_2d
-        corners = ((0, 0, 0), (1, 0, 0), (0, 1, 0), (1, 1, 0))
-    else
-        corners = (
-            (0, 0, 0), (1, 0, 0), (0, 1, 0), (1, 1, 0),
-            (0, 0, 1), (1, 0, 1), (0, 1, 1), (1, 1, 1)
-        )
-    end
-    ncorners = length(corners)
+    ncorners = is_fake_2d ? 4 : 8
 
     for sp in sim.species
         if sp.config.is_neutral
@@ -328,7 +340,7 @@ function calc_mass_matrix!(sim::ImplicitPICSimulation, dt::Float64)
                     mm_scale = q_dens * qdto2mc
 
                     w_lo, w_hi = weights
-                    w_tuple = is_fake_2d ? w_lo : (
+                    w_tuple = (
                         w_lo[1], w_lo[2], w_lo[3], w_lo[4],
                         w_hi[1], w_hi[2], w_hi[3], w_hi[4]
                     )
@@ -338,7 +350,7 @@ function calc_mass_matrix!(sim::ImplicitPICSimulation, dt::Float64)
                         if wg == 0.0
                             continue
                         end
-                        agx, agy, agz = corners[g]
+                        agx, agy, agz = _MM_CORNERS[g]
                         ig = i0 + agx
                         jg = j0 + agy
                         kg = k0 + agz
@@ -353,7 +365,7 @@ function calc_mass_matrix!(sim::ImplicitPICSimulation, dt::Float64)
                             if wh == 0.0
                                 continue
                             end
-                            ahx, ahy, ahz = corners[h]
+                            ahx, ahy, ahz = _MM_CORNERS[h]
                             di = ahx - agx
                             dj = ahy - agy
                             dk = ahz - agz
@@ -541,7 +553,8 @@ function collect_owned_node_dofs(sim::ImplicitPICSimulation, dt::Float64)
     base0 = center_s_idx * 9
     ptype = sim.solver_cfg.precond_type
 
-    dofs = Tuple{Int, Int, Int, Int, SMatrix{3, 3, Float64, 9}}[]
+    dofs = sim.owned_dofs
+    empty!(dofs)
 
     for lev in 0:(nlev - 1)
         ns_mf = grid.node_status[lev + 1]
@@ -660,15 +673,21 @@ function solve_implicit_E!(sim::ImplicitPICSimulation, dt::Float64)
         return nothing
     end
 
-    b_vec = zeros(Float64, ndof)
-    x0_vec = zeros(Float64, ndof)
+    b_vec = sim.rhs_vec
+    x0_vec = sim.sol_vec
+    if length(b_vec) != ndof
+        resize!(b_vec, ndof)
+        resize!(x0_vec, ndof)
+    end
     pack_node_mf_to_vec!(b_vec, sim.node_rhs, grid)
     pack_node_mf_to_vec!(x0_vec, sim.node_E, grid)
 
     function matvec!(y::AbstractVector{Float64}, x::AbstractVector{Float64})
-        unpack_vec_to_node_mf!(sim.node_matvec_in, x, grid, sim.field_bc)
-        apply_maxwell_matvec!(sim, dt)
-        pack_node_mf_to_vec!(y, sim.node_matvec_out, grid)
+        @timeit sim.timer "apply_maxwell_matvec!" begin
+            unpack_vec_to_node_mf!(sim.node_matvec_in, x, grid, sim.field_bc)
+            apply_maxwell_matvec!(sim, dt)
+            pack_node_mf_to_vec!(y, sim.node_matvec_out, grid)
+        end
         return y
     end
 
@@ -690,15 +709,29 @@ function solve_implicit_E!(sim::ImplicitPICSimulation, dt::Float64)
     P_op = LinearOperator(Float64, ndof, ndof, false, false, precond!)
 
     if cfg.krylov_type == SOLVER_BICGSTAB
-        sol, stats = Krylov.bicgstab(
-            A_op, b_vec, x0_vec;
+        ws = sim.bicgstab_ws
+        if ws === nothing || length(ws.x) != ndof
+            ws = Krylov.BicgstabWorkspace(ndof, ndof, Vector{Float64})
+            sim.bicgstab_ws = ws
+        end
+        Krylov.bicgstab!(
+            ws, A_op, b_vec, x0_vec;
             M=P_op, ldiv=false, atol=cfg.tol, rtol=cfg.tol, itmax=cfg.max_iter
         )
+        sol = ws.x
+        stats = ws.stats
     else
-        sol, stats = Krylov.gmres(
-            A_op, b_vec, x0_vec;
+        ws = sim.gmres_ws
+        if ws === nothing || length(ws.x) != ndof
+            ws = Krylov.GmresWorkspace(ndof, ndof, Vector{Float64})
+            sim.gmres_ws = ws
+        end
+        Krylov.gmres!(
+            ws, A_op, b_vec, x0_vec;
             M=P_op, ldiv=false, atol=cfg.tol, rtol=cfg.tol, itmax=cfg.max_iter
         )
+        sol = ws.x
+        stats = ws.stats
     end
 
     sim.last_krylov_iters = length(stats.residuals) - 1
@@ -909,7 +942,8 @@ function divE_cleaning!(sim::ImplicitPICSimulation, dt::Float64)
         sum_implicit_species_moments!(sim)
 
         # 1. Assemble cell-centered RHS = 4π * average_node_to_center(rho_q) - div_node_to_center(E)
-        owned_cells = Tuple{Int, Int, Int, Int}[]
+        owned_cells = sim.owned_cells
+        empty!(owned_cells)
         for lev in 0:(nlev - 1)
             inv_dx = inv_cell_size(grid, lev)
             cDivE = sim.center_div_E[lev + 1]
@@ -936,7 +970,10 @@ function divE_cleaning!(sim::ImplicitPICSimulation, dt::Float64)
             return nothing
         end
 
-        b_vec = zeros(Float64, ncells)
+        b_vec = sim.divE_rhs_vec
+        if length(b_vec) != ncells
+            resize!(b_vec, ncells)
+        end
         idx = 1
         for lev in 0:(nlev - 1)
             cRhs = sim.center_divE_rhs[lev + 1]
@@ -1001,7 +1038,13 @@ function divE_cleaning!(sim::ImplicitPICSimulation, dt::Float64)
         end
 
         A_div = LinearOperator(Float64, ncells, ncells, true, true, divE_matvec!)
-        phi_sol, _ = Krylov.gmres(A_div, b_vec; atol=cfg.divE_tol, rtol=cfg.divE_tol, itmax=cfg.divE_max_iter)
+        ws_div = sim.divE_gmres_ws
+        if ws_div === nothing || length(ws_div.x) != ncells
+            ws_div = Krylov.GmresWorkspace(ncells, ncells, Vector{Float64})
+            sim.divE_gmres_ws = ws_div
+        end
+        Krylov.gmres!(ws_div, A_div, b_vec; atol=cfg.divE_tol, rtol=cfg.divE_tol, itmax=cfg.divE_max_iter)
+        phi_sol = ws_div.x
 
         # Unpack phi_sol and update E <- E - grad(phi)
         k_idx = 1
@@ -1040,35 +1083,49 @@ Execute a complete Implicit-PIC timestep (`θ`-scheme):
 5. Optionally apply `divE_cleaning!` and recompute plasma moments.
 """
 function step_implicit_pic!(sim::ImplicitPICSimulation, dt::Float64)
-    grid = sim.grid
-    cfg = sim.solver_cfg
+    @timeit sim.timer "step_implicit_pic!" begin
+        grid = sim.grid
+        cfg = sim.solver_cfg
 
-    # 1. Mass matrix and J_hat
-    calc_mass_matrix!(sim, dt)
+        # 1. Mass matrix and J_hat
+        @timeit sim.timer "calc_mass_matrix!" begin
+            calc_mass_matrix!(sim, dt)
+        end
 
-    # 2. Implicit Maxwell solve for E^θ
-    solve_implicit_E!(sim, dt)
+        # 2. Implicit Maxwell solve for E^θ
+        @timeit sim.timer "solve_implicit_E!" begin
+            solve_implicit_E!(sim, dt)
+        end
 
-    # 3. Implicit midpoint particle mover
-    for sp in sim.species
-        push_particles_implicit_pc!(
-            sp, grid, sim.node_E_theta, sim.node_B, dt;
-            n_pc_iter=1, pbc=sim.part_bc, current_mf=sim.node_J_tot
-        )
+        # 3. Implicit midpoint particle mover
+        @timeit sim.timer "push_particles_implicit_pc!" begin
+            for sp in sim.species
+                push_particles_implicit_pc!(
+                    sp, grid, sim.node_E_theta, sim.node_B, dt;
+                    n_pc_iter=1, pbc=sim.part_bc, current_mf=sim.node_J_tot
+                )
+            end
+        end
+
+        # 4. Advance B^{n+1} and E^{n+1}
+        @timeit sim.timer "update_fields_from_E_theta!" begin
+            update_fields_from_E_theta!(sim, dt)
+        end
+
+        # 5. Optional Gauss's law cleaning
+        if cfg.correct_divE
+            @timeit sim.timer "divE_cleaning!" begin
+                divE_cleaning!(sim, dt)
+            end
+        end
+
+        # 6. Refresh moments and total kinetic energy at t^{n+1}
+        @timeit sim.timer "sum_implicit_species_moments!" begin
+            sum_implicit_species_moments!(sim)
+        end
+
+        sim.time += dt
+        sim.step += 1
     end
-
-    # 4. Advance B^{n+1} and E^{n+1}
-    update_fields_from_E_theta!(sim, dt)
-
-    # 5. Optional Gauss's law cleaning
-    if cfg.correct_divE
-        divE_cleaning!(sim, dt)
-    end
-
-    # 6. Refresh moments and total kinetic energy at t^{n+1}
-    sum_implicit_species_moments!(sim)
-
-    sim.time += dt
-    sim.step += 1
     return nothing
 end

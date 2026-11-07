@@ -2,9 +2,9 @@
 
 mutable struct FLEKSGrid
     config::GridConfig
-    amr::AMReX.JlAmrCore
-    cell_status::Vector{AMReX.JliMultiFab}
-    node_status::Vector{AMReX.JliMultiFab}
+    amr::AMReX.JlAmrCoreAllocated
+    cell_status::Vector{AMReX.JliMultiFabAllocated}
+    node_status::Vector{AMReX.JliMultiFabAllocated}
     is_fake_2d::Bool
     ndim::Int
     refine_shapes::Vector{AbstractGeoShape}
@@ -45,8 +45,8 @@ function FLEKSGrid(cfg::GridConfig; refine_shapes::Vector{AbstractGeoShape}=Abst
     AMReX.init_from_scratch!(amr, 0.0)
 
     nlev = Int(AMReX.finest_level(amr)) + 1
-    cell_status = Vector{AMReX.JliMultiFab}(undef, nlev)
-    node_status = Vector{AMReX.JliMultiFab}(undef, nlev)
+    cell_status = Vector{AMReX.JliMultiFabAllocated}(undef, nlev)
+    node_status = Vector{AMReX.JliMultiFabAllocated}(undef, nlev)
 
     grid = FLEKSGrid(cfg, amr, cell_status, node_status, is_fake_2d, ndim, refine_shapes)
     rebuild_status_masks!(grid)
@@ -73,25 +73,25 @@ end
     return 1.0 / cell_volume(g, lev)
 end
 
-function allocate_cell_mf(g::FLEKSGrid, lev::Int, ncomp::Int, nghost::Int=g.config.n_ghost; init_val::Float64=0.0)
+function allocate_cell_mf(g::FLEKSGrid, lev::Int, ncomp::Int, nghost::Int=g.config.n_ghost; init_val::Float64=0.0)::AMReX.JlMultiFabAllocated
     mf = AMReX.MultiFab(box_array(g, lev), dist_map(g, lev), ncomp, nghost)
     AMReX.set_val!(mf, init_val)
     return mf
 end
 
-function allocate_node_mf(g::FLEKSGrid, lev::Int, ncomp::Int, nghost::Int=g.config.n_ghost; init_val::Float64=0.0)
+function allocate_node_mf(g::FLEKSGrid, lev::Int, ncomp::Int, nghost::Int=g.config.n_ghost; init_val::Float64=0.0)::AMReX.JlMultiFabAllocated
     mf = AMReX.MultiFab(node_box_array(g, lev), dist_map(g, lev), ncomp, nghost)
     AMReX.set_val!(mf, init_val)
     return mf
 end
 
-function allocate_cell_imf(g::FLEKSGrid, lev::Int, ncomp::Int, nghost::Int=g.config.n_ghost; init_val::Int32=Int32(0))
+function allocate_cell_imf(g::FLEKSGrid, lev::Int, ncomp::Int, nghost::Int=g.config.n_ghost; init_val::Int32=Int32(0))::AMReX.JliMultiFabAllocated
     imf = AMReX.iMultiFab(box_array(g, lev), dist_map(g, lev), ncomp, nghost)
     AMReX.set_val!(imf, init_val)
     return imf
 end
 
-function allocate_node_imf(g::FLEKSGrid, lev::Int, ncomp::Int, nghost::Int=g.config.n_ghost; init_val::Int32=Int32(0))
+function allocate_node_imf(g::FLEKSGrid, lev::Int, ncomp::Int, nghost::Int=g.config.n_ghost; init_val::Int32=Int32(0))::AMReX.JliMultiFabAllocated
     imf = AMReX.iMultiFab(node_box_array(g, lev), dist_map(g, lev), ncomp, nghost)
     AMReX.set_val!(imf, init_val)
     return imf

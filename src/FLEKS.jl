@@ -6,6 +6,9 @@ using StaticArrays
 using LinearAlgebra
 using LinearOperators
 using Krylov
+using TimerOutputs
+import FastInterpolations
+using PrecompileTools: @setup_workload, @compile_workload
 using Printf
 using Random
 
@@ -20,6 +23,8 @@ include("hybrid_solver.jl")
 include("implicit_solver.jl")
 include("test_particles.jl")
 include("split_merge.jl")
+include("timing.jl")
+include("interpolation.jl")
 
 export Bit
 export FieldBCType, BC_PERIODIC, BC_FIXED, BC_INFLOW, BC_OUTFLOW, BC_CONDUCTING, BC_WAVE
@@ -69,5 +74,37 @@ export TestParticleState, TestParticleTracker, add_test_particles!
 export calc_magnetic_moment, calc_guiding_center_drifts, step_test_particles!
 
 export split_particles!, merge_cluster_exact!, merge_particles!, sync_amr_fields!
+export get_timer, reset_timer!, print_timer
+export extract_level_grid_data, build_scalar_interpolant, VectorFieldInterpolant
+export build_vector_field_interpolant, field_jacobian, grad_field_magnitude, interpolate_along_line!
+
+@setup_workload begin
+    @compile_workload begin
+        _ = boris_push_nonrelativistic(0.1, 0.2, 0.3, 0.01, -0.01, 0.0, 0.0, 0.0, 1.0, 0.05)
+        _ = boris_push_relativistic(0.1, 0.2, 0.3, 0.01, -0.01, 0.0, 0.0, 0.0, 1.0, 0.05)
+        _ = bspline_weights_1d(0.25, Val(1))
+        _ = bspline_weights_1d(0.25, Val(2))
+        _ = bspline_weights_1d(0.25, Val(3))
+        (i0, j0, k0), _, w = find_node_interpolation_cic(0.15, 0.25, 0.0, (0.0, 0.0, 0.0), (10.0, 10.0, 1.0), true)
+        arr_raw = zeros(Float64, 6, 6, 2, 3)
+        arr = OffsetArray(arr_raw, -1:4, -1:4, 0:1, 1:3)
+        _ = interpolate_node_vector_cic(arr, i0, j0, k0, w, true)
+        deposit_node_vector_cic!(arr, i0, j0, k0, w, (1.0, 2.0, 3.0), true)
+        deposit_esirkepov!(arr, (0.12, 0.22, 0.0), (0.14, 0.23, 0.0), 1.0, 0.5, (0.0, 0.0, 0.0), (10.0, 10.0, 1.0), (0.1, 0.1, 1.0), 100.0, 100.0, true)
+        _ = muscl_slope(1, 0.2, 0.3)
+        _ = muscl_slope(2, 0.2, 0.3)
+        _ = polytropic_closure(1.0, 1.0, 1.0, 1.6667, 1.0)
+        _ = calc_magnetic_moment(1.0, 0.1, 0.2, 0.0, 0.0, 0.0, 1.0)
+        _ = calc_guiding_center_drifts(1.0, 1.0, 0.1, 0.2, 0.0, (0.0, 0.1, 0.0), (0.0, 0.0, 1.0), (0.01, 0.0, 0.0))
+        xr = range(0.0, 1.0; length=8)
+        yr = range(0.0, 1.0; length=8)
+        d2 = [sin(x) * cos(y) for x in xr, y in yr]
+        itp2 = FastInterpolations.cubic_interp((xr, yr), d2; extrap=(FastInterpolations.WrapExtrap(), FastInterpolations.WrapExtrap()))
+        vfi2 = VectorFieldInterpolant(itp2, itp2, itp2, true)
+        _ = vfi2(0.3, 0.4, 0.0)
+        _ = field_jacobian(vfi2, 0.3, 0.4, 0.0)
+        _ = grad_field_magnitude(vfi2, 0.3, 0.4, 0.0)
+    end
+end
 
 end # module FLEKS

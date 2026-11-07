@@ -11,34 +11,35 @@ mutable struct HybridSimulation
     species::Vector{PicParticles}
 
     # Electromagnetic fields per level
-    center_B::Vector{AMReX.JlMultiFab}
-    node_B::Vector{AMReX.JlMultiFab}
-    node_E::Vector{AMReX.JlMultiFab}
-    node_J::Vector{AMReX.JlMultiFab}
-    node_E_ambi::Vector{AMReX.JlMultiFab}
-    center_Pe::Vector{AMReX.JlMultiFab}
-    center_Pe_state::Vector{AMReX.JlMultiFab}
-    node_rho_temp::Vector{AMReX.JlMultiFab}
+    center_B::Vector{AMReX.JlMultiFabAllocated}
+    node_B::Vector{AMReX.JlMultiFabAllocated}
+    node_E::Vector{AMReX.JlMultiFabAllocated}
+    node_J::Vector{AMReX.JlMultiFabAllocated}
+    node_E_ambi::Vector{AMReX.JlMultiFabAllocated}
+    center_Pe::Vector{AMReX.JlMultiFabAllocated}
+    center_Pe_state::Vector{AMReX.JlMultiFabAllocated}
+    node_rho_temp::Vector{AMReX.JlMultiFabAllocated}
 
     # RK4 / SSPRK3 scratch arrays per level
-    center_B_stage::Vector{AMReX.JlMultiFab}
-    center_B_start::Vector{AMReX.JlMultiFab}
-    center_B_star::Vector{AMReX.JlMultiFab}
-    node_E_stage::Vector{AMReX.JlMultiFab}
-    node_B_stage::Vector{AMReX.JlMultiFab}
-    k_stages::Vector{NTuple{4, AMReX.JlMultiFab}}
-    center_lap_B::Vector{AMReX.JlMultiFab}
-    node_hyper_E::Vector{AMReX.JlMultiFab}
-    smooth_scratch::Vector{AMReX.JlMultiFab}
+    center_B_stage::Vector{AMReX.JlMultiFabAllocated}
+    center_B_start::Vector{AMReX.JlMultiFabAllocated}
+    center_B_star::Vector{AMReX.JlMultiFabAllocated}
+    node_E_stage::Vector{AMReX.JlMultiFabAllocated}
+    node_B_stage::Vector{AMReX.JlMultiFabAllocated}
+    k_stages::Vector{NTuple{4, AMReX.JlMultiFabAllocated}}
+    center_lap_B::Vector{AMReX.JlMultiFabAllocated}
+    node_hyper_E::Vector{AMReX.JlMultiFabAllocated}
+    smooth_scratch::Vector{AMReX.JlMultiFabAllocated}
 
     # Moments: species[1..S] and total (S+1)
-    node_plasma::Vector{Vector{AMReX.JlMultiFab}}
-    node_plasma_prev::Vector{Vector{AMReX.JlMultiFab}}
+    node_plasma::Vector{Vector{AMReX.JlMultiFabAllocated}}
+    node_plasma_prev::Vector{Vector{AMReX.JlMultiFabAllocated}}
     species_energy::Vector{Float64}
     total_plasma_energy::Float64
 
     time::Float64
     step::Int
+    timer::TimerOutput
 end
 
 function HybridSimulation(
@@ -88,7 +89,8 @@ function HybridSimulation(
         node_E_stage, node_B_stage, k_stages,
         center_lap_B, node_hyper_E, smooth_scratch,
         node_plasma, node_plasma_prev,
-        zeros(Float64, nspec), 0.0, 0.0, 0
+        zeros(Float64, nspec), 0.0, 0.0, 0,
+        TimerOutput("FLEKS Hybrid-PIC")
     )
 end
 
@@ -117,9 +119,9 @@ moments, seed `node_plasma_prev`, and assemble initial Ohm's law electric field 
 """
 function init_hybrid_fields!(
     sim::HybridSimulation;
-    B_fn::Function,
-    E_fn::Union{Nothing, Function}=nothing
-)
+    B_fn::FB,
+    E_fn::FE=nothing
+) where {FB, FE}
     grid = sim.grid
     nlev = n_levels(grid)
 
@@ -694,73 +696,93 @@ Execute a complete Hybrid-PIC timestep of size `dt` (supporting both standard le
 and predictor-corrector time integration).
 """
 function step_hybrid!(sim::HybridSimulation, dt::Float64)
-    grid = sim.grid
-    cfg = sim.solver_cfg
-    nlev = n_levels(grid)
+    @timeit sim.timer "step_hybrid!" begin
+        grid = sim.grid
+        cfg = sim.solver_cfg
+        nlev = n_levels(grid)
 
-    if !cfg.use_predictor_corrector
-        # Standard Leapfrog Hybrid-PIC step:
-        # 1. Push particles (v^{n-1/2} -> v^{n+1/2}, x^n -> x^{n+1}) using E^n, B^n
-        for sp in sim.species
-            push_particles!(sp, grid, sim.node_E, sim.node_B, dt; push_stage=0, pbc=sim.part_bc)
+        if !cfg.use_predictor_corrector
+            # Standard Leapfrog Hybrid-PIC step:
+            # 1. Push particles (v^{n-1/2} -> v^{n+1/2}, x^n -> x^{n+1}) using E^n, B^n
+            @timeit sim.timer "push_particles!" begin
+                for sp in sim.species
+                    push_particles!(sp, grid, sim.node_E, sim.node_B, dt; push_stage=0, pbc=sim.part_bc)
+                end
+            end
+
+            # 2. Save J^{n-1/2} moments to prev and deposit fresh J^{n+1/2} moments at x^{n+1}
+            @timeit sim.timer "sum_all_species_moments!" begin
+                save_current_moments_to_prev!(sim)
+                sum_all_species_moments!(sim)
+            end
+
+            # 3. Subcycle Faraday's law B^n -> B^{n+1} and assemble E^{n+1}
+            @timeit sim.timer "update_B_hybrid!" begin
+                update_B_hybrid!(sim, dt)
+            end
+        else
+            # Predictor-Corrector Hybrid-PIC step:
+            # 1. Save particle state at t^n and B^n
+            for sp in sim.species
+                save_particles_for_pc!(sp, grid)
+            end
+            for lev in 0:(nlev - 1)
+                AMReX.copy!(sim.center_B_star[lev + 1], sim.center_B[lev + 1], 0, 0, 3, Int(AMReX.n_grow(sim.center_B[lev + 1])))
+            end
+            save_current_moments_to_prev!(sim)
+
+            # 2. Predictor particle push with (E^n, B^n)
+            @timeit sim.timer "push_particles!" begin
+                for sp in sim.species
+                    push_particles!(sp, grid, sim.node_E, sim.node_B, dt; push_stage=1, pbc=sim.part_bc)
+                end
+            end
+            @timeit sim.timer "sum_all_species_moments!" begin
+                sum_all_species_moments!(sim)
+            end
+
+            # 3. Predictor field advance B^n -> B^*_{n+1} and E^*_{n+1}
+            @timeit sim.timer "update_B_hybrid!" begin
+                update_B_hybrid!(sim, dt)
+            end
+
+            # 4. Form midpoint fields E^{n+1/2} = 0.5*(E^n + E^*_{n+1}), B^{n+1/2} = 0.5*(B^n + B^*_{n+1})
+            for lev in 0:(nlev - 1)
+                # Restore center_B to B^n while keeping B^*_{n+1} in center_B_stage
+                AMReX.copy!(sim.center_B_stage[lev + 1], sim.center_B[lev + 1], 0, 0, 3, Int(AMReX.n_grow(sim.center_B[lev + 1])))
+                AMReX.lincomb!(
+                    sim.center_B[lev + 1],
+                    0.5, sim.center_B_star[lev + 1], 0,
+                    0.5, sim.center_B_stage[lev + 1], 0,
+                    0, 3, Int(AMReX.n_grow(sim.center_B[lev + 1]))
+                )
+                average_center_to_node!(sim.center_B[lev + 1], sim.node_B[lev + 1]; is_fake_2d=grid.is_fake_2d)
+                apply_node_B_bc!(grid, lev, sim.node_B[lev + 1], sim.field_bc)
+            end
+
+            # 5. Restore particles to t^n and execute corrector push with midpoint fields
+            @timeit sim.timer "push_particles!" begin
+                for sp in sim.species
+                    restore_particles_from_pc!(sp, grid)
+                    push_particles!(sp, grid, sim.node_E, sim.node_B, dt; push_stage=1, pbc=sim.part_bc)
+                end
+            end
+            @timeit sim.timer "sum_all_species_moments!" begin
+                sum_all_species_moments!(sim)
+            end
+
+            # 6. Restore B^n and execute final Faraday advance B^n -> B^{n+1}
+            for lev in 0:(nlev - 1)
+                AMReX.copy!(sim.center_B[lev + 1], sim.center_B_star[lev + 1], 0, 0, 3, Int(AMReX.n_grow(sim.center_B[lev + 1])))
+            end
+            @timeit sim.timer "update_B_hybrid!" begin
+                update_B_hybrid!(sim, dt)
+            end
         end
 
-        # 2. Save J^{n-1/2} moments to prev and deposit fresh J^{n+1/2} moments at x^{n+1}
-        save_current_moments_to_prev!(sim)
-        sum_all_species_moments!(sim)
-
-        # 3. Subcycle Faraday's law B^n -> B^{n+1} and assemble E^{n+1}
-        update_B_hybrid!(sim, dt)
-    else
-        # Predictor-Corrector Hybrid-PIC step:
-        # 1. Save particle state at t^n and B^n
-        for sp in sim.species
-            save_particles_for_pc!(sp, grid)
-        end
-        for lev in 0:(nlev - 1)
-            AMReX.copy!(sim.center_B_star[lev + 1], sim.center_B[lev + 1], 0, 0, 3, Int(AMReX.n_grow(sim.center_B[lev + 1])))
-        end
-        save_current_moments_to_prev!(sim)
-
-        # 2. Predictor particle push with (E^n, B^n)
-        for sp in sim.species
-            push_particles!(sp, grid, sim.node_E, sim.node_B, dt; push_stage=1, pbc=sim.part_bc)
-        end
-        sum_all_species_moments!(sim)
-
-        # 3. Predictor field advance B^n -> B^*_{n+1} and E^*_{n+1}
-        update_B_hybrid!(sim, dt)
-
-        # 4. Form midpoint fields E^{n+1/2} = 0.5*(E^n + E^*_{n+1}), B^{n+1/2} = 0.5*(B^n + B^*_{n+1})
-        for lev in 0:(nlev - 1)
-            # Restore center_B to B^n while keeping B^*_{n+1} in center_B_stage
-            AMReX.copy!(sim.center_B_stage[lev + 1], sim.center_B[lev + 1], 0, 0, 3, Int(AMReX.n_grow(sim.center_B[lev + 1])))
-            AMReX.lincomb!(
-                sim.center_B[lev + 1],
-                0.5, sim.center_B_star[lev + 1], 0,
-                0.5, sim.center_B_stage[lev + 1], 0,
-                0, 3, Int(AMReX.n_grow(sim.center_B[lev + 1]))
-            )
-            average_center_to_node!(sim.center_B[lev + 1], sim.node_B[lev + 1]; is_fake_2d=grid.is_fake_2d)
-            apply_node_B_bc!(grid, lev, sim.node_B[lev + 1], sim.field_bc)
-        end
-
-        # 5. Restore particles to t^n and execute corrector push with midpoint fields
-        for sp in sim.species
-            restore_particles_from_pc!(sp, grid)
-            push_particles!(sp, grid, sim.node_E, sim.node_B, dt; push_stage=1, pbc=sim.part_bc)
-        end
-        sum_all_species_moments!(sim)
-
-        # 6. Restore B^n and execute final Faraday advance B^n -> B^{n+1}
-        for lev in 0:(nlev - 1)
-            AMReX.copy!(sim.center_B[lev + 1], sim.center_B_star[lev + 1], 0, 0, 3, Int(AMReX.n_grow(sim.center_B[lev + 1])))
-        end
-        update_B_hybrid!(sim, dt)
+        sim.time += dt
+        sim.step += 1
     end
-
-    sim.time += dt
-    sim.step += 1
     return nothing
 end
 
