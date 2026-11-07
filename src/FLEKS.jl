@@ -17,6 +17,7 @@ include("grid_utility.jl")
 include("bc.jl")
 include("particles.jl")
 include("hybrid_solver.jl")
+include("implicit_solver.jl")
 
 export Bit
 export FieldBCType, BC_PERIODIC, BC_FIXED, BC_INFLOW, BC_OUTFLOW, BC_CONDUCTING, BC_WAVE
@@ -56,5 +57,10 @@ export sum_moments!, convert_to_fluid_moments!
 export HybridSimulation, polytropic_closure, init_hybrid_fields!
 export sum_all_species_moments!, compute_ambipolar_E!, assemble_ohm_E!
 export update_B_hybrid!, step_hybrid!, calc_B_energy, calc_E_energy
+
+export ImplicitPICSimulation, init_implicit_fields!, sum_implicit_species_moments!
+export calc_mass_matrix!, assemble_implicit_rhs!, apply_maxwell_matvec!
+export solve_implicit_E!, push_particles_implicit_pc!, update_fields_from_E_theta!
+export divE_cleaning!, step_implicit_pic!
 
 end # module FLEKS

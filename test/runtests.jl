@@ -408,6 +408,122 @@ try
             @test isfinite(calc_B_energy(grid_np, sim_np.center_B))
         end
     end
+
+    @testset "FLEKS.jl Phase 3: Full Implicit PIC Solver (θ-Scheme + Krylov.jl + divE Cleaning)" begin
+        # ----------------------------------------------------------------------
+        # 1. Single-Cell Implicit PIC Energy Conservation (θ = 0.5, GMRES & BiCGSTAB)
+        # ----------------------------------------------------------------------
+        @testset "ImplicitPICSimulation: singlecell / uniform plasma energy conservation" begin
+            for (ktype, ptype) in ((SOLVER_GMRES, PRECOND_BLOCK_JACOBI), (SOLVER_BICGSTAB, PRECOND_DIAG))
+                cfg = GridConfig(
+                    n_cells=(4, 4, 1),
+                    prob_lo=(0.0, 0.0, 0.0),
+                    prob_hi=(1.0, 1.0, 1.0),
+                    is_periodic=(true, true, true)
+                )
+                grid = FLEKSGrid(cfg)
+                ion_cfg = SpeciesConfig(
+                    name="ions", charge=1.0, mass=25.0,
+                    ppc=(2, 2, 1), density=25.0,
+                    u_bulk=(0.0, 0.0, 0.0), u_th=(0.01, 0.01, 0.01), quiet_start=true
+                )
+                ele_cfg = SpeciesConfig(
+                    name="electrons", charge=-1.0, mass=1.0,
+                    ppc=(2, 2, 1), density=1.0,
+                    u_bulk=(0.0, 0.0, 0.0), u_th=(0.05, 0.05, 0.05), quiet_start=true
+                )
+                icfg = ImplicitSolverConfig(
+                    theta=0.5,
+                    tol=1e-10,
+                    max_iter=100,
+                    krylov_type=ktype,
+                    precond_type=ptype,
+                    correct_divE=false
+                )
+                sim = ImplicitPICSimulation(grid, [ion_cfg, ele_cfg]; solver_cfg=icfg)
+                init_particles_maxwellian!(sim.species[1], grid; rng=MersenneTwister(101))
+                init_particles_maxwellian!(sim.species[2], grid; rng=MersenneTwister(202))
+                init_implicit_fields!(sim; B_fn=(x, y, z) -> (0.0, 0.0, 0.5))
+
+                e0 = sim.total_plasma_energy + calc_B_energy(grid, sim.center_B) + calc_E_energy(grid, sim.node_E)
+                for _ in 1:8
+                    step_implicit_pic!(sim, 0.05)
+                end
+                e1 = sim.total_plasma_energy + calc_B_energy(grid, sim.center_B) + calc_E_energy(grid, sim.node_E)
+
+                @test sim.last_krylov_rnorm < 1e-8
+                @test isapprox(e1, e0; rtol=5e-4)
+            end
+        end
+
+        # ----------------------------------------------------------------------
+        # 2. Two-Stream Electrostatic Beam Instability & Accurate div(E) Cleaning
+        # ----------------------------------------------------------------------
+        @testset "ImplicitPICSimulation: counter-streaming electron beam & div(E) cleaning" begin
+            L = 2π
+            cfg = GridConfig(
+                n_cells=(16, 2, 1),
+                prob_lo=(0.0, 0.0, 0.0),
+                prob_hi=(L, 1.0, 1.0),
+                is_periodic=(true, true, true)
+            )
+            grid = FLEKSGrid(cfg)
+            k_mode = 2π / L
+            v_beam = 0.2
+            dv = 0.01
+
+            ion_cfg = SpeciesConfig(
+                name="ions", charge=1.0, mass=100.0,
+                ppc=(2, 1, 1), density=100.0,
+                u_bulk=(0.0, 0.0, 0.0), u_th=(0.001, 0.001, 0.001), quiet_start=true
+            )
+            beam1_cfg = SpeciesConfig(
+                name="beam1", charge=-1.0, mass=1.0,
+                ppc=(2, 1, 1), density=0.5,
+                u_bulk=(v_beam, 0.0, 0.0), u_th=(0.01, 0.01, 0.01), quiet_start=true
+            )
+            beam2_cfg = SpeciesConfig(
+                name="beam2", charge=-1.0, mass=1.0,
+                ppc=(2, 1, 1), density=0.5,
+                u_bulk=(-v_beam, 0.0, 0.0), u_th=(0.01, 0.01, 0.01), quiet_start=true
+            )
+            icfg = ImplicitSolverConfig(
+                theta=0.5,
+                coef_diff=0.1,
+                tol=1e-9,
+                max_iter=100,
+                krylov_type=SOLVER_GMRES,
+                precond_type=PRECOND_BLOCK_JACOBI,
+                correct_divE=true,
+                n_divE_iter=1,
+                divE_tol=1e-8
+            )
+            sim = ImplicitPICSimulation(grid, [ion_cfg, beam1_cfg, beam2_cfg]; solver_cfg=icfg)
+            init_particles_maxwellian!(sim.species[1], grid; rng=MersenneTwister(1))
+            init_particles_maxwellian!(
+                sim.species[2], grid;
+                u_bulk_fn=(x, y, z) -> (v_beam + dv * sin(k_mode * x), 0.0, 0.0),
+                rng=MersenneTwister(2)
+            )
+            init_particles_maxwellian!(
+                sim.species[3], grid;
+                u_bulk_fn=(x, y, z) -> (-v_beam - dv * sin(k_mode * x), 0.0, 0.0),
+                rng=MersenneTwister(3)
+            )
+            init_implicit_fields!(sim)
+
+            e_tot_0 = sim.total_plasma_energy + calc_E_energy(grid, sim.node_E) + calc_B_energy(grid, sim.center_B)
+            for _ in 1:6
+                step_implicit_pic!(sim, 0.05)
+            end
+            e_E_1 = calc_E_energy(grid, sim.node_E)
+            e_tot_1 = sim.total_plasma_energy + e_E_1 + calc_B_energy(grid, sim.center_B)
+
+            # Beam perturbation generates electrostatic field energy while conserving total energy
+            @test e_E_1 > 0.0
+            @test isapprox(e_tot_1, e_tot_0; rtol=5e-3)
+        end
+    end
 finally
     # Keep AMReX initialized if running interactively, or finalize at exit
 end
