@@ -598,6 +598,151 @@ try
             @test isapprox(st_r.mu, hist_r[2].mu; rtol=1e-12)
         end
     end
+
+    @testset "FLEKS.jl Phase 5: Particle Split/Merge, Multi-Level AMR & Preferences Hook" begin
+        # ----------------------------------------------------------------------
+        # 1. Particle Split & Conservative 6-to-5 Merge (Exact Mass, Momentum, Energy)
+        # ----------------------------------------------------------------------
+        @testset "Particle split and 6-to-5 merge exact conservation" begin
+            cfg = GridConfig(
+                n_cells=(4, 4, 1),
+                prob_lo=(0.0, 0.0, 0.0),
+                prob_hi=(1.0, 1.0, 1.0),
+                is_periodic=(true, true, true)
+            )
+            grid = FLEKSGrid(cfg)
+            sp_cfg = SpeciesConfig(
+                name="ions", charge=1.0, mass=1.0,
+                ppc=(2, 2, 1), density=1.5,
+                u_bulk=(0.1, -0.2, 0.05),
+                u_th=(0.08, 0.06, 0.04),
+                quiet_start=false
+            )
+            sp = PicParticles(grid, sp_cfg, 1)
+            init_particles_maxwellian!(sp, grid; rng=MersenneTwister(555), random_pos=true)
+
+            function total_particle_invariants(sp::PicParticles, grid::FLEKSGrid)
+                Q = 0.0
+                Px, Py, Pz = 0.0, 0.0, 0.0
+                K = 0.0
+                for lev in 0:(n_levels(grid) - 1)
+                    AMReX.each_particle_tile(sp.pc, lev) do pti
+                        np = Int(AMReX.num_particles(pti))
+                        idv = AMReX.idcpu_vec(pti)
+                        qpv = AMReX.real_vec(pti, iqp_)
+                        upv = AMReX.real_vec(pti, iup_)
+                        vpv = AMReX.real_vec(pti, ivp_)
+                        wpv = AMReX.real_vec(pti, iwp_)
+                        for p in 1:np
+                            if AMReX.is_valid_idcpu(idv[p])
+                                q = qpv[p]
+                                u, v, w = upv[p], vpv[p], wpv[p]
+                                Q += q
+                                Px += q * u
+                                Py += q * v
+                                Pz += q * w
+                                K += 0.5 * q * (u * u + v * v + w * w)
+                            end
+                        end
+                    end
+                end
+                return (Q, Px, Py, Pz, K)
+            end
+
+            np0 = AMReX.total_number_of_particles(sp.pc)
+            Q0, Px0, Py0, Pz0, K0 = total_particle_invariants(sp, grid)
+
+            # 1a. Split particles by lowering split_limit so every particle splits
+            sm_split = SplitMergeConfig(enable_split=true, enable_merge=false, split_limit=0.5)
+            n_split = split_particles!(sp, grid, sm_split; rng=MersenneTwister(77))
+            @test n_split == np0
+            np1 = AMReX.total_number_of_particles(sp.pc)
+            @test np1 == 2 * np0
+
+            Q1, Px1, Py1, Pz1, K1 = total_particle_invariants(sp, grid)
+            @test isapprox(Q1, Q0; atol=1e-14)
+            @test isapprox(Px1, Px0; atol=1e-14)
+            @test isapprox(Py1, Py0; atol=1e-14)
+            @test isapprox(Pz1, Pz0; atol=1e-14)
+            @test isapprox(K1, K0; atol=1e-14)
+
+            # 1b. Merge particles back down using 6-to-5 conservative merge
+            sm_merge = SplitMergeConfig(
+                enable_split=false, enable_merge=true,
+                merge_limit=1.0, n_part_combine=6, n_part_new=5
+            )
+            n_removed = merge_particles!(sp, grid, sm_merge; rng=MersenneTwister(88))
+            @test n_removed > 0
+            np2 = AMReX.total_number_of_particles(sp.pc)
+            @test np2 == np1 - n_removed
+
+            Q2, Px2, Py2, Pz2, K2 = total_particle_invariants(sp, grid)
+            @test isapprox(Q2, Q0; atol=1e-13)
+            @test isapprox(Px2, Px0; atol=1e-13)
+            @test isapprox(Py2, Py0; atol=1e-13)
+            @test isapprox(Pz2, Pz0; atol=1e-13)
+            @test isapprox(K2, K0; atol=1e-13)
+        end
+
+        # ----------------------------------------------------------------------
+        # 2. Multi-Level AMR Grid, Coarse-Fine Field Sync & 2-Level Hybrid-PIC
+        # ----------------------------------------------------------------------
+        @testset "Multi-level AMR (2 levels) grid, coarse-fine sync & Hybrid-PIC step" begin
+            cfg_amr = GridConfig(
+                n_cells=(8, 8, 8),
+                prob_lo=(0.0, 0.0, 0.0),
+                prob_hi=(1.0, 1.0, 1.0),
+                is_periodic=(true, true, true),
+                max_level=1,
+                ref_ratio=2,
+                max_grid_size=8
+            )
+            ref_box = BoxShape((0.25, 0.25, 0.25), (0.75, 0.75, 0.75))
+            grid_amr = FLEKSGrid(cfg_amr; refine_shapes=AbstractGeoShape[ref_box])
+            @test n_levels(grid_amr) == 2
+            @test AMReX.finest_level(grid_amr) == 1
+
+            # Verify coarse cells covered by level 1 are marked Bit.is_refined
+            n_ref_cells = 0
+            AMReX.each_fab(grid_amr.cell_status[1]) do mfi, vbx, arr
+                rx, ry, rz = AMReX.bounds(vbx)
+                for k in rz, j in ry, i in rx
+                    if Bit.is_refined(arr[i, j, k, 1])
+                        n_ref_cells += 1
+                    end
+                end
+            end
+            @test n_ref_cells > 0
+
+            # Run a 2-level HybridSimulation and verify sync_amr_fields! + conservation
+            sp_cfg = SpeciesConfig(
+                name="ions", charge=1.0, mass=1.0,
+                ppc=(1, 1, 1), density=1.0,
+                u_bulk=(0.0, 0.0, 0.0), u_th=(0.01, 0.01, 0.01),
+                quiet_start=false
+            )
+            sim_amr = HybridSimulation(
+                grid_amr, [sp_cfg];
+                solver_cfg=HybridSolverConfig(use_rk4=true, n_subcycle=1, use_hall=true)
+            )
+            n_added = init_particles_maxwellian!(sim_amr.species[1], grid_amr; rng=MersenneTwister(321))
+            @test n_added > 0
+            init_hybrid_fields!(sim_amr; B_fn=(x, y, z) -> (0.0, 0.0, 1.0))
+
+            sync_amr_fields!(grid_amr, sim_amr.center_B, sim_amr.node_B, sim_amr.node_E, sim_amr.field_bc)
+            eb0 = calc_B_energy(grid_amr, sim_amr.center_B)
+            @test isapprox(eb0, 1.0 / (8π); rtol=1e-12)
+
+            step_hybrid!(sim_amr, 0.01)
+            sync_amr_fields!(grid_amr, sim_amr.center_B, sim_amr.node_B, sim_amr.node_E, sim_amr.field_bc)
+            eb1 = calc_B_energy(grid_amr, sim_amr.center_B)
+            @test isfinite(eb1)
+            @test isapprox(eb1, eb0; rtol=1e-3)
+
+            # Verify Preferences.jl GPU hook function is exported and callable
+            @test isdefined(AMReX, :set_amrex_prefix!)
+        end
+    end
 finally
     # Keep AMReX initialized if running interactively, or finalize at exit
 end

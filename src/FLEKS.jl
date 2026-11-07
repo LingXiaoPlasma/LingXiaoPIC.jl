@@ -19,6 +19,7 @@ include("particles.jl")
 include("hybrid_solver.jl")
 include("implicit_solver.jl")
 include("test_particles.jl")
+include("split_merge.jl")
 
 export Bit
 export FieldBCType, BC_PERIODIC, BC_FIXED, BC_INFLOW, BC_OUTFLOW, BC_CONDUCTING, BC_WAVE
@@ -66,5 +67,7 @@ export divE_cleaning!, step_implicit_pic!
 
 export TestParticleState, TestParticleTracker, add_test_particles!
 export calc_magnetic_moment, calc_guiding_center_drifts, step_test_particles!
+
+export split_particles!, merge_cluster_exact!, merge_particles!, sync_amr_fields!
 
 end # module FLEKS

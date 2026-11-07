@@ -319,7 +319,7 @@ function mark_refined_cells!(g::FLEKSGrid)
     for clev in 0:(nlev - 2)
         flev = clev + 1
         fba = box_array(g, flev)
-        nb = Int(AMReX.length(fba))
+        nb = Int(AMReX.size(fba))
         fine_boxes = [AMReX.bounds(AMReX.get_box(fba, Int32(b))) for b in 0:(nb - 1)]
 
         cs = g.cell_status[clev + 1]

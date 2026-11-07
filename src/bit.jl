@@ -51,3 +51,4 @@ const iBodyInterior_     = Int32(9)
 @inline set_body_interior(s::Int32)::Int32     = set_bit(s, iBodyInterior_)
 
 end # module Bit
+

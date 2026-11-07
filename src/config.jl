@@ -142,3 +142,4 @@ Base.@kwdef struct SplitMergeConfig
     fast_merge::Bool = false
     separate_velocity::Bool = false
 end
+
