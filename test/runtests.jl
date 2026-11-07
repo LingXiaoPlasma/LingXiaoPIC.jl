@@ -524,6 +524,80 @@ try
             @test isapprox(e_tot_1, e_tot_0; rtol=5e-3)
         end
     end
+
+    @testset "FLEKS.jl Phase 4: Test Particle Tracker (Relativistic Boris, ExB & Grad-B Drifts)" begin
+        # ----------------------------------------------------------------------
+        # 1. Non-Relativistic & Relativistic Gyromotion + ExB Drift
+        # ----------------------------------------------------------------------
+        @testset "TestParticleTracker: non-relativistic ExB drift & relativistic gyromotion" begin
+            cfg = GridConfig(
+                n_cells=(8, 8, 8),
+                prob_lo=(-10.0, -10.0, -10.0),
+                prob_hi=(10.0, 10.0, 10.0),
+                is_periodic=(true, true, true)
+            )
+            grid = FLEKSGrid(cfg)
+
+            # 1a. Non-relativistic ExB drift: E = (0, Ey, 0), B = (0, 0, Bz) => v_ExB = (Ey/Bz, 0, 0)
+            Ey = 0.2
+            Bz = 2.0
+            v_ExB_exact = Ey / Bz
+            tracker = TestParticleTracker(grid; charge=1.0, mass=1.0, relativistic=false, record_history=true)
+            pids = add_test_particles!(tracker, [(0.0, 0.0, 0.0)], [(v_ExB_exact, 0.1, 0.05)])
+            @test length(pids) == 1
+
+            # Push for 2 full gyroperiods: T_gyro = 2π m / (q Bz) = π
+            n_steps = 200
+            dt = (2 * π) / n_steps
+            for _ in 1:n_steps
+                step_test_particles!(
+                    tracker, dt;
+                    E_fn=(x, y, z, t) -> (0.0, Ey, 0.0),
+                    B_fn=(x, y, z, t) -> (0.0, 0.0, Bz)
+                )
+            end
+            hist = tracker.trajectories[pids[1]]
+            @test length(hist) == n_steps + 1
+            st_end = last(hist)
+            t_end = st_end.t
+            @test isapprox(st_end.x, v_ExB_exact * t_end; atol=1e-3)
+            @test isapprox(st_end.y, 0.0; atol=1e-3)
+            @test isapprox(st_end.z, 0.05 * t_end; atol=1e-12)
+            # First adiabatic invariant μ = m v_⊥^2 / (2B) in frame moving at v_ExB:
+            # Verify guiding center drift helper matches analytical values
+            v_exb, v_gb = calc_guiding_center_drifts(
+                1.0, 1.0, 0.0, 0.2, 0.0, (0.0, Ey, 0.0), (0.0, 0.0, Bz), (0.1, 0.0, 0.0)
+            )
+            @test isapprox(v_exb[1], v_ExB_exact; atol=1e-15)
+            # B = (0,0,Bz), grad_B = (dB/dx, 0, 0) => B x grad_B = (0, Bz * dB/dx, 0)
+            @test isapprox(v_gb[2], 0.5 * 1.0 * 0.04 / (1.0 * Bz^2) * 0.1; atol=1e-15)
+
+            # 1b. Relativistic gyromotion energy & μ conservation + Lorentz factor γ period scaling
+            v0 = 0.6 # γ = 1 / sqrt(1 - 0.36) = 1.25
+            gamma_exact = 1.0 / sqrt(1.0 - v0^2)
+            tracker_rel = TestParticleTracker(grid; charge=1.0, mass=1.0, relativistic=true, record_history=true)
+            pids_r = add_test_particles!(tracker_rel, [(0.0, 0.0, 0.0)], [(v0, 0.0, 0.0)])
+            # Relativistic gyroperiod is T_rel = 2π γ m / (q Bz)
+            T_rel = 2π * gamma_exact / Bz
+            n_r = 400
+            dt_r = T_rel / n_r
+            for _ in 1:n_r
+                step_test_particles!(
+                    tracker_rel, dt_r;
+                    E_fn=(x, y, z, t) -> (0.0, 0.0, 0.0),
+                    B_fn=(x, y, z, t) -> (0.0, 0.0, Bz)
+                )
+            end
+            hist_r = tracker_rel.trajectories[pids_r[1]]
+            st_r = last(hist_r)
+            # After 1 relativistic gyroperiod, particle returns to origin with initial velocity (v0, 0, 0)
+            @test isapprox(st_r.x, 0.0; atol=2e-3)
+            @test isapprox(st_r.y, 0.0; atol=2e-3)
+            @test isapprox(st_r.ux, v0; atol=2e-3)
+            @test isapprox(st_r.uy, 0.0; atol=2e-3)
+            @test isapprox(st_r.mu, hist_r[2].mu; rtol=1e-12)
+        end
+    end
 finally
     # Keep AMReX initialized if running interactively, or finalize at exit
 end

@@ -18,6 +18,7 @@ include("bc.jl")
 include("particles.jl")
 include("hybrid_solver.jl")
 include("implicit_solver.jl")
+include("test_particles.jl")
 
 export Bit
 export FieldBCType, BC_PERIODIC, BC_FIXED, BC_INFLOW, BC_OUTFLOW, BC_CONDUCTING, BC_WAVE
@@ -62,5 +63,8 @@ export ImplicitPICSimulation, init_implicit_fields!, sum_implicit_species_moment
 export calc_mass_matrix!, assemble_implicit_rhs!, apply_maxwell_matvec!
 export solve_implicit_E!, push_particles_implicit_pc!, update_fields_from_E_theta!
 export divE_cleaning!, step_implicit_pic!
+
+export TestParticleState, TestParticleTracker, add_test_particles!
+export calc_magnetic_moment, calc_guiding_center_drifts, step_test_particles!
 
 end # module FLEKS
