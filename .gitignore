@@ -1,0 +1,6 @@
+Manifest.toml
+*.cov
+*.mem
+plt*/
+chk*/
+*.out

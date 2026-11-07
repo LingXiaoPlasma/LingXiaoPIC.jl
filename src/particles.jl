@@ -1,0 +1,839 @@
+# PicParticles: Pure-SoA Particle Container, Maxwellian Init, Boris Pusher & Moment Deposition
+
+# Moment component indices (1-based for Julia OffsetArray 4th index)
+const iRho_    = 1
+const iUx_     = 2
+const iUy_     = 3
+const iUz_     = 4
+const iMx_     = 2
+const iMy_     = 3
+const iMz_     = 4
+const iPxx_    = 5
+const iPyy_    = 6
+const iPzz_    = 7
+const iPxy_    = 8
+const iPxz_    = 9
+const iPyz_    = 10
+const iPpar_   = 11
+const iPperp_  = 12
+const iNum_    = 13
+const iWeight_ = 14
+const nMoments = 14
+const nHybridMomentsComps = 4
+
+# Particle SoA runtime component indices (1-based for AMReX.real_vec / int_vec)
+const iqp_    = 1
+const iup_    = 2
+const ivp_    = 3
+const iwp_    = 4
+const isupID_ = 1
+
+struct ParticleTileBackup
+    idcpu::Vector{UInt64}
+    px::Vector{Float64}
+    py::Vector{Float64}
+    pz::Vector{Float64}
+    qp::Vector{Float64}
+    up::Vector{Float64}
+    vp::Vector{Float64}
+    wp::Vector{Float64}
+end
+
+mutable struct PicParticles
+    config::SpeciesConfig
+    species_id::Int
+    charge::Float64
+    mass::Float64
+    qom::Float64
+    qom_sign::Float64
+    pc::AMReX.JlParticleContainer
+    next_id::Int64
+    backups::Dict{Tuple{Int, Int, Int}, ParticleTileBackup}
+end
+
+function PicParticles(grid::FLEKSGrid, cfg::SpeciesConfig, species_id::Int=1)
+    pc = AMReX.ParticleContainer(grid.amr; n_real=4, n_int=1)
+    qom = cfg.is_neutral ? 0.0 : (cfg.charge / cfg.mass)
+    qom_sign = qom >= 0.0 ? 1.0 : -1.0
+    return PicParticles(
+        cfg, species_id, cfg.charge, cfg.mass, qom, qom_sign,
+        pc, Int64(1), Dict{Tuple{Int, Int, Int}, ParticleTileBackup}()
+    )
+end
+
+"""
+    boris_push_nonrelativistic(ux, uy, uz, ex, ey, ez, bx, by, bz, qdto2mc)
+
+Standard non-relativistic Boris velocity update matching FLEKS `boris_push_nonrelativistic`.
+"""
+@inline function boris_push_nonrelativistic(
+    ux::Float64, uy::Float64, uz::Float64,
+    ex::Float64, ey::Float64, ez::Float64,
+    bx::Float64, by::Float64, bz::Float64,
+    qdto2mc::Float64
+)
+    ut = ux + qdto2mc * ex
+    vt = uy + qdto2mc * ey
+    wt = uz + qdto2mc * ez
+
+    omx = qdto2mc * bx
+    omy = qdto2mc * by
+    omz = qdto2mc * bz
+    omsq = omx * omx + omy * omy + omz * omz
+    denom = 2.0 / (1.0 + omsq)
+
+    # u_prime = u_minus + u_minus x omega
+    upx = ut + (vt * omz - wt * omy)
+    upy = vt + (wt * omx - ut * omz)
+    upz = wt + (ut * omy - vt * omx)
+
+    # u_plus = u_minus + (u_prime x omega) * (2 / (1 + omega^2))
+    ux_plus = ut + (upy * omz - upz * omy) * denom
+    uy_plus = vt + (upz * omx - upx * omz) * denom
+    uz_plus = wt + (upx * omy - upy * omx) * denom
+
+    # Final half electric kick: note ut + qdto2mc*ex - ux = 2*qdto2mc*ex
+    unp1 = ux_plus + qdto2mc * ex
+    vnp1 = uy_plus + qdto2mc * ey
+    wnp1 = uz_plus + qdto2mc * ez
+    return (unp1, vnp1, wnp1)
+end
+
+"""
+    boris_push_relativistic(ux, uy, uz, ex, ey, ez, bx, by, bz, qdto2mc)
+
+Relativistic Boris velocity update (`c = 1` in normalized CGS units) matching `TestParticles.cpp`.
+"""
+@inline function boris_push_relativistic(
+    ux::Float64, uy::Float64, uz::Float64,
+    ex::Float64, ey::Float64, ez::Float64,
+    bx::Float64, by::Float64, bz::Float64,
+    qdto2mc::Float64
+)
+    v2 = ux * ux + uy * uy + uz * uz
+    inv_gamma0 = sqrt(max(1e-20, 1.0 - v2))
+    gamma0 = 1.0 / inv_gamma0
+
+    # Four-velocity u = gamma * v
+    upx0 = ux * gamma0
+    upy0 = uy * gamma0
+    upz0 = uz * gamma0
+
+    ut = upx0 + qdto2mc * ex
+    vt = upy0 + qdto2mc * ey
+    wt = upz0 + qdto2mc * ez
+
+    p2 = ut * ut + vt * vt + wt * wt
+    inv_gamma = 1.0 / sqrt(1.0 + p2)
+
+    omx = qdto2mc * bx * inv_gamma
+    omy = qdto2mc * by * inv_gamma
+    omz = qdto2mc * bz * inv_gamma
+    omsq = omx * omx + omy * omy + omz * omz
+    denom = 2.0 / (1.0 + omsq)
+
+    upx = ut + (vt * omz - wt * omy)
+    upy = vt + (wt * omx - ut * omz)
+    upz = wt + (ut * omy - vt * omx)
+
+    ux_plus = ut + (upy * omz - upz * omy) * denom
+    uy_plus = vt + (upz * omx - upx * omz) * denom
+    uz_plus = wt + (upx * omy - upy * omx) * denom
+
+    unp1 = ux_plus + qdto2mc * ex
+    vnp1 = uy_plus + qdto2mc * ey
+    wnp1 = uz_plus + qdto2mc * ez
+
+    p2_final = unp1 * unp1 + vnp1 * vnp1 + wnp1 * wnp1
+    inv_gamma_final = 1.0 / sqrt(1.0 + p2_final)
+    return (unp1 * inv_gamma_final, vnp1 * inv_gamma_final, wnp1 * inv_gamma_final)
+end
+
+"""
+    init_particles_maxwellian!(sp::PicParticles, grid::FLEKSGrid;
+                               density_fn=nothing, u_bulk_fn=nothing, u_th_fn=nothing,
+                               weight_mod_fn=nothing, rng=Random.default_rng(), random_pos::Bool=false)
+
+Populate `sp` across all unrefined cells on all AMR levels.
+- `density_fn(x, y, z)` returns mass density `rho` (defaults to `sp.config.density`).
+- `u_bulk_fn(x, y, z)` returns `(ux, uy, uz)` (defaults to `sp.config.u_bulk`).
+- `u_th_fn(x, y, z)` returns `(uth_x, uth_y, uth_z)` (defaults to `sp.config.u_th`).
+- If `sp.config.quiet_start == true`, particles are initialized in opposite-thermal-velocity pairs
+  at identical sub-cell positions so initial net thermal momentum is identically zero.
+"""
+function init_particles_maxwellian!(
+    sp::PicParticles, grid::FLEKSGrid;
+    density_fn=nothing, u_bulk_fn=nothing, u_th_fn=nothing,
+    weight_mod_fn=nothing, rng::AbstractRNG=Random.default_rng(),
+    random_pos::Bool=false
+)
+    nlev = n_levels(grid)
+    ppc = sp.config.ppc
+    nx_p = ppc[1]
+    ny_p = ppc[2]
+    nz_p = grid.is_fake_2d ? 1 : ppc[3]
+    npcel = nx_p * ny_p * nz_p
+    if npcel <= 0
+        return 0
+    end
+
+    my_rank = Int(AMReX.mpi_rank())
+    abs_q_over_m = sp.config.is_neutral ? 1.0 : (abs(sp.charge) / sp.mass)
+    use_body = grid.config.use_body
+    bcenter = grid.config.body_center
+    brad2 = grid.config.body_radius^2
+
+    total_added = 0
+
+    for lev in 0:(nlev - 1)
+        cs = grid.cell_status[lev + 1]
+        plo = prob_lo(grid, lev)
+        dx = cell_size(grid, lev)
+        vol = cell_volume(grid, lev)
+        vol_per_part = sp.qom_sign * abs_q_over_m * vol / npcel
+
+        AMReX.each_fab(cs) do mfi, vbx, status_arr
+            grid_idx = Int(AMReX.grid_index(mfi))
+            tile_idx = Int(AMReX.local_tile_index(mfi))
+            rx, ry, rz = AMReX.bounds(vbx)
+
+            # Count max possible particles in this FAB to preallocate vectors
+            px_new = Float64[]
+            py_new = Float64[]
+            pz_new = Float64[]
+            qp_new = Float64[]
+            up_new = Float64[]
+            vp_new = Float64[]
+            wp_new = Float64[]
+            idcpu_new = UInt64[]
+            sup_new = Int32[]
+
+            for k in rz, j in ry, i in rx
+                st = status_arr[i, j, k, 1]
+                if Bit.is_refined(st)
+                    continue
+                end
+                if use_body
+                    xc = plo[1] + (i + 0.5) * dx[1]
+                    yc = plo[2] + (j + 0.5) * dx[2]
+                    zc = grid.is_fake_2d ? bcenter[3] : (plo[3] + (k + 0.5) * dx[3])
+                    if (xc - bcenter[1])^2 + (yc - bcenter[2])^2 + (zc - bcenter[3])^2 < brad2
+                        continue
+                    end
+                end
+
+                has_pair = false
+                ut_cached = (0.0, 0.0, 0.0)
+                pos_cached = (0.0, 0.0, 0.0)
+
+                for kk in 0:(nz_p - 1), jj in 0:(ny_p - 1), ii in 0:(nx_p - 1)
+                    fx = random_pos ? rand(rng) : 0.5
+                    fy = random_pos ? rand(rng) : 0.5
+                    fz = grid.is_fake_2d ? 0.5 : (random_pos ? rand(rng) : 0.5)
+
+                    xp = plo[1] + (i + (ii + fx) / nx_p) * dx[1]
+                    yp = plo[2] + (j + (jj + fy) / ny_p) * dx[2]
+                    zp = grid.is_fake_2d ? 0.0 : (plo[3] + (k + (kk + fz) / nz_p) * dx[3])
+
+                    # Sample density at deterministic subcell center xyz0
+                    x0 = plo[1] + (i + (ii + 0.5) / nx_p) * dx[1]
+                    y0 = plo[2] + (j + (jj + 0.5) / ny_p) * dx[2]
+                    z0 = grid.is_fake_2d ? 0.0 : (plo[3] + (k + (kk + 0.5) / nz_p) * dx[3])
+
+                    if sp.config.quiet_start && !random_pos && (nx_p % 2 == 0)
+                        if !has_pair
+                            # Co-locate the quiet-start pair at the midpoint between ii and ii+1
+                            xp = plo[1] + (i + (ii + 1.0) / nx_p) * dx[1]
+                            x0 = xp
+                            pos_cached = (xp, yp, zp)
+                        else
+                            xp, yp, zp = pos_cached
+                            x0, y0, z0 = pos_cached
+                        end
+                    end
+
+                    rho_val = density_fn === nothing ? sp.config.density : density_fn(x0, y0, z0)
+                    if rho_val <= 0.0
+                        continue
+                    end
+                    qp = vol_per_part * rho_val
+                    if weight_mod_fn !== nothing
+                        qp = weight_mod_fn(xp, yp, zp, qp)
+                    end
+                    if qp == 0.0
+                        continue
+                    end
+
+                    ub = u_bulk_fn === nothing ? sp.config.u_bulk : u_bulk_fn(xp, yp, zp)
+                    uth = u_th_fn === nothing ? sp.config.u_th : u_th_fn(xp, yp, zp)
+
+                    if sp.config.quiet_start
+                        if !has_pair
+                            ut_cached = (
+                                uth[1] * randn(rng),
+                                uth[2] * randn(rng),
+                                uth[3] * randn(rng)
+                            )
+                            ut = ut_cached
+                            has_pair = true
+                        else
+                            ut = (-ut_cached[1], -ut_cached[2], -ut_cached[3])
+                            has_pair = false
+                        end
+                    else
+                        ut = (
+                            uth[1] * randn(rng),
+                            uth[2] * randn(rng),
+                            uth[3] * randn(rng)
+                        )
+                    end
+
+                    push!(px_new, xp)
+                    push!(py_new, yp)
+                    push!(pz_new, zp)
+                    push!(qp_new, qp)
+                    push!(up_new, ub[1] + ut[1])
+                    push!(vp_new, ub[2] + ut[2])
+                    push!(wp_new, ub[3] + ut[3])
+                    push!(idcpu_new, AMReX.pack_idcpu(sp.next_id, my_rank))
+                    push!(sup_new, Int32(sp.species_id))
+                    sp.next_id += 1
+                end
+            end
+
+            n_add = length(idcpu_new)
+            if n_add > 0
+                old_np = Int(AMReX.tile_num_particles(sp.pc, Int32(lev), Int32(grid_idx), Int32(tile_idx)))
+                AMReX.resize_tile!(sp.pc, Int32(lev), Int32(grid_idx), Int32(tile_idx), old_np + n_add)
+
+                idv = AMReX.tile_idcpu_vec(sp.pc, lev, grid_idx, tile_idx)
+                pxv, pyv, pzv = AMReX.tile_pos_vecs(sp.pc, lev, grid_idx, tile_idx)
+                qpv = AMReX.tile_real_vec(sp.pc, lev, grid_idx, tile_idx, iqp_)
+                upv = AMReX.tile_real_vec(sp.pc, lev, grid_idx, tile_idx, iup_)
+                vpv = AMReX.tile_real_vec(sp.pc, lev, grid_idx, tile_idx, ivp_)
+                wpv = AMReX.tile_real_vec(sp.pc, lev, grid_idx, tile_idx, iwp_)
+                supv = AMReX.tile_int_vec(sp.pc, lev, grid_idx, tile_idx, isupID_)
+
+                @inbounds for idx in 1:n_add
+                    dst = old_np + idx
+                    idv[dst] = idcpu_new[idx]
+                    pxv[dst] = px_new[idx]
+                    pyv[dst] = py_new[idx]
+                    pzv[dst] = pz_new[idx]
+                    qpv[dst] = qp_new[idx]
+                    upv[dst] = up_new[idx]
+                    vpv[dst] = vp_new[idx]
+                    wpv[dst] = wp_new[idx]
+                    supv[dst] = sup_new[idx]
+                end
+                total_added += n_add
+            end
+        end
+    end
+
+    AMReX.redistribute!(sp.pc)
+    return total_added
+end
+
+"""
+    save_particles_for_pc!(sp::PicParticles, grid::FLEKSGrid)
+
+Save particle positions, velocities, weights, and IDs across all tiles for predictor-corrector steps.
+"""
+function save_particles_for_pc!(sp::PicParticles, grid::FLEKSGrid)
+    empty!(sp.backups)
+    nlev = n_levels(grid)
+    for lev in 0:(nlev - 1)
+        AMReX.each_particle_tile(sp.pc, lev) do pti
+            gidx = Int(AMReX.grid_index(pti))
+            tidx = Int(AMReX.local_tile_index(pti))
+            idv = AMReX.idcpu_vec(pti)
+            pxv, pyv, pzv = AMReX.pos_vecs(pti)
+            qpv = AMReX.real_vec(pti, iqp_)
+            upv = AMReX.real_vec(pti, iup_)
+            vpv = AMReX.real_vec(pti, ivp_)
+            wpv = AMReX.real_vec(pti, iwp_)
+            sp.backups[(lev, gidx, tidx)] = ParticleTileBackup(
+                copy(idv), copy(pxv), copy(pyv), copy(pzv),
+                copy(qpv), copy(upv), copy(vpv), copy(wpv)
+            )
+        end
+    end
+    return nothing
+end
+
+"""
+    restore_particles_from_pc!(sp::PicParticles, grid::FLEKSGrid)
+
+Restore particle state from `sp.backups` before the corrector push.
+"""
+function restore_particles_from_pc!(sp::PicParticles, grid::FLEKSGrid)
+    for ((lev, gidx, tidx), b) in sp.backups
+        np = length(b.idcpu)
+        AMReX.resize_tile!(sp.pc, Int32(lev), Int32(gidx), Int32(tidx), np)
+        copyto!(AMReX.tile_idcpu_vec(sp.pc, lev, gidx, tidx), b.idcpu)
+        pxv, pyv, pzv = AMReX.tile_pos_vecs(sp.pc, lev, gidx, tidx)
+        copyto!(pxv, b.px)
+        copyto!(pyv, b.py)
+        copyto!(pzv, b.pz)
+        copyto!(AMReX.tile_real_vec(sp.pc, lev, gidx, tidx, iqp_), b.qp)
+        copyto!(AMReX.tile_real_vec(sp.pc, lev, gidx, tidx, iup_), b.up)
+        copyto!(AMReX.tile_real_vec(sp.pc, lev, gidx, tidx, ivp_), b.vp)
+        copyto!(AMReX.tile_real_vec(sp.pc, lev, gidx, tidx, iwp_), b.wp)
+    end
+    return nothing
+end
+
+"""
+    deposit_esirkepov!(j_arr, x0, x1, q, v_out, plo, inv_dx, dx, inv_dt, inv_vol, is_fake_2d)
+
+Charge-conserving Esirkepov current deposition matching `ParticlesMover.cpp`.
+"""
+@inline function deposit_esirkepov!(
+    j_arr, x0::NTuple{3, Float64}, x1::NTuple{3, Float64},
+    q::Float64, v_out::Float64,
+    plo::NTuple{3, Float64}, inv_dx::NTuple{3, Float64}, dx::NTuple{3, Float64},
+    inv_dt::Float64, inv_vol::Float64, is_fake_2d::Bool
+)::Bool
+    ndim = is_fake_2d ? 2 : 3
+    base1, base2, base3 = 0, 0, 0
+    n1, n2, n3 = 1, 1, 1
+    S0 = zeros(Float64, 3, 3)
+    DS = zeros(Float64, 3, 3)
+
+    for d in 1:3
+        if d > ndim
+            S0[d, 1] = 1.0
+            continue
+        end
+        s0 = (x0[d] - plo[d]) * inv_dx[d]
+        s1 = (x1[d] - plo[d]) * inv_dx[d]
+        i0 = unsafe_trunc(Int, floor(s0))
+        i1 = unsafe_trunc(Int, floor(s1))
+        if abs(i1 - i0) > 1
+            return false
+        end
+        b = min(i0, i1)
+        nd = 2 + abs(i1 - i0)
+        if d == 1
+            base1, n1 = b, nd
+        elseif d == 2
+            base2, n2 = b, nd
+        else
+            base3, n3 = b, nd
+        end
+        f0 = s0 - i0
+        f1 = s1 - i1
+        S0[d, i0 - b + 1] += 1.0 - f0
+        S0[d, i0 - b + 2] += f0
+        s1_a = 1.0 - f1
+        s1_b = f1
+        for a in 1:nd
+            s1_val = (a == i1 - b + 1 ? s1_a : 0.0) + (a == i1 - b + 2 ? s1_b : 0.0)
+            DS[d, a] = s1_val - S0[d, a]
+        end
+    end
+
+    bases = (base1, base2, base3)
+    ns = (n1, n2, n3)
+
+    @inline function transverse(e::Int, f::Int, ie::Int, jf::Int)
+        return S0[e, ie] * S0[f, jf] + 0.5 * DS[e, ie] * S0[f, jf] +
+               0.5 * S0[e, ie] * DS[f, jf] + DS[e, ie] * DS[f, jf] / 3.0
+    end
+
+    for d in 1:ndim
+        e = mod1(d + 1, 3)
+        f = mod1(d + 2, 3)
+        coef = -q * dx[d] * inv_dt * inv_vol
+        for ie in 1:ns[e], jf in 1:ns[f]
+            wt = transverse(e, f, ie, jf)
+            f_prev = 0.0
+            f_cum = 0.0
+            for a in 1:ns[d]
+                f_cum += coef * DS[d, a] * wt
+                j_node = 0.5 * (f_cum + f_prev)
+                f_prev = f_cum
+                if j_node == 0.0
+                    continue
+                end
+                idx1 = d == 1 ? (bases[1] + a - 1) : (e == 1 ? (bases[1] + ie - 1) : (bases[1] + jf - 1))
+                idx2 = d == 2 ? (bases[2] + a - 1) : (e == 2 ? (bases[2] + ie - 1) : (bases[2] + jf - 1))
+                idx3 = d == 3 ? (bases[3] + a - 1) : (e == 3 ? (bases[3] + ie - 1) : (bases[3] + jf - 1))
+                j_arr[idx1, idx2, idx3, d] += j_node
+            end
+        end
+    end
+
+    if is_fake_2d
+        coef = q * v_out * inv_vol
+        for a in 1:n1, b in 1:n2
+            w = transverse(1, 2, a, b)
+            if w != 0.0
+                j_arr[base1 + a - 1, base2 + b - 1, 0, 3] += coef * w
+            end
+        end
+    end
+    return true
+end
+
+"""
+    push_particles!(sp::PicParticles, grid::FLEKSGrid,
+                    node_E::Vector{AMReX.JlMultiFab}, node_B::Vector{AMReX.JlMultiFab},
+                    dt::Float64; dt_next::Float64=dt, push_stage::Int=0,
+                    pbc::ParticleBCConfig=ParticleBCConfig(),
+                    current_mf=nothing, trial_only::Bool=false)
+
+Advance particle velocities and positions via the Boris pusher.
+- `push_stage == 0`: leapfrog (`x^{n+1} = x^n + v^{n+1/2} * dt_loc`, gather at `x^n`).
+- `push_stage == 1`: predictor-corrector (`x^{n+1} = x^n + 0.5*(v^n + v^{n+1}) * dt_loc`, gather at `x^n`).
+- `push_stage == 2`: implicit midpoint (`x^{n+1} = x^n + 0.5*(v^n + v^{n+1}) * dt_loc`, gather at `x^n + 0.5*v^n*dt`).
+"""
+function push_particles!(
+    sp::PicParticles, grid::FLEKSGrid,
+    node_E::AbstractVector{<:AMReX.JlMultiFab}, node_B::AbstractVector{<:AMReX.JlMultiFab},
+    dt::Float64; dt_next::Float64=dt, push_stage::Int=0,
+    pbc::ParticleBCConfig=ParticleBCConfig(),
+    current_mf::Union{Nothing, AbstractVector{<:AMReX.JlMultiFab}}=nothing,
+    trial_only::Bool=false
+)
+    nlev = n_levels(grid)
+    qdto2mc = sp.qom * 0.5 * dt
+    dt_loc = 0.5 * (dt + dt_next)
+    inv_dt = 1.0 / dt
+    q_factor = sp.charge * sp.qom_sign
+    is_per = grid.config.is_periodic
+    use_body = grid.config.use_body
+    bcenter = grid.config.body_center
+    brad2 = grid.config.body_radius^2
+
+    for lev in 0:(nlev - 1)
+        plo = prob_lo(grid, lev)
+        phi = prob_hi(grid, lev)
+        dx = cell_size(grid, lev)
+        inv_dx = inv_cell_size(grid, lev)
+        inv_vol = inv_cell_volume(grid, lev)
+        E_mf = node_E[lev + 1]
+        B_mf = node_B[lev + 1]
+
+        if current_mf !== nothing
+            AMReX.set_val!(current_mf[lev + 1], 0.0)
+        end
+
+        AMReX.each_fab(E_mf) do mfi, vbx, E_arr
+            B_arr = AMReX.array4(B_mf, mfi)
+            j_arr = current_mf !== nothing ? AMReX.array4(current_mf[lev + 1], mfi) : E_arr
+            gidx = Int(AMReX.grid_index(mfi))
+            tidx = Int(AMReX.local_tile_index(mfi))
+            np = Int(AMReX.tile_num_particles(sp.pc, Int32(lev), Int32(gidx), Int32(tidx)))
+            if np == 0
+                return
+            end
+
+            idv = AMReX.tile_idcpu_vec(sp.pc, lev, gidx, tidx)
+            pxv, pyv, pzv = AMReX.tile_pos_vecs(sp.pc, lev, gidx, tidx)
+            qpv = AMReX.tile_real_vec(sp.pc, lev, gidx, tidx, iqp_)
+            upv = AMReX.tile_real_vec(sp.pc, lev, gidx, tidx, iup_)
+            vpv = AMReX.tile_real_vec(sp.pc, lev, gidx, tidx, ivp_)
+            wpv = AMReX.tile_real_vec(sp.pc, lev, gidx, tidx, iwp_)
+
+            @inbounds for p in 1:np
+                if !AMReX.is_valid_idcpu(idv[p])
+                    continue
+                end
+
+                xp = pxv[p]
+                yp = pyv[p]
+                zp = grid.is_fake_2d ? 0.0 : pzv[p]
+                u_start = upv[p]
+                v_start = vpv[p]
+                w_start = wpv[p]
+
+                if sp.config.is_neutral
+                    if !trial_only
+                        pxv[p] = xp + u_start * dt
+                        pyv[p] = yp + v_start * dt
+                        if !grid.is_fake_2d
+                            pzv[p] = zp + w_start * dt
+                        end
+                        apply_particle_domain_bc!(pxv, pyv, pzv, upv, vpv, wpv, idv, p,
+                                                  plo, phi, is_per, pbc, grid.is_fake_2d)
+                    end
+                    continue
+                end
+
+                # Position at which to evaluate E and B
+                x_eval = push_stage == 2 ? (xp + 0.5 * u_start * dt) : xp
+                y_eval = push_stage == 2 ? (yp + 0.5 * v_start * dt) : yp
+                z_eval = (!grid.is_fake_2d && push_stage == 2) ? (zp + 0.5 * w_start * dt) : zp
+
+                (i0, j0, k0), _, weights = find_node_interpolation_cic(
+                    x_eval, y_eval, z_eval, plo, inv_dx, grid.is_fake_2d
+                )
+
+                ex, ey, ez = interpolate_node_vector_cic(E_arr, i0, j0, k0, weights, grid.is_fake_2d)
+                bx, by, bz = interpolate_node_vector_cic(B_arr, i0, j0, k0, weights, grid.is_fake_2d)
+
+                unp1, vnp1, wnp1 = boris_push_nonrelativistic(
+                    u_start, v_start, w_start,
+                    ex, ey, ez, bx, by, bz, qdto2mc
+                )
+
+                u_drift = push_stage > 0 ? 0.5 * (u_start + unp1) : unp1
+                v_drift = push_stage > 0 ? 0.5 * (v_start + vnp1) : vnp1
+                w_drift = push_stage > 0 ? 0.5 * (w_start + wnp1) : wnp1
+
+                x_new = xp + u_drift * dt_loc
+                y_new = yp + v_drift * dt_loc
+                z_new = grid.is_fake_2d ? 0.0 : (zp + w_drift * dt_loc)
+
+                if current_mf !== nothing
+                    deposit_esirkepov!(
+                        j_arr, (xp, yp, zp), (x_new, y_new, z_new),
+                        q_factor * qpv[p], w_drift * dt_loc * inv_dt,
+                        plo, inv_dx, dx, inv_dt, inv_vol, grid.is_fake_2d
+                    )
+                end
+
+                if trial_only
+                    continue
+                end
+
+                upv[p] = unp1
+                vpv[p] = vnp1
+                wpv[p] = wnp1
+                pxv[p] = x_new
+                pyv[p] = y_new
+                if !grid.is_fake_2d
+                    pzv[p] = z_new
+                end
+
+                if use_body
+                    zb = grid.is_fake_2d ? bcenter[3] : z_new
+                    if (x_new - bcenter[1])^2 + (y_new - bcenter[2])^2 + (zb - bcenter[3])^2 < brad2
+                        idv[p] = AMReX.make_invalid_idcpu(idv[p])
+                        continue
+                    end
+                end
+
+                apply_particle_domain_bc!(pxv, pyv, pzv, upv, vpv, wpv, idv, p,
+                                          plo, phi, is_per, pbc, grid.is_fake_2d)
+            end
+        end
+
+        if current_mf !== nothing
+            geom = geometry(grid, lev)
+            fold_wall_ghost_nodes!(grid, lev, current_mf[lev + 1], pbc)
+            AMReX.sum_boundary!(current_mf[lev + 1], geom)
+            AMReX.fill_boundary!(current_mf[lev + 1], geom)
+        end
+    end
+
+    if !trial_only
+        AMReX.redistribute!(sp.pc)
+    end
+    return nothing
+end
+
+"""
+    update_position_to_half_stage!(sp::PicParticles, grid::FLEKSGrid, dt::Float64; pbc=ParticleBCConfig())
+
+Advance particle positions by a half step `0.5 * dt * v` and redistribute.
+"""
+function update_position_to_half_stage!(
+    sp::PicParticles, grid::FLEKSGrid, dt::Float64; pbc::ParticleBCConfig=ParticleBCConfig()
+)
+    dt_loc = 0.5 * dt
+    nlev = n_levels(grid)
+    is_per = grid.config.is_periodic
+
+    for lev in 0:(nlev - 1)
+        plo = prob_lo(grid, lev)
+        phi = prob_hi(grid, lev)
+        AMReX.each_particle_tile(sp.pc, lev) do pti
+            np = Int(AMReX.num_particles(pti))
+            idv = AMReX.idcpu_vec(pti)
+            pxv, pyv, pzv = AMReX.pos_vecs(pti)
+            upv = AMReX.real_vec(pti, iup_)
+            vpv = AMReX.real_vec(pti, ivp_)
+            wpv = AMReX.real_vec(pti, iwp_)
+
+            @inbounds for p in 1:np
+                if !AMReX.is_valid_idcpu(idv[p])
+                    continue
+                end
+                pxv[p] += upv[p] * dt_loc
+                pyv[p] += vpv[p] * dt_loc
+                if !grid.is_fake_2d
+                    pzv[p] += wpv[p] * dt_loc
+                end
+                apply_particle_domain_bc!(pxv, pyv, pzv, upv, vpv, wpv, idv, p,
+                                          plo, phi, is_per, pbc, grid.is_fake_2d)
+            end
+        end
+    end
+    AMReX.redistribute!(sp.pc)
+    return nothing
+end
+
+"""
+    sum_moments!(sp::PicParticles, grid::FLEKSGrid, node_moments::Vector{AMReX.JlMultiFab},
+                 node_B::Vector{AMReX.JlMultiFab}; pbc::ParticleBCConfig=ParticleBCConfig(),
+                 convert_to_fluid::Bool=true) -> Float64
+
+Deposit the 14 moment components of species `sp` onto `node_moments`, sum across processor/periodic
+boundaries, optionally convert raw charge-weighted moments to fluid mass/momentum/pressure moments,
+and return the total species kinetic energy.
+"""
+function sum_moments!(
+    sp::PicParticles, grid::FLEKSGrid,
+    node_moments::AbstractVector{<:AMReX.JlMultiFab},
+    node_B::AbstractVector{<:AMReX.JlMultiFab};
+    pbc::ParticleBCConfig=ParticleBCConfig(),
+    convert_to_fluid::Bool=true
+)::Float64
+    nlev = n_levels(grid)
+    total_energy = 0.0
+    m_over_abs_q = sp.config.is_neutral ? sp.mass : (sp.mass / abs(sp.charge))
+
+    for lev in 0:(nlev - 1)
+        mom_mf = node_moments[lev + 1]
+        B_mf = node_B[lev + 1]
+        AMReX.set_val!(mom_mf, 0.0)
+        plo = prob_lo(grid, lev)
+        inv_dx = inv_cell_size(grid, lev)
+        inv_vol = inv_cell_volume(grid, lev)
+
+        AMReX.each_fab(mom_mf) do mfi, vbx, mom_arr
+            B_arr = AMReX.array4(B_mf, mfi)
+            gidx = Int(AMReX.grid_index(mfi))
+            tidx = Int(AMReX.local_tile_index(mfi))
+            np = Int(AMReX.tile_num_particles(sp.pc, Int32(lev), Int32(gidx), Int32(tidx)))
+            if np == 0
+                return
+            end
+
+            idv = AMReX.tile_idcpu_vec(sp.pc, lev, gidx, tidx)
+            pxv, pyv, pzv = AMReX.tile_pos_vecs(sp.pc, lev, gidx, tidx)
+            qpv = AMReX.tile_real_vec(sp.pc, lev, gidx, tidx, iqp_)
+            upv = AMReX.tile_real_vec(sp.pc, lev, gidx, tidx, iup_)
+            vpv = AMReX.tile_real_vec(sp.pc, lev, gidx, tidx, ivp_)
+            wpv = AMReX.tile_real_vec(sp.pc, lev, gidx, tidx, iwp_)
+
+            @inbounds for p in 1:np
+                if !AMReX.is_valid_idcpu(idv[p])
+                    continue
+                end
+                xp = pxv[p]
+                yp = pyv[p]
+                zp = grid.is_fake_2d ? 0.0 : pzv[p]
+                qp = qpv[p]
+                up = upv[p]
+                vp = vpv[p]
+                wp = wpv[p]
+
+                v2 = up * up + vp * vp + wp * wp
+                total_energy += 0.5 * abs(qp) * m_over_abs_q * v2
+
+                (i0, j0, k0), _, weights = find_node_interpolation_cic(
+                    xp, yp, zp, plo, inv_dx, grid.is_fake_2d
+                )
+
+                bx, by, bz = interpolate_node_vector_cic(B_arr, i0, j0, k0, weights, grid.is_fake_2d)
+                b2 = bx * bx + by * by + bz * bz
+                u_par2 = b2 > 1e-30 ? ((up * bx + vp * by + wp * bz)^2 / b2) : 0.0
+                u_perp2 = max(0.0, v2 - u_par2)
+
+                q = qp * inv_vol
+                vals = (
+                    q,                  # 1: iRho_
+                    q * up,             # 2: iUx_
+                    q * vp,             # 3: iUy_
+                    q * wp,             # 4: iUz_
+                    q * up * up,        # 5: iPxx_
+                    q * vp * vp,        # 6: iPyy_
+                    q * wp * wp,        # 7: iPzz_
+                    q * up * vp,        # 8: iPxy_
+                    q * up * wp,        # 9: iPxz_
+                    q * vp * wp,        # 10: iPyz_
+                    q * u_par2,         # 11: iPpar_
+                    0.5 * q * u_perp2,  # 12: iPperp_
+                    1.0,                # 13: iNum_
+                    abs(qp)             # 14: iWeight_
+                )
+
+                w_lo, w_hi = weights
+                w000, w100, w010, w110 = w_lo
+                for c in 1:nMoments
+                    vc = vals[c]
+                    mom_arr[i0,   j0,   k0, c] += w000 * vc
+                    mom_arr[i0+1, j0,   k0, c] += w100 * vc
+                    mom_arr[i0,   j0+1, k0, c] += w010 * vc
+                    mom_arr[i0+1, j0+1, k0, c] += w110 * vc
+                end
+                if !grid.is_fake_2d
+                    w001, w101, w011, w111 = w_hi
+                    k1 = k0 + 1
+                    for c in 1:nMoments
+                        vc = vals[c]
+                        mom_arr[i0,   j0,   k1, c] += w001 * vc
+                        mom_arr[i0+1, j0,   k1, c] += w101 * vc
+                        mom_arr[i0,   j0+1, k1, c] += w011 * vc
+                        mom_arr[i0+1, j0+1, k1, c] += w111 * vc
+                    end
+                end
+            end
+        end
+
+        geom = geometry(grid, lev)
+        fold_wall_ghost_nodes!(grid, lev, mom_mf, pbc)
+        AMReX.sum_boundary!(mom_mf, geom)
+        AMReX.fill_boundary!(mom_mf, geom)
+        apply_fake2d_k_clamp!(mom_mf, grid.is_fake_2d)
+
+        if convert_to_fluid
+            convert_to_fluid_moments!(sp, mom_mf)
+            AMReX.fill_boundary!(mom_mf, geom)
+            apply_fake2d_k_clamp!(mom_mf, grid.is_fake_2d)
+        end
+    end
+
+    return AMReX.parallel_reduce_sum(total_energy)
+end
+
+"""
+    convert_to_fluid_moments!(sp::PicParticles, mom_mf::AMReX.JlMultiFab)
+
+Convert raw charge-weighted moments into fluid mass density `rho`, momentum density `rho*u`,
+and pressure tensor components `P_ij` matching `ParticlesMoments.cpp`.
+"""
+function convert_to_fluid_moments!(sp::PicParticles, mom_mf::AMReX.JlMultiFab)
+    factor = sp.qom_sign * (sp.config.is_neutral ? sp.mass : (sp.mass / abs(sp.charge)))
+    AMReX.each_fab(mom_mf) do mfi, vbx, arr
+        rx, ry, rz = AMReX.bounds(vbx)
+        @inbounds for k in rz, j in ry, i in rx
+            rho_raw = arr[i, j, k, iRho_]
+            if rho_raw == 0.0
+                continue
+            end
+            u = arr[i, j, k, iUx_] / rho_raw
+            v = arr[i, j, k, iUy_] / rho_raw
+            w = arr[i, j, k, iUz_] / rho_raw
+
+            arr[i, j, k, iPxx_] = (arr[i, j, k, iPxx_] - u * u * rho_raw) * factor
+            arr[i, j, k, iPyy_] = (arr[i, j, k, iPyy_] - v * v * rho_raw) * factor
+            arr[i, j, k, iPzz_] = (arr[i, j, k, iPzz_] - w * w * rho_raw) * factor
+            arr[i, j, k, iPxy_] = (arr[i, j, k, iPxy_] - u * v * rho_raw) * factor
+            arr[i, j, k, iPxz_] = (arr[i, j, k, iPxz_] - u * w * rho_raw) * factor
+            arr[i, j, k, iPyz_] = (arr[i, j, k, iPyz_] - v * w * rho_raw) * factor
+            arr[i, j, k, iPpar_] *= factor
+            arr[i, j, k, iPperp_] *= factor
+
+            arr[i, j, k, iRho_] = rho_raw * factor
+            arr[i, j, k, iMx_] *= factor
+            arr[i, j, k, iMy_] *= factor
+            arr[i, j, k, iMz_] *= factor
+        end
+    end
+    return nothing
+end
