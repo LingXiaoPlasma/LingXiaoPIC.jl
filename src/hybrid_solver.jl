@@ -3,6 +3,15 @@
 const fourPI    = 4.0 * π
 const invFourPI = 1.0 / (4.0 * π)
 
+"""
+    HybridSimulation(grid::FLEKSGrid, species_cfgs::Vector{SpeciesConfig};
+                     solver_cfg=HybridSolverConfig(), field_bc=FieldBCConfig(), part_bc=ParticleBCConfig())
+
+Self-contained Hybrid-PIC simulation state holding kinetic ion species (`PicParticles`),
+staggered cell-centered magnetic field `center_B`, node-centered `node_B`, `node_E`, `node_J`,
+electron pressure `center_Pe`, species/total 14-component moment `MultiFab`s, preallocated
+RK4/SSPRK3 sub-cycling buffers, and a `TimerOutput` profiler.
+"""
 mutable struct HybridSimulation
     grid::FLEKSGrid
     solver_cfg::HybridSolverConfig

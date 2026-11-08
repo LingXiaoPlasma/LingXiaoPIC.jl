@@ -1,0 +1,35 @@
+# Hybrid-PIC Solver
+
+## Physical Formulation
+
+In the **Hybrid-PIC** model ([`HybridSimulation`](@ref)), ions (and optional heavy species or neutrals) are treated as kinetic macro-particles evolved via the non-relativistic Boris pusher, while electrons are modeled as a massless charge-neutralizing fluid ($n_e = \rho_i / e$).
+
+### Generalized Ohm's Law
+
+The nodal electric field $\mathbf{E}$ is evaluated from the generalized Ohm's law ([`assemble_ohm_E!`](@ref)):
+
+$$\mathbf{E} = -\mathbf{u}_i \times \mathbf{B} + \frac{1}{\rho_{\text{eff}}}\mathbf{J} \times \mathbf{B} - \frac{\nabla p_e}{\rho_{\text{eff}}} + \eta \mathbf{J} - \eta_H \nabla^2 \mathbf{J}$$
+
+where:
+- $\mathbf{J} = \frac{1}{4\pi}\nabla \times \mathbf{B}$ is the total current density (in Gaussian-normalized FLEKS units where $4\pi$ is absorbed via `invFourPI`),
+- $\rho_{\text{eff}} = \max(\rho_i, \rho_{\text{min,ohm}})$ prevents vacuum division-by-zero in low-density wakes (`rho_min_ohm = 0.05` by default),
+- $-\mathbf{u}_i \times \mathbf{B}$ is the convective (ideal MHD) electric field,
+- $\frac{1}{\rho_{\text{eff}}}\mathbf{J} \times \mathbf{B}$ is the **Hall term** (`use_hall = true`), which decouples ions and electrons at ion inertial scales $d_i$ and supports dispersive Whistler waves,
+- $-\frac{\nabla p_e}{\rho_{\text{eff}}}$ is the **ambipolar electron pressure gradient** ([`compute_ambipolar_E!`](@ref)), supporting either an adiabatic/isothermal polytropic closure $p_e = p_{e0}(\rho/\rho_0)^{\gamma_e}$ or a full advection-compression PDE for $p_e$ (`use_electron_pressure_eq = true`) discretized with 2nd-order MUSCL-Rusanov fluxes,
+- $\eta \mathbf{J}$ and $-\eta_H \nabla^2 \mathbf{J}$ provide resistive (`eta_resistivity`) and hyper-resistive (`eta_hyper`) current sheet dissipation.
+
+### Faraday's Law & Magnetic Sub-Cycling
+
+The cell-centered magnetic field $\mathbf{B}_c$ is advanced via Faraday's law:
+
+$$\frac{\partial \mathbf{B}_c}{\partial t} = -\nabla \times \mathbf{E}_n + \mathbf{D}_{\text{upwind}}(\mathbf{B}_c)$$
+
+using either classical 4-stage Runge-Kutta (`use_rk4 = true`) or 3-stage Strong-Stability-Preserving Runge-Kutta (`use_rk4 = false`, SSPRK3), sub-cycled `n_subcycle` times per ion particle step $\Delta t$ ([`update_B_hybrid!`](@ref)).
+
+### Predictor-Corrector Time Integration
+
+When `use_predictor_corrector = true` in [`HybridSolverConfig`](@ref), [`step_hybrid!`](@ref) executes a 2-stage Predictor-Corrector cycle:
+1. **Save State**: Particle tile coordinates and velocities are snapshotted (`save_particles_for_pc!`), and time-$n$ moments $\rho^n, \mathbf{M}^n$ are stored in `node_plasma_prev`.
+2. **Predictor Push**: Particles are pushed a full step $\Delta t$ using $(\mathbf{E}^n, \mathbf{B}^n)$ and deposited at $\mathbf{x}^{n+1/2}$ to estimate time-centered moments, while $\mathbf{B}$ is sub-cycled to $\mathbf{B}^{*,n+1}$ with per-stage velocity reconstruction between $\mathbf{u}^n$ and $\mathbf{u}^*$.
+3. **Corrector Push**: Particles are restored to time $n$ (`restore_particles_from_pc!`), pushed with time-centered fields $\mathbf{E}^{*,n+1/2}, \mathbf{B}^{*,n+1/2}$, and $\mathbf{B}^n$ is sub-cycled to $\mathbf{B}^{n+1}$.
+

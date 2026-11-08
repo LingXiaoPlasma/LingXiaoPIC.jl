@@ -1,3 +1,25 @@
+@doc raw"""
+    FLEKS
+
+Julia implementation of the **Flexible Exascale Kinetic Simulator (FLEKS)** built on
+`AMReX.jl`.
+
+Provides:
+- Block-structured staggered cell/node grids (`FLEKSGrid`) and status bitmasks (`Bit`).
+- Staggered 2nd-order discrete curl, divergence, gradient, Laplacian, and MUSCL operators.
+- Pure-SoA `PicParticles` with non-relativistic & relativistic Boris pushers, 14-moment
+  deposition, and Esirkepov charge-conserving current deposition.
+- Hybrid-PIC solver (`HybridSimulation`) with Predictor-Corrector magnetic sub-cycling,
+  generalized Ohm's law (convective, Hall, ambipolar electron pressure, resistive &
+  hyper-resistive dissipation), and internal body obstacles.
+- Semi-implicit ($\theta$-scheme) full-PIC solver (`ImplicitPICSimulation`) with particle
+  mass matrix $M_{ij}$, matrix-free `Krylov.jl` GMRES/BiCGSTAB solvers, and accurate
+  $\nabla\cdot\mathbf{E}$ cleaning.
+- Multi-level AMR synchronization, octree particle splitting, and exact momentum/energy-conserving
+  particle merging.
+- Test particle tracing (`TestParticleTracker`), guiding-center drift diagnostics,
+  `FastInterpolations.jl` cubic spline field evaluators, and `TimerOutputs.jl` profiling.
+"""
 module FLEKS
 
 using AMReX

@@ -1,5 +1,11 @@
 # Bitmasks for cell_status and node_status matching FLEKS include/Bit.h
 
+"""
+    Bit
+
+Status bitmask flags and bitwise helper functions for cell (`cell_status`) and node
+(`node_status`) `iMultiFab` masks on a `FLEKSGrid`.
+"""
 module Bit
 
 export iLevBny_, iDomainBny_, iLevEdge_, iDomainEdge_, iNew_,

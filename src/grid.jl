@@ -1,5 +1,12 @@
 # FLEKSGrid wrapping AMReX.JlAmrCore and managing cell_status / node_status bitmasks
 
+"""
+    FLEKSGrid(cfg::GridConfig; refine_shapes=AbstractGeoShape[])
+
+Multi-level block-structured grid manager wrapping `AMReX.JlAmrCoreAllocated` and maintaining
+cell-centered (`cell_status`) and node-centered (`node_status`) `iMultiFab` bitmasks across
+all AMR levels `0:finest_level(grid)`.
+"""
 mutable struct FLEKSGrid
     config::GridConfig
     amr::AMReX.JlAmrCoreAllocated

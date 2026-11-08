@@ -19,6 +19,10 @@ using Aqua
             end
             @test isempty(own_piracies)
         end
+        GC.gc()
+        if !AMReX.amrex_initialized()
+            AMReX.amrex_init(false)
+        end
 
         @testset "Zero-allocation Esirkepov current deposition & type stability" begin
         @test @inferred(boris_push_nonrelativistic(0.1, 0.2, 0.3, 0.01, -0.01, 0.0, 0.0, 0.0, 1.0, 0.05)) isa NTuple{3, Float64}

@@ -45,19 +45,19 @@ end
 
 const (TEST_FILTERS, INCLUDE_EXPENSIVE) = parse_test_args(ARGS)
 
-if !AMReX.amrex_initialized()
-    AMReX.amrex_init(false)
-end
-
 try
     @testset "FLEKS.jl Modular & Ported Physics Test Suite" begin
         for (suite_name, filename, aliases) in TEST_SUITES
             if should_run_suite(suite_name, aliases, TEST_FILTERS)
+                if suite_name != "hygiene_perf" && !AMReX.amrex_initialized()
+                    AMReX.amrex_init(false)
+                end
                 include(filename)
             end
         end
     end
 finally
+    GC.gc()
     if AMReX.amrex_initialized()
         AMReX.amrex_finalize()
     end

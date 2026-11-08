@@ -30,6 +30,15 @@ end
     return SMatrix{3, 3, Float64, 9}(r11, r21, r31, r12, r22, r32, r13, r23, r33)
 end
 
+@doc raw"""
+    ImplicitPICSimulation(grid::FLEKSGrid, species_cfgs::Vector{SpeciesConfig};
+                          solver_cfg=ImplicitSolverConfig(), field_bc=FieldBCConfig(), part_bc=ParticleBCConfig())
+
+Self-contained $\theta$-implicit full-PIC simulation state holding kinetic electron and ion
+species (`PicParticles`), staggered `center_B`, `node_B`, `node_E`, `node_E_theta`, `node_J_hat`,
+81/243-component nodal mass matrix `node_mm`, preallocated `Krylov.jl` GMRES/BiCGSTAB workspaces,
+$\nabla\cdot\mathbf{E}$ cleaning buffers, and a `TimerOutput` profiler.
+"""
 mutable struct ImplicitPICSimulation
     grid::FLEKSGrid
     solver_cfg::ImplicitSolverConfig
@@ -213,6 +222,12 @@ function init_implicit_fields!(
     return nothing
 end
 
+"""
+    sum_implicit_species_moments!(sim::ImplicitPICSimulation)
+
+Deposit and accumulate nodal plasma moments (`node_plasma`) and net charge density (`node_net_charge`)
+across all species in `sim`.
+"""
 function sum_implicit_species_moments!(sim::ImplicitPICSimulation)
     grid = sim.grid
     nlev = n_levels(grid)

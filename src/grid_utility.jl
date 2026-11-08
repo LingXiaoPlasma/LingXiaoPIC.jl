@@ -555,6 +555,12 @@ end
 # ---------------------------------------------------------------------------
 # MUSCL Slope Limiters for Upwind Dissipation & Pe Advection (PicUpwind.h)
 # ---------------------------------------------------------------------------
+"""
+    muscl_slope(lim_type::Int, dL::Float64, dR::Float64) -> Float64
+
+Evaluate limited 2nd-order MUSCL slope from left difference `dL` and right difference `dR`
+(`lim_type == 1`: minmod, `2`: van Leer, `3`: monotonized central).
+"""
 @inline function muscl_slope(lim_type::Int, dL::Float64, dR::Float64)::Float64
     if lim_type == 0 || dL * dR <= 0.0
         return 0.0

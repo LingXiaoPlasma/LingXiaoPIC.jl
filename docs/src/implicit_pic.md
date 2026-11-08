@@ -1,0 +1,41 @@
+# Semi-Implicit Full-PIC Solver
+
+## $\theta$-Implicit Electromagnetic Formulation
+
+Explicit full-PIC algorithms must resolve both the electron plasma frequency $\omega_{pe}\Delta t < 2$ and the speed-of-light Courant condition $c\Delta t < \Delta x$. **FLEKS.jl** implements the semi-implicit Moment-Implicit / Energy-Conserving $\theta$-scheme ([`ImplicitPICSimulation`](@ref)), which eliminates the strict $\omega_{pe}$ and light-wave CFL constraints for large-scale kinetic plasma simulations.
+
+### Time-Centered Field Equations
+
+For $\theta \in [0.5, 1.0]$ (`solver_cfg.theta`), the time-centered electric field $\mathbf{E}^\theta = \theta \mathbf{E}^{n+1} + (1 - \theta)\mathbf{E}^n$ satisfies the coupled implicit Maxwell-Vlasov system:
+
+$$\mathbf{E}^\theta + \frac{4\pi \theta \Delta t}{2}(\mathbf{J}^{n+1} + \mathbf{J}^n) - \theta \Delta t \nabla \times \mathbf{B}^\theta = \mathbf{E}^n$$
+
+where Faraday's law gives $\mathbf{B}^{n+1} = \mathbf{B}^n - \Delta t \nabla \times \mathbf{E}^\theta$.
+
+### Particle Mass Matrix $M_{ij}$ & Hat Current $\hat{\mathbf{J}}$
+
+Linearizing the implicit Boris velocity update with respect to $\mathbf{E}^\theta$ yields a linear relation between the time-centered current density and the unknown nodal electric field:
+
+$$\mathbf{J}_{\text{bar}}(\mathbf{x}_g) = \hat{\mathbf{J}}(\mathbf{x}_g) + \frac{1}{4\pi \theta \Delta t}\sum_{g'} \mathbb{M}_{g, g'} \mathbf{E}^\theta(\mathbf{x}_{g'})$$
+
+In [`calc_mass_matrix!`](@ref), each particle deposits:
+1. Its explicit rotation-advected current contribution into $\hat{\mathbf{J}}$ (`node_J_hat`), and
+2. Its $3\times 3$ magnetorotational susceptibility tensor coupled across neighboring CIC stencil nodes into the **nodal mass matrix** `node_mm` (**81 components** per node in Fake-2D corresponding to a $3\times 3$ node stencil $\times$ $3\times 3$ tensor, or **243 components** per node in 3D corresponding to a $3\times 3\times 3$ node stencil $\times$ $3\times 3$ tensor).
+
+### Matrix-Free Krylov Solver (`Krylov.jl`)
+
+Substituting $\mathbf{J}_{\text{bar}}$ into Ampère's law yields the linear system $\mathcal{A}\mathbf{E}^\theta = \mathbf{b}$ implemented matrix-free in [`apply_maxwell_matvec!`](@ref):
+
+$$\mathcal{A}\mathbf{E}^\theta = \mathbf{E}^\theta + \sum_{g'} \mathbb{M}_{g, g'}\mathbf{E}^\theta_{g'} + (\theta \Delta t)^2 \left[\nabla \times (\nabla \times \mathbf{E}^\theta) - \alpha_{\text{diff}}\nabla(\nabla \cdot \mathbf{E}^\theta)\right]$$
+
+`FLEKS.jl` wraps $\mathcal{A}$ in a zero-allocation `LinearOperator` from `LinearOperators.jl` and solves for $\mathbf{E}^\theta$ using preallocated `Krylov.GmresWorkspace` (`SOLVER_GMRES`) or `Krylov.BicgstabWorkspace` (`SOLVER_BICGSTAB`) in [`solve_implicit_E!`](@ref).
+
+Supported preconditioners (`PrecondType`):
+- `PRECOND_BLOCK_JACOBI`: Exact inversion of the $3\times 3$ nodal self-coupling block $(I_3 + \mathbb{M}_{00})^{-1}$ at every owned node via `StaticArrays.SMatrix{3,3}`.
+- `PRECOND_DIAG`: Point-Jacobi diagonal scaling.
+- `PRECOND_DILU` / `PRECOND_MBILU` / `PRECOND_BILU`: Block Incomplete LU factorizations.
+
+### Esirkepov Charge Conservation & $\nabla\cdot\mathbf{E}$ Cleaning
+
+During the particle predictor-corrector iteration ([`push_particles_implicit_pc!`](@ref)), particles can deposit current via **Esirkepov's exact charge-conserving W-method** ([`deposit_esirkepov!`](@ref)). In addition, [`divE_cleaning!`](@ref) provides an elliptic Poisson/mass-matrix-modified potential correction $\mathbf{E} \leftarrow \mathbf{E} - (I + \mathbb{M}_c)\nabla\phi$ to enforce Gauss's law $\nabla\cdot\mathbf{E} = 4\pi\rho_q$ to high precision.
+

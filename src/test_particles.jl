@@ -1,6 +1,11 @@
 # Test Particle Tracker (Non-Relativistic & Relativistic Boris Pusher, Trajectory History & Drift Diagnostics)
 # Matching FLEKS TestParticles.cpp
 
+"""
+    TestParticleState
+
+Single-point trajectory snapshot `(t, x, y, z, ux, uy, uz, mu)` recorded by `TestParticleTracker`.
+"""
 struct TestParticleState
     t::Float64
     x::Float64
@@ -12,6 +17,12 @@ struct TestParticleState
     mu::Float64
 end
 
+"""
+    TestParticleTracker(grid::FLEKSGrid; charge=1.0, mass=1.0, relativistic=false, pbc=ParticleBCConfig(), record_history=true)
+
+Test particle tracer advancing ensembles of charged particles in prescribed analytical or
+interpolated `MultiFab` electromagnetic fields using non-relativistic or relativistic Boris pushers.
+"""
 mutable struct TestParticleTracker
     grid::FLEKSGrid
     charge::Float64

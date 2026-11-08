@@ -39,6 +39,13 @@ struct ParticleTileBackup
     wp::Vector{Float64}
 end
 
+"""
+    PicParticles(grid::FLEKSGrid, cfg::SpeciesConfig, species_id::Int=1)
+
+Pure-SoA kinetic particle species container backed by `AMReX.ParticleContainer`, storing
+3D coordinates `(x, y, z)`, 64-bit `idcpu`, particle charge weight `qp`, velocity `(up, vp, wp)`,
+and integer `supID`.
+"""
 mutable struct PicParticles
     config::SpeciesConfig
     species_id::Int

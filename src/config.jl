@@ -1,5 +1,16 @@
 # Pure-Julia Configuration Structs for FLEKS.jl
 
+"""
+    FieldBCType
+
+Domain boundary condition types for electromagnetic fields:
+- `BC_PERIODIC`: Periodic boundary wrap-around.
+- `BC_FIXED`: Dirichlet fixed field values (`fixed_B_lo`/`hi`, `fixed_E_lo`/`hi`).
+- `BC_INFLOW`: Supersonic/Alfvénic plasma inflow boundary.
+- `BC_OUTFLOW`: Zero-gradient Neumann outflow boundary.
+- `BC_CONDUCTING`: Perfect electric conductor (PEC) wall boundary.
+- `BC_WAVE`: Time-harmonic polarized electromagnetic wave driver boundary.
+"""
 @enum FieldBCType begin
     BC_PERIODIC
     BC_FIXED
@@ -9,6 +20,15 @@
     BC_WAVE
 end
 
+"""
+    ParticleBCType
+
+Domain boundary condition types for macro-particles:
+- `PBC_PERIODIC`: Periodic wrap-around.
+- `PBC_ABSORB`: Absorb (invalidate) particles leaving the domain.
+- `PBC_REFLECT`: Specular reflection at domain walls.
+- `PBC_OPEN`: Open boundary (absorb outflowing particles).
+"""
 @enum ParticleBCType begin
     PBC_PERIODIC
     PBC_ABSORB
@@ -16,6 +36,15 @@ end
     PBC_OPEN
 end
 
+@doc raw"""
+    BodyFieldBCType
+
+Internal spherical obstacle (planetary body) boundary condition types:
+- `BODY_NONE`: No internal body obstacle.
+- `BODY_INSULATING`: Insulating obstacle (unperturbed interior dipole/fixed $\mathbf{B}$, zeroed interior $\mathbf{E}$).
+- `BODY_LINETIED`: Line-tied ionosphere obstacle (damped electric field inside $r \le R_{\text{body}}$).
+- `BODY_CONDUCTING`: Perfectly conducting spherical core ($\mathbf{E} = \mathbf{0}$ inside $r \le R_{\text{body}}$).
+"""
 @enum BodyFieldBCType begin
     BODY_NONE
     BODY_INSULATING
@@ -23,6 +52,15 @@ end
     BODY_CONDUCTING
 end
 
+@doc raw"""
+    PrecondType
+
+Preconditioner types for the matrix-free implicit Maxwell linear solver:
+- `PRECOND_NONE`: Unpreconditioned Krylov iteration.
+- `PRECOND_DIAG`: Point-Jacobi diagonal scaling.
+- `PRECOND_BLOCK_JACOBI`: $3\times 3$ nodal block-Jacobi inversion using the local mass matrix $I + M_{00}$.
+- `PRECOND_DILU`, `PRECOND_MBILU`, `PRECOND_BILU`: Block ILU variants.
+"""
 @enum PrecondType begin
     PRECOND_NONE
     PRECOND_DIAG
@@ -32,11 +70,21 @@ end
     PRECOND_BILU
 end
 
+"""
+    KrylovSolverType
+
+Krylov subspace solver selection (`SOLVER_GMRES` or `SOLVER_BICGSTAB`) backed by `Krylov.jl`.
+"""
 @enum KrylovSolverType begin
     SOLVER_GMRES
     SOLVER_BICGSTAB
 end
 
+"""
+    FieldBCConfig(; kwargs...)
+
+Configuration for domain and internal body electromagnetic field boundary conditions.
+"""
 Base.@kwdef struct FieldBCConfig
     lo::NTuple{3, FieldBCType} = (BC_PERIODIC, BC_PERIODIC, BC_PERIODIC)
     hi::NTuple{3, FieldBCType} = (BC_PERIODIC, BC_PERIODIC, BC_PERIODIC)
@@ -51,12 +99,23 @@ Base.@kwdef struct FieldBCConfig
     B_body::NTuple{3, Float64} = (0.0, 0.0, 0.0)
 end
 
+@doc raw"""
+    ParticleBCConfig(; lo, hi, absorb_at_body=true)
+
+Configuration for domain and internal body macro-particle boundary conditions.
+When `absorb_at_body == false`, particles hitting $r \le R_{\text{body}}$ undergo specular reflection.
+"""
 Base.@kwdef struct ParticleBCConfig
     lo::NTuple{3, ParticleBCType} = (PBC_PERIODIC, PBC_PERIODIC, PBC_PERIODIC)
     hi::NTuple{3, ParticleBCType} = (PBC_PERIODIC, PBC_PERIODIC, PBC_PERIODIC)
     absorb_at_body::Bool = true
 end
 
+"""
+    GridConfig(; n_cells, prob_lo, prob_hi, is_periodic, max_level, ...)
+
+Configuration for the `FLEKSGrid` domain, resolution, AMR hierarchy, and optional internal spherical obstacle.
+"""
 Base.@kwdef struct GridConfig
     n_cells::NTuple{3, Int} = (32, 32, 1)
     prob_lo::NTuple{3, Float64} = (0.0, 0.0, 0.0)
@@ -72,6 +131,11 @@ Base.@kwdef struct GridConfig
     body_field_bc::BodyFieldBCType = BODY_NONE
 end
 
+"""
+    SpeciesConfig(; name="ion", charge=1.0, mass=1.0, ppc=(2,2,1), density=1.0, u_bulk=(0,0,0), u_th=(0.01,0.01,0.01), ...)
+
+Physical parameters and initial Maxwellian state for a kinetic particle species.
+"""
 Base.@kwdef struct SpeciesConfig
     name::String = "ion"
     charge::Float64 = 1.0
@@ -84,6 +148,13 @@ Base.@kwdef struct SpeciesConfig
     quiet_start::Bool = false
 end
 
+@doc raw"""
+    HybridSolverConfig(; use_rk4=true, n_subcycle=1, use_predictor_corrector=false, use_hall=true, ...)
+
+Numerical parameters for the `HybridSimulation` solver, including RK4/SSPRK3 Faraday sub-cycling,
+Hall and ambipolar electron pressure terms, resistive ($\eta$) and hyper-resistive ($\eta_H$)
+dissipation, and MUSCL upwind magnetic dissipation.
+"""
 Base.@kwdef struct HybridSolverConfig
     use_rk4::Bool = true              # true: RK4, false: SSPRK3
     n_subcycle::Int = 1               # Faraday subcycling steps per PIC step
@@ -110,6 +181,12 @@ Base.@kwdef struct HybridSolverConfig
     hyp_decay::Float64 = 0.1
 end
 
+@doc raw"""
+    ImplicitSolverConfig(; theta=0.5, tol=1e-8, max_iter=200, krylov_type=SOLVER_GMRES, precond_type=PRECOND_BLOCK_JACOBI, ...)
+
+Numerical parameters for the $\theta$-implicit full-PIC `ImplicitPICSimulation` solver,
+including `Krylov.jl` tolerances, preconditioner choice, and $\nabla\cdot\mathbf{E}$ cleaning.
+"""
 Base.@kwdef struct ImplicitSolverConfig
     theta::Float64 = 0.5
     rho_theta::Float64 = 1.0
@@ -137,6 +214,12 @@ Base.@kwdef struct ImplicitSolverConfig
     n_smooth_E::Int = 1
 end
 
+"""
+    SplitMergeConfig(; enable_split=false, enable_merge=false, split_limit=1.5, merge_limit=1.2, ...)
+
+Configuration for dynamic cell-wise octree particle splitting and exact momentum/energy-conserving
+cluster merging.
+"""
 Base.@kwdef struct SplitMergeConfig
     enable_split::Bool = false
     enable_merge::Bool = false
