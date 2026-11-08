@@ -44,6 +44,7 @@ mutable struct ImplicitPICSimulation
     solver_cfg::ImplicitSolverConfig
     field_bc::FieldBCConfig
     part_bc::ParticleBCConfig
+    units::AbstractUnitSystem
     species::Vector{PicParticles}
 
     # Electromagnetic fields per level
@@ -108,7 +109,8 @@ function ImplicitPICSimulation(
     species_cfgs::Vector{SpeciesConfig};
     solver_cfg::ImplicitSolverConfig=ImplicitSolverConfig(),
     field_bc::FieldBCConfig=FieldBCConfig(),
-    part_bc::ParticleBCConfig=ParticleBCConfig()
+    part_bc::ParticleBCConfig=ParticleBCConfig(),
+    units::AbstractUnitSystem=NormalizedUnits()
 )
     nlev = n_levels(grid)
     nspec = length(species_cfgs)
@@ -151,7 +153,7 @@ function ImplicitPICSimulation(
     ]
 
     return ImplicitPICSimulation(
-        grid, solver_cfg, field_bc, part_bc, species,
+        grid, solver_cfg, field_bc, part_bc, units, species,
         center_B, node_B, node_E, node_E_theta, node_J_hat, node_J_tot, node_mm,
         node_rhs, node_matvec_in, node_matvec_out,
         center_curl_E, node_curl_curl_E, center_div_E, node_grad_div_E, node_curl_B, smooth_scratch3,

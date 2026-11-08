@@ -17,6 +17,7 @@ mutable struct HybridSimulation
     solver_cfg::HybridSolverConfig
     field_bc::FieldBCConfig
     part_bc::ParticleBCConfig
+    units::AbstractUnitSystem
     species::Vector{PicParticles}
 
     # Electromagnetic fields per level
@@ -56,7 +57,8 @@ function HybridSimulation(
     species_cfgs::Vector{SpeciesConfig};
     solver_cfg::HybridSolverConfig=HybridSolverConfig(),
     field_bc::FieldBCConfig=FieldBCConfig(),
-    part_bc::ParticleBCConfig=ParticleBCConfig()
+    part_bc::ParticleBCConfig=ParticleBCConfig(),
+    units::AbstractUnitSystem=NormalizedUnits()
 )
     nlev = n_levels(grid)
     nspec = length(species_cfgs)
@@ -91,7 +93,7 @@ function HybridSimulation(
     ]
 
     return HybridSimulation(
-        grid, solver_cfg, field_bc, part_bc, species,
+        grid, solver_cfg, field_bc, part_bc, units, species,
         center_B, node_B, node_E, node_J, node_E_ambi,
         center_Pe, center_Pe_state, node_rho_temp,
         center_B_stage, center_B_start, center_B_star,

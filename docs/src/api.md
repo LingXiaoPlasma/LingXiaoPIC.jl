@@ -24,6 +24,26 @@ ImplicitSolverConfig
 SplitMergeConfig
 ```
 
+## Units & Physical Inputs
+
+```@docs
+AbstractUnitSystem
+PhysicalUnits
+PlanetaryUnits
+NormalizedUnits
+QUANTITY_KINDS
+to_code
+to_physical
+code_speed_of_light
+si2no_factors
+Species
+Domain
+HybridOptions
+ImplicitOptions
+to_config
+plasma_frequency
+```
+
 ## Grid, Shapes & B-Spline Weights
 
 ```@docs

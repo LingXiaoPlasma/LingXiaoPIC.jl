@@ -17,6 +17,8 @@ Provides:
   $\nabla\cdot\mathbf{E}$ cleaning.
 - Multi-level AMR synchronization, octree particle splitting, and exact momentum/energy-conserving
   particle merging.
+- Consistent physical unit system (`PhysicalUnits`, `PlanetaryUnits`, `NormalizedUnits`) with
+  `Unitful.jl` inputs converted once to code units.
 - Test particle tracing (`TestParticleTracker`), guiding-center drift diagnostics,
   `FastInterpolations.jl` cubic spline field evaluators, and `TimerOutputs.jl` profiling.
 """
@@ -33,9 +35,11 @@ import FastInterpolations
 using PrecompileTools: @setup_workload, @compile_workload
 using Printf
 using Random
+import Unitful
 
 include("bit.jl")
 include("config.jl")
+include("units.jl")
 include("shape.jl")
 include("grid.jl")
 include("grid_utility.jl")
@@ -47,6 +51,7 @@ include("test_particles.jl")
 include("split_merge.jl")
 include("timing.jl")
 include("interpolation.jl")
+include("physical_inputs.jl")
 
 export Bit
 export FieldBCType, BC_PERIODIC, BC_FIXED, BC_INFLOW, BC_OUTFLOW, BC_CONDUCTING, BC_WAVE
@@ -97,6 +102,9 @@ export calc_magnetic_moment, calc_guiding_center_drifts, step_test_particles!
 
 export split_particles!, merge_cluster_exact!, merge_particles!, sync_amr_fields!
 export get_timer, reset_timer!, print_timer
+export AbstractUnitSystem, PhysicalUnits, PlanetaryUnits, NormalizedUnits, QUANTITY_KINDS
+export to_code, to_physical, code_speed_of_light, si2no_factors
+export Species, Domain, HybridOptions, ImplicitOptions, to_config, plasma_frequency
 export extract_level_grid_data, build_scalar_interpolant, VectorFieldInterpolant
 export build_vector_field_interpolant, field_jacobian, grad_field_magnitude, interpolate_along_line!
 

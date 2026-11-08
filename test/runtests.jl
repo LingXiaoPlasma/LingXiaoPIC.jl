@@ -35,6 +35,7 @@ const TEST_SUITES = [
     ("body",                  "test_body.jl",                  ["body", "body_rarefaction"]),
     ("amr_splitmerge",        "test_amr_splitmerge.jl",        ["amr", "constantppv", "amr_equilibrium", "wave_amr_3d", "splitmerge"]),
     ("particle_tracker",      "test_particle_tracker.jl",      ["tracker", "particle_tracker", "boris"]),
+    ("units",                 "test_units.jl",                 ["units", "unitful", "normalization"]),
 ]
 
 function should_run_suite(name::String, aliases::Vector{String}, filters::Vector{String})

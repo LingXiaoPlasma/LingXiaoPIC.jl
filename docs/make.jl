@@ -20,6 +20,7 @@ makedocs(;
         "Home" => "index.md",
         "User Guide" => [
             "Getting Started" => "getting_started.md",
+            "Units & Physical Inputs" => "units.md",
             "Grid, Staggered Operators & BCs" => "grid_operators_bc.md",
         ],
         "Physics & Solvers" => [
