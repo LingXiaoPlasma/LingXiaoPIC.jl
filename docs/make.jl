@@ -29,6 +29,7 @@ makedocs(;
             "Explicit Full-PIC Solver" => "explicit_pic.md",
             "Intrinsic Magnetic Field" => "intrinsic_field.md",
             "Preset Initial Conditions" => "initial_conditions.md",
+            "Reactions, Exosphere & Sources" => "reactions_sources.md",
             "Multi-Level AMR & Particle Resampling" => "amr_split_merge.md",
             "Diagnostics, Test Particles & Interpolation" => "diagnostics_postproc.md",
         ],

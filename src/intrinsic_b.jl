@@ -271,6 +271,12 @@ Base.@kwdef struct DipoleField{B, R, C, M}
     moment::M = nothing
 end
 
+"""
+    dipole_axis(theta_deg, phi_deg) -> SVector{3, Float64}
+
+Unit dipole axis with the C++ FLEKS convention
+``(-\\sin\\theta\\cos\\phi, -\\sin\\theta\\sin\\phi, \\cos\\theta)`` (angles in degrees).
+"""
 function dipole_axis(theta_deg::Real, phi_deg::Real)
     th = deg2rad(theta_deg)
     ph = deg2rad(phi_deg)

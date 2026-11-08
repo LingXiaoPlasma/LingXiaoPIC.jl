@@ -52,3 +52,4 @@ New presets implement the [`AbstractInitialCondition`](@ref) interface: `ic_fiel
 - **Beam:** exact mass fraction and momenta.
 - **Top-hat:** the pulse travels in +x at about $c$.
 - **GEM in the hybrid solver:** the double current sheet loads the expected sheet density and steps stably.
+

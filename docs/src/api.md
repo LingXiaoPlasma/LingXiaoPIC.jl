@@ -178,6 +178,36 @@ load_species_ic!
 apply_beam_split!
 ```
 
+## Exosphere, Reactions & Sources
+
+```@docs
+NeutralComponent
+ShadowCylinder
+OpticalDepth
+ExosphereModel
+exosphere
+exo_component_density
+exo_density
+exo_scale_height
+chapman_function
+photo_attenuation
+build_neutral_average
+ElectronImpact
+Recombination
+ChemistryReaction
+SourceParticles
+IonosphereEmission
+ReactionSet
+stiff_factor
+set_source!
+apply_particle_loss!
+add_particles_source!
+emission_shell_weights
+emit_ionosphere_particles!
+apply_reactions!
+step_with_reactions!
+```
+
 ## Multi-Level AMR & Particle Split/Merge
 
 ```@docs

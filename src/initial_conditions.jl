@@ -30,6 +30,13 @@ ic_density(::AbstractInitialCondition, s, cfg, x, y, z) = nothing
 ic_drift(::AbstractInitialCondition, s, cfg, x, y, z) = (0.0, 0.0, 0.0)
 ic_thermal_scale(::AbstractInitialCondition, s, cfg, x, y, z) = (1.0, 1.0, 1.0)
 ic_loads_particles(::AbstractInitialCondition) = true
+"""
+    resolve_ic(ic::AbstractInitialCondition, grid) -> AbstractInitialCondition
+
+Return a copy of `ic` with its domain-dependent quantities filled from `grid` (domain
+lengths, default wavelengths, pulse width/center, sheet center). Presets without such
+quantities are returned unchanged.
+"""
 resolve_ic(ic::AbstractInitialCondition, grid) = ic
 
 _domain_lengths(grid) = (prob_hi(grid, 0) .- prob_lo(grid, 0))

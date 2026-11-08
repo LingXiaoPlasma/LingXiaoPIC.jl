@@ -196,3 +196,21 @@ let
     SUITE["explicit"]["eval_dipole_b"] = @benchmarkable eval_dipole_b($d, 1.3, -0.7, 0.4)
     SUITE["explicit"]["eval_crustal_b_n8"] = @benchmarkable eval_crustal_b($cr, 1.3, -0.7, 0.4)
 end
+
+# ==============================================================================
+# 5. Reaction source evaluation (Phase 9)
+# ==============================================================================
+SUITE["reactions"] = BenchmarkGroup(["reactions", "exosphere", "source"])
+
+let
+    us = NormalizedUnits()
+    grid = FLEKSGrid(GridConfig(n_cells=(32, 32, 1), prob_lo=(2.0, -1.0, 0.0), prob_hi=(4.0, 1.0, 1.0)))
+    sp = SpeciesConfig(name="ion", charge=1.0, mass=1.0, ppc=(2, 2, 1), density=1.0, u_th=(0.05, 0.05, 0.05))
+    hsim = HybridSimulation(grid, [sp])
+    init_particles_maxwellian!(hsim.species[1], grid; rng=MersenneTwister(9))
+    init_hybrid_fields!(hsim; B_fn=(x, y, z) -> (0.0, 0.0, 1.0))
+    exo = exosphere(us; planet_radius=1.0, components=[NeutralComponent(profile=:exponential, n0=1.0, H=0.5, T=0.01)])
+    rs = ReactionSet(us, hsim; exosphere=exo, component_species=[1], photo_rates=[0.01],
+                     cx_cross_sections=fill(0.1, 1, 1))
+    SUITE["reactions"]["set_source"] = @benchmarkable set_source!($rs, $hsim, 0.01)
+end
