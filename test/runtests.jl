@@ -5,6 +5,7 @@ using OffsetArrays
 using TimerOutputs
 using AMReX
 using FLEKS
+using Unitful
 
 include("test_helpers.jl")
 
@@ -36,6 +37,8 @@ const TEST_SUITES = [
     ("amr_splitmerge",        "test_amr_splitmerge.jl",        ["amr", "constantppv", "amr_equilibrium", "wave_amr_3d", "splitmerge"]),
     ("particle_tracker",      "test_particle_tracker.jl",      ["tracker", "particle_tracker", "boris"]),
     ("units",                 "test_units.jl",                 ["units", "unitful", "normalization"]),
+    ("intrinsic_field",       "test_intrinsic_field.jl",       ["intrinsic_field", "b0", "dipole", "crustal"]),
+    ("explicit_lightwave",    "test_explicit_lightwave.jl",    ["explicit", "lightwave", "explicit_langmuir"]),
 ]
 
 function should_run_suite(name::String, aliases::Vector{String}, filters::Vector{String})

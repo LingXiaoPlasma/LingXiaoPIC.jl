@@ -18,6 +18,7 @@ mutable struct HybridSimulation
     field_bc::FieldBCConfig
     part_bc::ParticleBCConfig
     units::AbstractUnitSystem
+    b0::Union{Nothing, IntrinsicB0Fields}
     species::Vector{PicParticles}
 
     # Electromagnetic fields per level
@@ -58,7 +59,8 @@ function HybridSimulation(
     solver_cfg::HybridSolverConfig=HybridSolverConfig(),
     field_bc::FieldBCConfig=FieldBCConfig(),
     part_bc::ParticleBCConfig=ParticleBCConfig(),
-    units::AbstractUnitSystem=NormalizedUnits()
+    units::AbstractUnitSystem=NormalizedUnits(),
+    intrinsic_field::Union{Nothing, IntrinsicBField}=nothing
 )
     nlev = n_levels(grid)
     nspec = length(species_cfgs)
@@ -93,7 +95,8 @@ function HybridSimulation(
     ]
 
     return HybridSimulation(
-        grid, solver_cfg, field_bc, part_bc, units, species,
+        grid, solver_cfg, field_bc, part_bc, units,
+        intrinsic_field === nothing ? nothing : IntrinsicB0Fields(grid, intrinsic_field), species,
         center_B, node_B, node_E, node_J, node_E_ambi,
         center_Pe, center_Pe_state, node_rho_temp,
         center_B_stage, center_B_start, center_B_star,
@@ -155,7 +158,7 @@ function init_hybrid_fields!(
         end
         apply_center_B_bc!(grid, lev, cB, sim.field_bc)
         average_center_to_node!(cB, sim.node_B[lev + 1]; is_fake_2d=grid.is_fake_2d)
-        apply_node_B_bc!(grid, lev, sim.node_B[lev + 1], sim.field_bc)
+        apply_node_B_bc!(grid, lev, sim.node_B[lev + 1], sim.field_bc; b0=sim.b0)
     end
 
     # Deposit initial particle moments and seed previous-step moments
@@ -211,7 +214,7 @@ function sum_all_species_moments!(sim::HybridSimulation)
     sim.total_plasma_energy = 0.0
     for s in 1:nspec
         e_s = sum_moments!(
-            sim.species[s], grid, sim.node_plasma[s], sim.node_B;
+            sim.species[s], grid, sim.node_plasma[s], lorentz_node_B(sim);
             pbc=sim.part_bc, convert_to_fluid=true
         )
         sim.species_energy[s] = e_s
@@ -374,7 +377,11 @@ function assemble_ohm_E!(
     # 2. Node-centered B = average_center_to_node(B_in)
     nB = sim.node_B_stage[lev + 1]
     average_center_to_node!(B_in, nB; is_fake_2d=is_fake_2d)
-    apply_node_B_bc!(grid, lev, nB, sim.field_bc)
+    apply_node_B_bc!(grid, lev, nB, sim.field_bc; b0=sim.b0)
+    # Lorentz-force terms (u x B, J x B) use the total field B1 + B0
+    if sim.b0 !== nothing
+        AMReX.plus!(nB, sim.b0.node_B0[lev + 1], 0, 0, 3, Int(AMReX.n_grow(nB)))
+    end
 
     # 3. Time-interpolation weights between previous and current moments
     w_prev = clamp(1.0 - hstep, 0.0, 1.0)
@@ -696,7 +703,7 @@ function update_B_hybrid!(sim::HybridSimulation, dt::Float64)
     # Sync node_B and assemble E^{n+1}
     for lev in 0:(nlev - 1)
         average_center_to_node!(sim.center_B[lev + 1], sim.node_B[lev + 1]; is_fake_2d=grid.is_fake_2d)
-        apply_node_B_bc!(grid, lev, sim.node_B[lev + 1], sim.field_bc)
+        apply_node_B_bc!(grid, lev, sim.node_B[lev + 1], sim.field_bc; b0=sim.b0)
         assemble_ohm_E!(sim, sim.center_B[lev + 1], sim.node_E[lev + 1], lev, 1.0, true)
 
         if cfg.smooth_E && cfg.n_smooth_E > 0
@@ -730,7 +737,7 @@ function step_hybrid!(sim::HybridSimulation, dt::Float64)
             # 1. Push particles (v^{n-1/2} -> v^{n+1/2}, x^n -> x^{n+1}) using E^n, B^n
             @timeit sim.timer "push_particles!" begin
                 for sp in sim.species
-                    push_particles!(sp, grid, sim.node_E, sim.node_B, dt; push_stage=0, pbc=sim.part_bc)
+                    push_particles!(sp, grid, sim.node_E, lorentz_node_B(sim), dt; push_stage=0, pbc=sim.part_bc)
                 end
             end
 
@@ -758,7 +765,7 @@ function step_hybrid!(sim::HybridSimulation, dt::Float64)
             # 2. Predictor particle push with (E^n, B^n)
             @timeit sim.timer "push_particles!" begin
                 for sp in sim.species
-                    push_particles!(sp, grid, sim.node_E, sim.node_B, dt; push_stage=1, pbc=sim.part_bc)
+                    push_particles!(sp, grid, sim.node_E, lorentz_node_B(sim), dt; push_stage=1, pbc=sim.part_bc)
                 end
             end
             @timeit sim.timer "sum_all_species_moments!" begin
@@ -781,14 +788,14 @@ function step_hybrid!(sim::HybridSimulation, dt::Float64)
                     0, 3, Int(AMReX.n_grow(sim.center_B[lev + 1]))
                 )
                 average_center_to_node!(sim.center_B[lev + 1], sim.node_B[lev + 1]; is_fake_2d=grid.is_fake_2d)
-                apply_node_B_bc!(grid, lev, sim.node_B[lev + 1], sim.field_bc)
+                apply_node_B_bc!(grid, lev, sim.node_B[lev + 1], sim.field_bc; b0=sim.b0)
             end
 
             # 5. Restore particles to t^n and execute corrector push with midpoint fields
             @timeit sim.timer "push_particles!" begin
                 for sp in sim.species
                     restore_particles_from_pc!(sp, grid)
-                    push_particles!(sp, grid, sim.node_E, sim.node_B, dt; push_stage=1, pbc=sim.part_bc)
+                    push_particles!(sp, grid, sim.node_E, lorentz_node_B(sim), dt; push_stage=1, pbc=sim.part_bc)
                 end
             end
             @timeit sim.timer "sum_all_species_moments!" begin

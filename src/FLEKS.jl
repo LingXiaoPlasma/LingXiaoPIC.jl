@@ -15,6 +15,10 @@ Provides:
 - Semi-implicit ($\theta$-scheme) full-PIC solver (`ImplicitPICSimulation`) with particle
   mass matrix $M_{ij}$, matrix-free `Krylov.jl` GMRES/BiCGSTAB solvers, and accurate
   $\nabla\cdot\mathbf{E}$ cleaning.
+- Explicit full-PIC solver (`ExplicitPICSimulation`) with leapfrog or 2nd-order predictor-corrector
+  integration, sub-cycled Maxwell updates, and Esirkepov charge-conserving current.
+- Static intrinsic magnetic field (analytic dipole + crustal spherical harmonics) added to every
+  Lorentz-force term but never evolved.
 - Multi-level AMR synchronization, octree particle splitting, and exact momentum/energy-conserving
   particle merging.
 - Consistent physical unit system (`PhysicalUnits`, `PlanetaryUnits`, `NormalizedUnits`) with
@@ -43,10 +47,12 @@ include("units.jl")
 include("shape.jl")
 include("grid.jl")
 include("grid_utility.jl")
+include("intrinsic_b.jl")
 include("bc.jl")
 include("particles.jl")
 include("hybrid_solver.jl")
 include("implicit_solver.jl")
+include("explicit_solver.jl")
 include("test_particles.jl")
 include("split_merge.jl")
 include("timing.jl")
@@ -97,6 +103,10 @@ export calc_mass_matrix!, assemble_implicit_rhs!, apply_maxwell_matvec!
 export solve_implicit_E!, push_particles_implicit_pc!, update_fields_from_E_theta!
 export divE_cleaning!, step_implicit_pic!
 
+export ExplicitSolverConfig, ExplicitPICSimulation, init_explicit_fields!, sum_explicit_species_moments!
+export push_and_deposit_explicit!, finalize_explicit_current!, update_EB_explicit_leapfrog!
+export explicit_cfl_dt, step_explicit_pic!
+
 export TestParticleState, TestParticleTracker, add_test_particles!
 export calc_magnetic_moment, calc_guiding_center_drifts, step_test_particles!
 
@@ -105,6 +115,9 @@ export get_timer, reset_timer!, print_timer
 export AbstractUnitSystem, PhysicalUnits, PlanetaryUnits, NormalizedUnits, QUANTITY_KINDS
 export to_code, to_physical, code_speed_of_light, si2no_factors
 export Species, Domain, HybridOptions, ImplicitOptions, to_config, plasma_frequency
+export DipoleB0, CrustalB0, IntrinsicBField, IntrinsicB0Fields, DipoleField, CrustalField
+export eval_dipole_b, eval_crustal_b, eval_b0, dipole_axis, read_crustal_coefficients, intrinsic_field
+export populate_b0!, total_node_B!, calc_B0_energy, project_conducting_body_B!, lorentz_node_B
 export extract_level_grid_data, build_scalar_interpolant, VectorFieldInterpolant
 export build_vector_field_interpolant, field_jacobian, grad_field_magnitude, interpolate_along_line!
 
@@ -134,6 +147,11 @@ export build_vector_field_interpolant, field_jacobian, grad_field_magnitude, int
         _ = vfi2(0.3, 0.4, 0.0)
         _ = field_jacobian(vfi2, 0.3, 0.4, 0.0)
         _ = grad_field_magnitude(vfi2, 0.3, 0.4, 0.0)
+        dip = DipoleB0(SVector(0.0, 0.0, 0.0), SVector(0.0, 0.0, 1.0))
+        _ = eval_dipole_b(dip, 1.3, -0.7, 0.4)
+        cr = CrustalB0((0.0, 0.0, 0.0), 1.0, [0.0 0.0; 1.0 0.0], zeros(2, 2), 1.0)
+        _ = eval_crustal_b(cr, 1.3, -0.7, 0.4)
+        _ = eval_b0(IntrinsicBField(dip, cr), 1.3, -0.7, 0.4)
     end
 end
 

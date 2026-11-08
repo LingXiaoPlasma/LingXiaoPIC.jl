@@ -45,6 +45,7 @@ mutable struct ImplicitPICSimulation
     field_bc::FieldBCConfig
     part_bc::ParticleBCConfig
     units::AbstractUnitSystem
+    b0::Union{Nothing, IntrinsicB0Fields}
     species::Vector{PicParticles}
 
     # Electromagnetic fields per level
@@ -110,7 +111,8 @@ function ImplicitPICSimulation(
     solver_cfg::ImplicitSolverConfig=ImplicitSolverConfig(),
     field_bc::FieldBCConfig=FieldBCConfig(),
     part_bc::ParticleBCConfig=ParticleBCConfig(),
-    units::AbstractUnitSystem=NormalizedUnits()
+    units::AbstractUnitSystem=NormalizedUnits(),
+    intrinsic_field::Union{Nothing, IntrinsicBField}=nothing
 )
     nlev = n_levels(grid)
     nspec = length(species_cfgs)
@@ -153,7 +155,8 @@ function ImplicitPICSimulation(
     ]
 
     return ImplicitPICSimulation(
-        grid, solver_cfg, field_bc, part_bc, units, species,
+        grid, solver_cfg, field_bc, part_bc, units,
+        intrinsic_field === nothing ? nothing : IntrinsicB0Fields(grid, intrinsic_field), species,
         center_B, node_B, node_E, node_E_theta, node_J_hat, node_J_tot, node_mm,
         node_rhs, node_matvec_in, node_matvec_out,
         center_curl_E, node_curl_curl_E, center_div_E, node_grad_div_E, node_curl_B, smooth_scratch3,
@@ -203,7 +206,7 @@ function init_implicit_fields!(
         end
         apply_center_B_bc!(grid, lev, cB, sim.field_bc)
         average_center_to_node!(cB, sim.node_B[lev + 1]; is_fake_2d=grid.is_fake_2d)
-        apply_node_B_bc!(grid, lev, sim.node_B[lev + 1], sim.field_bc)
+        apply_node_B_bc!(grid, lev, sim.node_B[lev + 1], sim.field_bc; b0=sim.b0)
 
         AMReX.each_fab(nE) do mfi, vbx, arr
             rx, ry, rz = AMReX.bounds(vbx)
@@ -245,7 +248,7 @@ function sum_implicit_species_moments!(sim::ImplicitPICSimulation)
     for s in 1:nspec
         sp = sim.species[s]
         # Deposit raw charge-weighted moments first so we can accumulate net charge density rho_q
-        e_s = sum_moments!(sp, grid, sim.node_plasma[s], sim.node_B; pbc=sim.part_bc, convert_to_fluid=false)
+        e_s = sum_moments!(sp, grid, sim.node_plasma[s], lorentz_node_B(sim); pbc=sim.part_bc, convert_to_fluid=false)
         sim.species_energy[s] = e_s
         sim.total_plasma_energy += e_s
 
@@ -298,6 +301,7 @@ function calc_mass_matrix!(sim::ImplicitPICSimulation, dt::Float64)
     end
 
     ncorners = is_fake_2d ? 4 : 8
+    node_B_lorentz = lorentz_node_B(sim)
 
     for sp in sim.species
         if sp.config.is_neutral
@@ -310,7 +314,7 @@ function calc_mass_matrix!(sim::ImplicitPICSimulation, dt::Float64)
             plo = prob_lo(grid, lev)
             inv_dx = inv_cell_size(grid, lev)
             inv_vol = inv_cell_volume(grid, lev)
-            B_mf = sim.node_B[lev + 1]
+            B_mf = node_B_lorentz[lev + 1]
             J_mf = sim.node_J_hat[lev + 1]
             M_mf = sim.node_mm[lev + 1]
 
@@ -931,7 +935,7 @@ function update_fields_from_E_theta!(sim::ImplicitPICSimulation, dt::Float64)
         AMReX.saxpy!(cB, -dt, cCurlE, 0, 0, 3, 0)
         apply_center_B_bc!(grid, lev, cB, sim.field_bc)
         average_center_to_node!(cB, sim.node_B[lev + 1]; is_fake_2d=grid.is_fake_2d)
-        apply_node_B_bc!(grid, lev, sim.node_B[lev + 1], sim.field_bc)
+        apply_node_B_bc!(grid, lev, sim.node_B[lev + 1], sim.field_bc; b0=sim.b0)
 
         AMReX.lincomb!(nE, inv_th, nEth, 0, c_old, nE, 0, 0, 3, Int(AMReX.n_grow(nE)))
         apply_node_E_bc!(grid, lev, nE, sim.field_bc)
@@ -1118,7 +1122,7 @@ function step_implicit_pic!(sim::ImplicitPICSimulation, dt::Float64)
         @timeit sim.timer "push_particles_implicit_pc!" begin
             for sp in sim.species
                 push_particles_implicit_pc!(
-                    sp, grid, sim.node_E_theta, sim.node_B, dt;
+                    sp, grid, sim.node_E_theta, lorentz_node_B(sim), dt;
                     n_pc_iter=1, pbc=sim.part_bc, current_mf=sim.node_J_tot
                 )
             end

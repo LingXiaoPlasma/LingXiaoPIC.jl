@@ -232,3 +232,22 @@ Base.@kwdef struct SplitMergeConfig
     separate_velocity::Bool = false
 end
 
+
+@doc raw"""
+    ExplicitSolverConfig(; n_subcycle=1, use_predictor_corrector=false, smooth_current=false,
+                         n_smooth=1, smooth_coef=0.5, relativistic=false, cfl=0.9)
+
+Numerical parameters for the explicit full-PIC `ExplicitPICSimulation` solver (C++
+`PicExplicit.cpp`): leapfrog or 2nd-order predictor-corrector time integration, sub-cycled
+explicit Maxwell leapfrog (`n_subcycle` substeps of $\Delta t/n_\text{sub}$), optional binomial
+current smoothing, and a relativistic Boris pusher. The speed of light is `1` in code units.
+"""
+Base.@kwdef struct ExplicitSolverConfig
+    n_subcycle::Int = 1
+    use_predictor_corrector::Bool = false
+    smooth_current::Bool = false
+    n_smooth::Int = 1
+    smooth_coef::Float64 = 0.5
+    relativistic::Bool = false
+    cfl::Float64 = 0.9
+end

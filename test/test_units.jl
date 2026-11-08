@@ -1,7 +1,6 @@
 # Consistent unit system: PhysicalUnits / PlanetaryUnits / NormalizedUnits,
 # Unitful-based input conversion, C++ FLEKS Si2No* parity, and an SI Langmuir check.
 
-using Unitful
 
 # Independent re-implementation of C++ FLEKS NormalizationParams::calc_normalization_units
 function cxx_si2no(lNormSI, uNormSI; scaling=1.0)

@@ -492,12 +492,15 @@ end
                     node_E::Vector{AMReX.JlMultiFab}, node_B::Vector{AMReX.JlMultiFab},
                     dt::Float64; dt_next::Float64=dt, push_stage::Int=0,
                     pbc::ParticleBCConfig=ParticleBCConfig(),
-                    current_mf=nothing, trial_only::Bool=false)
+                    current_mf=nothing, trial_only::Bool=false, relativistic::Bool=false)
 
 Advance particle velocities and positions via the Boris pusher.
 - `push_stage == 0`: leapfrog (`x^{n+1} = x^n + v^{n+1/2} * dt_loc`, gather at `x^n`).
 - `push_stage == 1`: predictor-corrector (`x^{n+1} = x^n + 0.5*(v^n + v^{n+1}) * dt_loc`, gather at `x^n`).
 - `push_stage == 2`: implicit midpoint (`x^{n+1} = x^n + 0.5*(v^n + v^{n+1}) * dt_loc`, gather at `x^n + 0.5*v^n*dt`).
+- `relativistic = true` uses [`boris_push_relativistic`](@ref) (`c = 1` in code units).
+- With `current_mf`, the charge-conserving Esirkepov current of the move is deposited
+  (summed across ranks/periodic images); `trial_only = true` deposits without moving.
 """
 function push_particles!(
     sp::PicParticles, grid::FLEKSGrid,
@@ -505,7 +508,7 @@ function push_particles!(
     dt::Float64; dt_next::Float64=dt, push_stage::Int=0,
     pbc::ParticleBCConfig=ParticleBCConfig(),
     current_mf::Union{Nothing, AbstractVector{<:AMReX.JlMultiFab}}=nothing,
-    trial_only::Bool=false
+    trial_only::Bool=false, relativistic::Bool=false
 )
     nlev = n_levels(grid)
     qdto2mc = sp.qom * 0.5 * dt
@@ -584,10 +587,9 @@ function push_particles!(
                 ex, ey, ez = interpolate_node_vector_cic(E_arr, i0, j0, k0, weights, grid.is_fake_2d)
                 bx, by, bz = interpolate_node_vector_cic(B_arr, i0, j0, k0, weights, grid.is_fake_2d)
 
-                unp1, vnp1, wnp1 = boris_push_nonrelativistic(
-                    u_start, v_start, w_start,
-                    ex, ey, ez, bx, by, bz, qdto2mc
-                )
+                unp1, vnp1, wnp1 = relativistic ?
+                    boris_push_relativistic(u_start, v_start, w_start, ex, ey, ez, bx, by, bz, qdto2mc) :
+                    boris_push_nonrelativistic(u_start, v_start, w_start, ex, ey, ez, bx, by, bz, qdto2mc)
 
                 u_drift = push_stage > 0 ? 0.5 * (u_start + unp1) : unp1
                 v_drift = push_stage > 0 ? 0.5 * (v_start + vnp1) : vnp1

@@ -174,7 +174,8 @@ end
     apply_node_B_bc!(grid::FLEKSGrid, lev::Int, node_B::AMReX.JlMultiFab, bc::FieldBCConfig)
 """
 function apply_node_B_bc!(
-    grid::FLEKSGrid, lev::Int, node_B::AMReX.JlMultiFab, bc::FieldBCConfig
+    grid::FLEKSGrid, lev::Int, node_B::AMReX.JlMultiFab, bc::FieldBCConfig;
+    b0::Union{Nothing, IntrinsicB0Fields}=nothing
 )
     geom = geometry(grid, lev)
     AMReX.fill_boundary!(node_B, geom)
@@ -280,7 +281,54 @@ function apply_node_B_bc!(
         end
     end
 
+    if b0 !== nothing
+        bmode = bc.body_mode != BODY_NONE ? bc.body_mode : grid.config.body_field_bc
+        if grid.config.use_body && bmode == BODY_CONDUCTING
+            project_conducting_body_B!(grid, lev, node_B, b0.node_B0[lev + 1])
+        end
+    end
+
     apply_fake2d_k_clamp!(node_B, grid.is_fake_2d)
+    return nothing
+end
+
+@doc raw"""
+    project_conducting_body_B!(grid, lev, node_B, node_B0)
+
+Conducting-body condition with an intrinsic field (C++ `project_body_B`): on the body
+surface shell nodes (`is_body && !is_body_interior`) remove the normal component of the
+**total** field, ``\mathbf B_1 \leftarrow \mathbf B_1 - [(\mathbf B_1+\mathbf B_0)\cdot\hat{\mathbf n}]\hat{\mathbf n}``,
+so that ``\mathbf B_\text{tot}\cdot\hat{\mathbf n} = 0`` there.
+"""
+function project_conducting_body_B!(
+    grid::FLEKSGrid, lev::Int, node_B::AMReX.JlMultiFab, node_B0::AMReX.JlMultiFab
+)
+    ns_mf = grid.node_status[lev + 1]
+    plo = prob_lo(grid, lev)
+    dx = cell_size(grid, lev)
+    bc0 = grid.config.body_center
+    AMReX.each_fab(node_B) do mfi, vbx, arr
+        ns = AMReX.iarray4(ns_mf, mfi)
+        a0 = AMReX.array4(node_B0, mfi)
+        rx, ry, rz = AMReX.bounds(vbx)
+        @inbounds for k in rz, j in ry, i in rx
+            st = ns[i, j, k, 1]
+            (Bit.is_body(st) && !Bit.is_body_interior(st)) || continue
+            nx = plo[1] + i * dx[1] - bc0[1]
+            ny = plo[2] + j * dx[2] - bc0[2]
+            nz = grid.is_fake_2d ? 0.0 : plo[3] + k * dx[3] - bc0[3]
+            r = sqrt(nx * nx + ny * ny + nz * nz)
+            r > 0.0 || continue
+            nx /= r; ny /= r; nz /= r
+            bn = (arr[i, j, k, 1] + a0[i, j, k, 1]) * nx +
+                 (arr[i, j, k, 2] + a0[i, j, k, 2]) * ny +
+                 (arr[i, j, k, 3] + a0[i, j, k, 3]) * nz
+            arr[i, j, k, 1] -= bn * nx
+            arr[i, j, k, 2] -= bn * ny
+            arr[i, j, k, 3] -= bn * nz
+        end
+    end
+    AMReX.fill_boundary!(node_B, geometry(grid, lev))
     return nothing
 end
 

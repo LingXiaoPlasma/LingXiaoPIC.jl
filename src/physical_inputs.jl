@@ -199,3 +199,17 @@ function ImplicitPICSimulation(grid::FLEKSGrid, species::AbstractVector{<:Specie
     cfgs = SpeciesConfig[to_config(units, s) for s in species]
     return ImplicitPICSimulation(grid, cfgs; solver_cfg=to_config(units, options), units=units, kwargs...)
 end
+
+"""
+    ExplicitPICSimulation(grid, species::AbstractVector{<:Species}; units, options=ExplicitSolverConfig(), kwargs...)
+
+Build an [`ExplicitPICSimulation`](@ref) from physical species specs (`ExplicitSolverConfig`
+is purely dimensionless).
+"""
+function ExplicitPICSimulation(grid::FLEKSGrid, species::AbstractVector{<:Species};
+                               units::AbstractUnitSystem,
+                               options::ExplicitSolverConfig=ExplicitSolverConfig(), kwargs...)
+    cfgs = SpeciesConfig[to_config(units, s) for s in species]
+    return ExplicitPICSimulation(grid, cfgs; solver_cfg=options, units=units, kwargs...)
+end
+

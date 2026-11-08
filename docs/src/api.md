@@ -126,6 +126,42 @@ divE_cleaning!
 step_implicit_pic!
 ```
 
+## Explicit Full-PIC Solver
+
+```@docs
+ExplicitSolverConfig
+ExplicitPICSimulation
+init_explicit_fields!
+sum_explicit_species_moments!
+push_and_deposit_explicit!
+finalize_explicit_current!
+update_EB_explicit_leapfrog!
+explicit_cfl_dt
+step_explicit_pic!
+```
+
+## Intrinsic Magnetic Field
+
+```@docs
+DipoleB0
+CrustalB0
+IntrinsicBField
+DipoleField
+CrustalField
+dipole_axis
+eval_dipole_b
+eval_crustal_b
+eval_b0
+read_crustal_coefficients
+intrinsic_field
+IntrinsicB0Fields
+populate_b0!
+total_node_B!
+lorentz_node_B
+calc_B0_energy
+project_conducting_body_B!
+```
+
 ## Multi-Level AMR & Particle Split/Merge
 
 ```@docs

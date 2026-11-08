@@ -1,0 +1,343 @@
+# Explicit full-PIC solver (port of C++ FLEKS PicExplicit.cpp)
+#
+# Leapfrog:  push v^{n-1/2} -> v^{n+1/2}, x^n -> x^{n+1} with (E^n, B^n), deposit the
+#            charge-conserving Esirkepov current J^{n+1/2}, then advance (E, B) with
+#            n_subcycle explicit Maxwell leapfrog substeps.
+# Predictor-corrector (2nd order): trial current J* at t^n (particles not moved) ->
+#            trial (E*, B*) -> time-centred fields -> corrector push and J^{n+1/2} ->
+#            restore (E^n, B^n) and advance with J^{n+1/2}.
+#
+# Maxwell (normalized Gaussian, c = 1): dB/dt = -curl E,  dE/dt = curl B - 4π J.
+
+"""
+    ExplicitPICSimulation(grid, species_cfgs; solver_cfg=ExplicitSolverConfig(), field_bc, part_bc,
+                          units=NormalizedUnits(), intrinsic_field=nothing)
+    ExplicitPICSimulation(grid, species::AbstractVector{<:Species}; units, options=ExplicitSolverConfig(), ...)
+
+Explicit full-PIC simulation state: staggered `center_B` (evolved), node `node_B`, `node_E`,
+Esirkepov current `node_J`, saved fields for the predictor-corrector, optional static
+intrinsic field `b0`, and plasma moments.
+"""
+mutable struct ExplicitPICSimulation
+    grid::FLEKSGrid
+    solver_cfg::ExplicitSolverConfig
+    field_bc::FieldBCConfig
+    part_bc::ParticleBCConfig
+    units::AbstractUnitSystem
+    b0::Union{Nothing, IntrinsicB0Fields}
+    species::Vector{PicParticles}
+
+    center_B::Vector{AMReX.JlMultiFabAllocated}
+    node_B::Vector{AMReX.JlMultiFabAllocated}
+    node_E::Vector{AMReX.JlMultiFabAllocated}
+    node_J::Vector{AMReX.JlMultiFabAllocated}
+
+    # Predictor-corrector storage
+    center_B_n::Vector{AMReX.JlMultiFabAllocated}
+    node_B_n::Vector{AMReX.JlMultiFabAllocated}
+    node_E_n::Vector{AMReX.JlMultiFabAllocated}
+
+    # Scratch
+    center_curl_E::Vector{AMReX.JlMultiFabAllocated}
+    node_curl_B::Vector{AMReX.JlMultiFabAllocated}
+    smooth_scratch3::Vector{AMReX.JlMultiFabAllocated}
+    node_net_charge::Vector{AMReX.JlMultiFabAllocated}
+
+    node_plasma::Vector{Vector{AMReX.JlMultiFabAllocated}}
+    species_energy::Vector{Float64}
+    total_plasma_energy::Float64
+
+    time::Float64
+    step::Int
+    timer::TimerOutput
+end
+
+function ExplicitPICSimulation(
+    grid::FLEKSGrid,
+    species_cfgs::Vector{SpeciesConfig};
+    solver_cfg::ExplicitSolverConfig=ExplicitSolverConfig(),
+    field_bc::FieldBCConfig=FieldBCConfig(),
+    part_bc::ParticleBCConfig=ParticleBCConfig(),
+    units::AbstractUnitSystem=NormalizedUnits(),
+    intrinsic_field::Union{Nothing, IntrinsicBField}=nothing
+)
+    solver_cfg.n_subcycle >= 1 || throw(ArgumentError("ExplicitSolverConfig: n_subcycle must be >= 1"))
+    nlev = n_levels(grid)
+    nspec = length(species_cfgs)
+    species = [PicParticles(grid, species_cfgs[s], s) for s in 1:nspec]
+    cmf(n) = [allocate_cell_mf(grid, l, n) for l in 0:(nlev - 1)]
+    nmf(n) = [allocate_node_mf(grid, l, n) for l in 0:(nlev - 1)]
+    node_plasma = [nmf(nMoments) for _ in 1:(nspec + 1)]
+    b0 = intrinsic_field === nothing ? nothing : IntrinsicB0Fields(grid, intrinsic_field)
+    return ExplicitPICSimulation(
+        grid, solver_cfg, field_bc, part_bc, units, b0, species,
+        cmf(3), nmf(3), nmf(3), nmf(3),
+        cmf(3), nmf(3), nmf(3),
+        cmf(3), nmf(3), nmf(3), nmf(1),
+        node_plasma, zeros(Float64, nspec), 0.0,
+        0.0, 0, TimerOutput("FLEKS Explicit-PIC")
+    )
+end
+
+"""
+    init_explicit_fields!(sim::ExplicitPICSimulation; B_fn, E_fn)
+
+Initialize `center_B` (cell centers), `node_B` (averaged), `node_E` (nodes) from analytic
+functions `(x, y, z) -> (fx, fy, fz)` in code units, then deposit the initial moments.
+"""
+function init_explicit_fields!(
+    sim::ExplicitPICSimulation;
+    B_fn::FB=(x, y, z) -> (0.0, 0.0, 0.0),
+    E_fn::FE=(x, y, z) -> (0.0, 0.0, 0.0)
+) where {FB, FE}
+    grid = sim.grid
+    for lev in 0:(n_levels(grid) - 1)
+        plo = prob_lo(grid, lev)
+        dx = cell_size(grid, lev)
+        _fill_mf_fn!(sim.center_B[lev + 1], plo, dx, 0.5, grid.is_fake_2d, B_fn)
+        apply_center_B_bc!(grid, lev, sim.center_B[lev + 1], sim.field_bc)
+        _sync_node_B!(sim, lev)
+        _fill_mf_fn!(sim.node_E[lev + 1], plo, dx, 0.0, grid.is_fake_2d, E_fn)
+        apply_node_E_bc!(grid, lev, sim.node_E[lev + 1], sim.field_bc)
+    end
+    sum_explicit_species_moments!(sim)
+    return nothing
+end
+
+function _fill_mf_fn!(mf, plo, dx, off::Float64, is_fake_2d::Bool, fn::F) where {F}
+    AMReX.each_fab(mf) do mfi, vbx, arr
+        rx, ry, rz = AMReX.bounds(vbx)
+        @inbounds for k in rz, j in ry, i in rx
+            x = plo[1] + (i + off) * dx[1]
+            y = plo[2] + (j + off) * dx[2]
+            z = is_fake_2d ? 0.0 : plo[3] + (k + off) * dx[3]
+            f = fn(x, y, z)
+            arr[i, j, k, 1] = f[1]
+            arr[i, j, k, 2] = f[2]
+            arr[i, j, k, 3] = f[3]
+        end
+    end
+    return nothing
+end
+
+@inline function _sync_node_B!(sim, lev::Int)
+    grid = sim.grid
+    average_center_to_node!(sim.center_B[lev + 1], sim.node_B[lev + 1]; is_fake_2d=grid.is_fake_2d)
+    apply_node_B_bc!(grid, lev, sim.node_B[lev + 1], sim.field_bc; b0=sim.b0)
+    return nothing
+end
+
+"""
+    sum_explicit_species_moments!(sim::ExplicitPICSimulation) -> Float64
+
+Deposit per-species and total plasma moments plus the net charge density, and return the
+total particle kinetic energy.
+"""
+function sum_explicit_species_moments!(sim::ExplicitPICSimulation)
+    grid = sim.grid
+    nlev = n_levels(grid)
+    nspec = length(sim.species)
+    itot = nspec + 1
+    Bl = lorentz_node_B(sim)
+    for lev in 0:(nlev - 1)
+        AMReX.set_val!(sim.node_plasma[itot][lev + 1], 0.0)
+        AMReX.set_val!(sim.node_net_charge[lev + 1], 0.0)
+    end
+    sim.total_plasma_energy = 0.0
+    for s in 1:nspec
+        sp = sim.species[s]
+        e_s = sum_moments!(sp, grid, sim.node_plasma[s], Bl; pbc=sim.part_bc, convert_to_fluid=false)
+        sim.species_energy[s] = e_s
+        sim.total_plasma_energy += e_s
+        for lev in 0:(nlev - 1)
+            if !sp.config.is_neutral
+                ng = Int(AMReX.n_grow(sim.node_net_charge[lev + 1]))
+                AMReX.plus!(sim.node_net_charge[lev + 1], sim.node_plasma[s][lev + 1], 0, 0, 1, ng)
+            end
+            convert_to_fluid_moments!(sp, sim.node_plasma[s][lev + 1])
+            AMReX.fill_boundary!(sim.node_plasma[s][lev + 1], geometry(grid, lev))
+            apply_fake2d_k_clamp!(sim.node_plasma[s][lev + 1], grid.is_fake_2d)
+            if !sp.config.is_neutral
+                ng = Int(AMReX.n_grow(sim.node_plasma[itot][lev + 1]))
+                AMReX.plus!(sim.node_plasma[itot][lev + 1], sim.node_plasma[s][lev + 1], 0, 0, nMoments, ng)
+            end
+        end
+    end
+    for lev in 0:(nlev - 1)
+        AMReX.fill_boundary!(sim.node_net_charge[lev + 1], geometry(grid, lev))
+        apply_fake2d_k_clamp!(sim.node_net_charge[lev + 1], grid.is_fake_2d)
+    end
+    return sim.total_plasma_energy
+end
+
+"""
+    push_and_deposit_explicit!(sim, dt; node_E=sim.node_E, node_B=sim.node_B, trial_only=false)
+
+Boris-push every charged species with the given nodal fields (plus `B0` when present) and
+accumulate the charge-conserving Esirkepov current of all species into `sim.node_J`.
+With `trial_only = true` particles are not moved (predictor current `J*`).
+"""
+function push_and_deposit_explicit!(
+    sim::ExplicitPICSimulation, dt::Float64;
+    node_E::AbstractVector{<:AMReX.JlMultiFab}=sim.node_E,
+    node_B::AbstractVector{<:AMReX.JlMultiFab}=sim.node_B,
+    trial_only::Bool=false
+)
+    grid = sim.grid
+    nlev = n_levels(grid)
+    cfg = sim.solver_cfg
+    Bl = total_node_B!(sim.b0, node_B)
+    for lev in 0:(nlev - 1)
+        AMReX.set_val!(sim.node_J[lev + 1], 0.0)
+    end
+    for sp in sim.species
+        # push_particles! zeroes its current buffer, so deposit into scratch and accumulate
+        push_particles!(sp, grid, node_E, Bl, dt; push_stage=0, pbc=sim.part_bc,
+                        current_mf=sim.node_curl_B, trial_only=trial_only,
+                        relativistic=cfg.relativistic)
+        for lev in 0:(nlev - 1)
+            ng = Int(AMReX.n_grow(sim.node_J[lev + 1]))
+            AMReX.plus!(sim.node_J[lev + 1], sim.node_curl_B[lev + 1], 0, 0, 3, ng)
+        end
+    end
+    finalize_explicit_current!(sim)
+    return nothing
+end
+
+"""
+    finalize_explicit_current!(sim::ExplicitPICSimulation)
+
+Optional binomial smoothing of `node_J`, zero current inside the body, and boundary sync.
+"""
+function finalize_explicit_current!(sim::ExplicitPICSimulation)
+    grid = sim.grid
+    cfg = sim.solver_cfg
+    for lev in 0:(n_levels(grid) - 1)
+        geom = geometry(grid, lev)
+        J = sim.node_J[lev + 1]
+        if cfg.smooth_current
+            for _ in 1:cfg.n_smooth
+                smooth_multifab!(J, sim.smooth_scratch3[lev + 1], geom; coef=cfg.smooth_coef,
+                                 is_fake_2d=grid.is_fake_2d, ndim=grid.ndim)
+            end
+        end
+        if grid.config.use_body
+            ns_mf = grid.node_status[lev + 1]
+            AMReX.each_fab(J) do mfi, vbx, arr
+                ns = AMReX.iarray4(ns_mf, mfi)
+                rx, ry, rz = AMReX.bounds(vbx)
+                @inbounds for k in rz, j in ry, i in rx
+                    if Bit.is_body_interior(ns[i, j, k, 1])
+                        arr[i, j, k, 1] = 0.0
+                        arr[i, j, k, 2] = 0.0
+                        arr[i, j, k, 3] = 0.0
+                    end
+                end
+            end
+        end
+        AMReX.fill_boundary!(J, geom)
+        apply_fake2d_k_clamp!(J, grid.is_fake_2d)
+    end
+    return nothing
+end
+
+@doc raw"""
+    update_EB_explicit_leapfrog!(sim::ExplicitPICSimulation, dt::Float64)
+
+Advance the fields over `dt` with `n_subcycle` explicit Maxwell leapfrog substeps
+($\Delta t_s = \Delta t / n_\text{sub}$) using the current in `sim.node_J`:
+
+1. $\mathbf B \mathrel{-}= \tfrac12\Delta t_s\,\nabla\times\mathbf E$,
+2. $\mathbf E \mathrel{+}= \Delta t_s\,(\nabla\times\mathbf B - 4\pi\mathbf J)$,
+3. $\mathbf B \mathrel{-}= \tfrac12\Delta t_s\,\nabla\times\mathbf E$.
+"""
+function update_EB_explicit_leapfrog!(sim::ExplicitPICSimulation, dt::Float64)
+    grid = sim.grid
+    nsub = sim.solver_cfg.n_subcycle
+    dts = dt / nsub
+    for lev in 0:(n_levels(grid) - 1)
+        inv_dx = inv_cell_size(grid, lev)
+        cB = sim.center_B[lev + 1]
+        nE = sim.node_E[lev + 1]
+        cCurlE = sim.center_curl_E[lev + 1]
+        nCurlB = sim.node_curl_B[lev + 1]
+        J = sim.node_J[lev + 1]
+        for _ in 1:nsub
+            curl_node_to_center!(nE, cCurlE, inv_dx; is_fake_2d=grid.is_fake_2d)
+            AMReX.saxpy!(cB, -0.5 * dts, cCurlE, 0, 0, 3, 0)
+            apply_center_B_bc!(grid, lev, cB, sim.field_bc)
+
+            curl_center_to_node!(cB, nCurlB, inv_dx; is_fake_2d=grid.is_fake_2d)
+            AMReX.saxpy!(nE, dts, nCurlB, 0, 0, 3, 0)
+            AMReX.saxpy!(nE, -4π * dts, J, 0, 0, 3, 0)
+            apply_node_E_bc!(grid, lev, nE, sim.field_bc)
+
+            curl_node_to_center!(nE, cCurlE, inv_dx; is_fake_2d=grid.is_fake_2d)
+            AMReX.saxpy!(cB, -0.5 * dts, cCurlE, 0, 0, 3, 0)
+            apply_center_B_bc!(grid, lev, cB, sim.field_bc)
+        end
+        _sync_node_B!(sim, lev)
+        AMReX.fill_boundary!(nE, geometry(grid, lev))
+    end
+    return nothing
+end
+
+"""
+    explicit_cfl_dt(sim::ExplicitPICSimulation) -> Float64
+
+Largest stable step for the explicit Maxwell update on the finest level,
+`cfl * n_subcycle / sqrt(Σ 1/Δx_i²)` (light speed `c = 1`).
+"""
+function explicit_cfl_dt(sim::ExplicitPICSimulation)
+    grid = sim.grid
+    inv_dx = inv_cell_size(grid, finest_level(grid))
+    s = inv_dx[1]^2 + (grid.ndim >= 2 ? inv_dx[2]^2 : 0.0) + (grid.ndim >= 3 ? inv_dx[3]^2 : 0.0)
+    return sim.solver_cfg.cfl * sim.solver_cfg.n_subcycle / sqrt(s)
+end
+
+function _copy_fields!(dst, src)
+    for lev in eachindex(src)
+        AMReX.copy!(dst[lev], src[lev], 0, 0, 3, Int(AMReX.n_grow(src[lev])))
+    end
+end
+
+"""
+    step_explicit_pic!(sim::ExplicitPICSimulation, dt::Float64)
+
+One explicit full-PIC step (leapfrog or 2nd-order predictor-corrector, see
+[`ExplicitSolverConfig`](@ref)), followed by a moment/energy refresh.
+"""
+function step_explicit_pic!(sim::ExplicitPICSimulation, dt::Float64)
+    @timeit sim.timer "step_explicit_pic!" begin
+        if sim.solver_cfg.use_predictor_corrector
+            # Predictor: trial current at t^n without moving particles
+            _copy_fields!(sim.center_B_n, sim.center_B)
+            _copy_fields!(sim.node_B_n, sim.node_B)
+            _copy_fields!(sim.node_E_n, sim.node_E)
+            @timeit sim.timer "predictor" begin
+                push_and_deposit_explicit!(sim, dt; trial_only=true)
+                update_EB_explicit_leapfrog!(sim, dt)
+            end
+            # Time-centred fields: (X^n + X*) / 2, stored in node_E / node_B
+            for lev in eachindex(sim.node_E)
+                ng = Int(AMReX.n_grow(sim.node_E[lev]))
+                AMReX.lincomb!(sim.node_E[lev], 0.5, sim.node_E[lev], 0, 0.5, sim.node_E_n[lev], 0, 0, 3, ng)
+                AMReX.lincomb!(sim.node_B[lev], 0.5, sim.node_B[lev], 0, 0.5, sim.node_B_n[lev], 0, 0, 3, ng)
+            end
+            @timeit sim.timer "corrector" begin
+                push_and_deposit_explicit!(sim, dt; node_E=sim.node_E, node_B=sim.node_B)
+                _copy_fields!(sim.center_B, sim.center_B_n)
+                _copy_fields!(sim.node_B, sim.node_B_n)
+                _copy_fields!(sim.node_E, sim.node_E_n)
+                update_EB_explicit_leapfrog!(sim, dt)
+            end
+        else
+            @timeit sim.timer "push_and_deposit" push_and_deposit_explicit!(sim, dt)
+            @timeit sim.timer "update_EB" update_EB_explicit_leapfrog!(sim, dt)
+        end
+        @timeit sim.timer "moments" sum_explicit_species_moments!(sim)
+        sim.time += dt
+        sim.step += 1
+    end
+    return nothing
+end

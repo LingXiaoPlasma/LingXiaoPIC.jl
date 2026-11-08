@@ -174,3 +174,25 @@ let
     )
 end
 
+
+# ==============================================================================
+# 4. Explicit full-PIC step & intrinsic field evaluation (Phase 9)
+# ==============================================================================
+SUITE["explicit"] = BenchmarkGroup(["explicit", "pic", "b0"])
+
+let
+    grid = FLEKSGrid(GridConfig(n_cells=(32, 32, 1), prob_lo=(0.0, 0.0, 0.0), prob_hi=(1.0, 1.0, 1.0)))
+    sp_e = SpeciesConfig(name="electrons", charge=-1.0, mass=1.0, ppc=(2, 2, 1), density=1.0,
+                         u_th=(0.05, 0.05, 0.05))
+    esim = ExplicitPICSimulation(grid, [sp_e])
+    init_particles_maxwellian!(esim.species[1], grid; rng=MersenneTwister(7))
+    init_explicit_fields!(esim; B_fn=(x, y, z) -> (0.0, 0.0, 1.0))
+    dt = 0.5 * explicit_cfl_dt(esim)
+    SUITE["explicit"]["step_explicit_pic"] = @benchmarkable step_explicit_pic!($esim, $dt)
+
+    d = DipoleB0(FLEKS.SVector(0.0, 0.0, 0.0), FLEKS.SVector(0.0, 0.0, 1.0))
+    C = zeros(8, 8); D = zeros(8, 8); C[2, 1] = 1.0; C[3, 2] = 0.3; D[4, 3] = 0.1
+    cr = CrustalB0((0.0, 0.0, 0.0), 1.0, C, D, 1.0)
+    SUITE["explicit"]["eval_dipole_b"] = @benchmarkable eval_dipole_b($d, 1.3, -0.7, 0.4)
+    SUITE["explicit"]["eval_crustal_b_n8"] = @benchmarkable eval_crustal_b($cr, 1.3, -0.7, 0.4)
+end
