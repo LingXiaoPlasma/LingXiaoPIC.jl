@@ -44,11 +44,17 @@ Base.@kwdef struct FieldBCConfig
     fixed_E_hi::NTuple{3, NTuple{3, Float64}} = ((0.0, 0.0, 0.0), (0.0, 0.0, 0.0), (0.0, 0.0, 0.0))
     fixed_B_lo::NTuple{3, NTuple{3, Float64}} = ((0.0, 0.0, 0.0), (0.0, 0.0, 0.0), (0.0, 0.0, 0.0))
     fixed_B_hi::NTuple{3, NTuple{3, Float64}} = ((0.0, 0.0, 0.0), (0.0, 0.0, 0.0), (0.0, 0.0, 0.0))
+    wave_amp::NTuple{3, Float64} = (0.0, 0.0, 0.0)
+    wave_freq::Float64 = 0.0
+    wave_pol::Int = 1
+    body_mode::BodyFieldBCType = BODY_NONE
+    B_body::NTuple{3, Float64} = (0.0, 0.0, 0.0)
 end
 
 Base.@kwdef struct ParticleBCConfig
     lo::NTuple{3, ParticleBCType} = (PBC_PERIODIC, PBC_PERIODIC, PBC_PERIODIC)
     hi::NTuple{3, ParticleBCType} = (PBC_PERIODIC, PBC_PERIODIC, PBC_PERIODIC)
+    absorb_at_body::Bool = true
 end
 
 Base.@kwdef struct GridConfig
@@ -90,7 +96,7 @@ Base.@kwdef struct HybridSolverConfig
     electron_density0::Float64 = 1.0
     electron_gamma::Float64 = 5.0 / 3.0
     use_electron_pressure_eq::Bool = false
-    rho_min_ohm::Float64 = 1e-6
+    rho_min_ohm::Float64 = 0.05
     use_upwind::Bool = false
     upwind_limiter_theta::Float64 = 1.0
     upwind_fixed_speed::Float64 = 0.0

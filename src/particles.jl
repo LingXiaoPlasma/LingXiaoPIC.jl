@@ -613,9 +613,32 @@ function push_particles!(
 
                 if use_body
                     zb = grid.is_fake_2d ? bcenter[3] : z_new
-                    if (x_new - bcenter[1])^2 + (y_new - bcenter[2])^2 + (zb - bcenter[3])^2 < brad2
-                        idv[p] = AMReX.make_invalid_idcpu(idv[p])
-                        continue
+                    rx_b = x_new - bcenter[1]
+                    ry_b = y_new - bcenter[2]
+                    rz_b = zb - bcenter[3]
+                    r2_b = rx_b * rx_b + ry_b * ry_b + rz_b * rz_b
+                    if r2_b < brad2
+                        if pbc.absorb_at_body
+                            idv[p] = AMReX.make_invalid_idcpu(idv[p])
+                            continue
+                        else
+                            r_b = max(sqrt(r2_b), 1e-15)
+                            nx_b = rx_b / r_b
+                            ny_b = ry_b / r_b
+                            nz_b = rz_b / r_b
+                            vn = unp1 * nx_b + vnp1 * ny_b + wnp1 * nz_b
+                            if vn < 0.0
+                                upv[p] = unp1 - 2.0 * vn * nx_b
+                                vpv[p] = vnp1 - 2.0 * vn * ny_b
+                                wpv[p] = wnp1 - 2.0 * vn * nz_b
+                            end
+                            rad = grid.config.body_radius * 1.0001
+                            pxv[p] = bcenter[1] + rad * nx_b
+                            pyv[p] = bcenter[2] + rad * ny_b
+                            if !grid.is_fake_2d
+                                pzv[p] = bcenter[3] + rad * nz_b
+                            end
+                        end
                     end
                 end
 

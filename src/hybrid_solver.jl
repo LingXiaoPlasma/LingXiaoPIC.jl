@@ -393,12 +393,22 @@ function assemble_ohm_E!(
         rx, ry, rz = AMReX.bounds(vbx)
 
         @inbounds for k in rz, j in ry, i in rx
-            rho = w_cur * arr_cur[i, j, k, iRho_] + w_prev * arr_prev[i, j, k, iRho_]
+            rho_cur = arr_cur[i, j, k, iRho_]
+            rho_prev = arr_prev[i, j, k, iRho_]
+            rho = w_cur * rho_cur + w_prev * rho_prev
             inv_rho_eff = rho > 0.0 ? (1.0 / max(rho, rho_min)) : 0.0
 
-            ui = (w_cur * arr_cur[i, j, k, iMx_] + w_prev * arr_prev[i, j, k, iMx_]) * inv_rho_eff
-            vi = (w_cur * arr_cur[i, j, k, iMy_] + w_prev * arr_prev[i, j, k, iMy_]) * inv_rho_eff
-            wi = (w_cur * arr_cur[i, j, k, iMz_] + w_prev * arr_prev[i, j, k, iMz_]) * inv_rho_eff
+            if cfg.use_predictor_corrector
+                ui = (w_cur * arr_cur[i, j, k, iMx_] + w_prev * arr_prev[i, j, k, iMx_]) * inv_rho_eff
+                vi = (w_cur * arr_cur[i, j, k, iMy_] + w_prev * arr_prev[i, j, k, iMy_]) * inv_rho_eff
+                wi = (w_cur * arr_cur[i, j, k, iMz_] + w_prev * arr_prev[i, j, k, iMz_]) * inv_rho_eff
+            else
+                inv_rc = rho_cur > 0.0 ? (1.0 / max(rho_cur, rho_min)) : 0.0
+                inv_rp = rho_prev > 0.0 ? (1.0 / max(rho_prev, rho_min)) : 0.0
+                ui = w_cur * (arr_cur[i, j, k, iMx_] * inv_rc) + w_prev * (arr_prev[i, j, k, iMx_] * inv_rp)
+                vi = w_cur * (arr_cur[i, j, k, iMy_] * inv_rc) + w_prev * (arr_prev[i, j, k, iMy_] * inv_rp)
+                wi = w_cur * (arr_cur[i, j, k, iMz_] * inv_rc) + w_prev * (arr_prev[i, j, k, iMz_] * inv_rp)
+            end
 
             bx = arr_B[i, j, k, 1]
             by = arr_B[i, j, k, 2]
@@ -581,13 +591,14 @@ function update_B_hybrid!(sim::HybridSimulation, dt::Float64)
     ambi_in_stages = cfg.electron_temperature > 0.0
 
     for lev in 0:(nlev - 1)
-        apply_center_B_bc!(grid, lev, sim.center_B[lev + 1], sim.field_bc)
+        apply_center_B_bc!(grid, lev, sim.center_B[lev + 1], sim.field_bc; time=sim.time)
     end
 
     compute_ambipolar_E!(sim)
 
     for sub in 0:(n_sub - 1)
         g = sub * inv_sub
+        t_sub = sim.time + sub * sub_dt
         h_start = use_pc ? g : 0.5
         h_half  = use_pc ? (g + 0.5 * inv_sub) : 0.5
         h_end   = use_pc ? (g + inv_sub) : 0.5
@@ -599,6 +610,7 @@ function update_B_hybrid!(sim::HybridSimulation, dt::Float64)
             for s in 1:3
                 B_src = s == 1 ? sim.center_B : sim.center_B_stage
                 faraday_stage_rhs!(sim, B_src, s, h_stage[s], ambi_in_stages)
+                t_st = t_sub + c_stage[s] * sub_dt
                 for lev in 0:(nlev - 1)
                     AMReX.lincomb!(
                         sim.center_B_stage[lev + 1],
@@ -606,7 +618,7 @@ function update_B_hybrid!(sim::HybridSimulation, dt::Float64)
                         -c_stage[s] * sub_dt, sim.k_stages[lev + 1][s], 0,
                         0, 3, 0
                     )
-                    apply_center_B_bc!(grid, lev, sim.center_B_stage[lev + 1], sim.field_bc)
+                    apply_center_B_bc!(grid, lev, sim.center_B_stage[lev + 1], sim.field_bc; time=t_st)
                 end
             end
 
@@ -614,6 +626,7 @@ function update_B_hybrid!(sim::HybridSimulation, dt::Float64)
             faraday_stage_rhs!(sim, sim.center_B_stage, 4, h_stage[4], ambi_in_stages)
             dt_sixth = -sub_dt / 6.0
             dt_third = -sub_dt / 3.0
+            t_end = t_sub + sub_dt
             for lev in 0:(nlev - 1)
                 cB = sim.center_B[lev + 1]
                 ks = sim.k_stages[lev + 1]
@@ -621,7 +634,7 @@ function update_B_hybrid!(sim::HybridSimulation, dt::Float64)
                 AMReX.saxpy!(cB, dt_third, ks[2], 0, 0, 3, 0)
                 AMReX.saxpy!(cB, dt_third, ks[3], 0, 0, 3, 0)
                 AMReX.saxpy!(cB, dt_sixth, ks[4], 0, 0, 3, 0)
-                apply_center_B_bc!(grid, lev, cB, sim.field_bc)
+                apply_center_B_bc!(grid, lev, cB, sim.field_bc; time=t_end)
             end
         else
             # 3-stage Shu-Osher SSPRK3
@@ -638,7 +651,7 @@ function update_B_hybrid!(sim::HybridSimulation, dt::Float64)
                     -sub_dt, sim.k_stages[lev + 1][1], 0,
                     0, 3, 0
                 )
-                apply_center_B_bc!(grid, lev, sim.center_B_stage[lev + 1], sim.field_bc)
+                apply_center_B_bc!(grid, lev, sim.center_B_stage[lev + 1], sim.field_bc; time=(t_sub + sub_dt))
             end
 
             # Stage 2: B2 = 3/4 B_n + 1/4 (B1 - sub_dt * curl(E(B1)))
@@ -651,7 +664,7 @@ function update_B_hybrid!(sim::HybridSimulation, dt::Float64)
                     0, 3, 0
                 )
                 AMReX.saxpy!(sim.center_B_stage[lev + 1], -0.25 * sub_dt, sim.k_stages[lev + 1][2], 0, 0, 3, 0)
-                apply_center_B_bc!(grid, lev, sim.center_B_stage[lev + 1], sim.field_bc)
+                apply_center_B_bc!(grid, lev, sim.center_B_stage[lev + 1], sim.field_bc; time=(t_sub + 0.5 * sub_dt))
             end
 
             # Stage 3: B^{n+1} = 1/3 B_n + 2/3 (B2 - sub_dt * curl(E(B2)))
@@ -664,7 +677,7 @@ function update_B_hybrid!(sim::HybridSimulation, dt::Float64)
                     0, 3, 0
                 )
                 AMReX.saxpy!(sim.center_B[lev + 1], (-2.0 / 3.0) * sub_dt, sim.k_stages[lev + 1][3], 0, 0, 3, 0)
-                apply_center_B_bc!(grid, lev, sim.center_B[lev + 1], sim.field_bc)
+                apply_center_B_bc!(grid, lev, sim.center_B[lev + 1], sim.field_bc; time=(t_sub + sub_dt))
             end
         end
     end

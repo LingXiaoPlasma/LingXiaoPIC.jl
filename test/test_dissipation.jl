@@ -1,0 +1,173 @@
+# Ported from FLEKS/tests/hybrid_upwind, FLEKS/tests/hybrid_upwind_divb, and FLEKS/tests/hyper_resistivity
+# Validates:
+# 1. First-order Rusanov upwind damping rate (upwind_limiter_theta=0.0) against exact discrete eigenvalue.
+# 2. MC-limited second-order upwind (upwind_limiter_theta=2.0) monotonic decay
+#    with rate strictly between 0 and first-order Rusanov damping.
+# 3. 2D noisy plasma div(B) preservation under upwind dissipation (hybrid_upwind_divb):
+#    verifies node-centered div(B) remains invariant to machine precision (< 1e-12).
+# 4. Hyper-resistive damping rate (-(eta_H / 4π) * curl(laplacian(B))) against exact discrete bi-Laplacian rate
+#    gamma = (eta_H / 4π) * k_eff^4.
+
+@testset "Upwind Dissipation, Div(B) Invariance & Hyper-Resistivity (hybrid_upwind, hybrid_upwind_divb, hyper_resistivity)" begin
+    let
+        @testset "hybrid_upwind: 1st-order Rusanov and 2nd-order MC-limited decay rates" begin
+            Lx = 2π
+            nx = 32
+            dx_val = Lx / nx
+            k_wave = 1.0
+            k_eff = sin(k_wave * dx_val / 2.0) / (dx_val / 2.0)
+            a_fixed = 1.0
+            gamma_1st_exact = 0.5 * a_fixed * dx_val * k_eff^2
+
+            function run_upwind_test(theta::Float64)
+                cfg = GridConfig(
+                    n_cells=(nx, 4, 1),
+                    prob_lo=(0.0, 0.0, 0.0),
+                    prob_hi=(Lx, 1.0, 1.0),
+                    is_periodic=(true, true, true)
+                )
+                grid = FLEKSGrid(cfg)
+                sp_cfg = SpeciesConfig(
+                    name="ions", charge=1.0, mass=1e6,
+                    ppc=(1, 1, 1), density=1.0,
+                    u_bulk=(0.0, 0.0, 0.0), u_th=(0.0, 0.0, 0.0),
+                    quiet_start=true
+                )
+                h_cfg = HybridSolverConfig(
+                    use_rk4=true,
+                    n_subcycle=2,
+                    use_hall=false,
+                    use_upwind=true,
+                    upwind_limiter_theta=theta,
+                    upwind_fixed_speed=a_fixed,
+                    electron_temperature=0.0
+                )
+                sim = HybridSimulation(grid, [sp_cfg]; solver_cfg=h_cfg)
+                init_particles_maxwellian!(sim.species[1], grid; rng=MersenneTwister(701))
+
+                B0 = 1.0
+                dB = 1e-4
+                init_hybrid_fields!(
+                    sim;
+                    B_fn=(x, y, z) -> (B0, 0.0, dB * sin(k_wave * x))
+                )
+
+                times = Float64[0.0]
+                amps  = Float64[abs(measure_transverse_fourier_mode(sim.center_B[1], grid, k_wave))]
+                dt = 0.02
+                for step in 1:15
+                    step_hybrid!(sim, dt)
+                    push!(times, step * dt)
+                    push!(amps, abs(measure_transverse_fourier_mode(sim.center_B[1], grid, k_wave)))
+                end
+                return fit_exponential_decay(times, amps), amps
+            end
+
+            fit1, amps1 = run_upwind_test(0.0) # 1st-order Rusanov
+            fit2, amps2 = run_upwind_test(2.0) # 2nd-order MC limiter
+
+            @test isapprox(fit1.gamma, gamma_1st_exact; rtol=1e-3)
+            @test fit1.r2 > 0.9999
+            @test issorted(amps1; rev=true)
+
+            # Second-order MC limiter must be strictly less dissipative than 1st-order Rusanov
+            # while still monotonically damping the perturbation:
+            @test 0.0 < fit2.gamma < 0.5 * fit1.gamma
+            @test issorted(amps2; rev=true)
+        end
+
+        @testset "hybrid_upwind_divb: 2D noisy plasma preserves node div(B) to machine precision" begin
+            cfg = GridConfig(
+                n_cells=(16, 16, 1),
+                prob_lo=(0.0, 0.0, 0.0),
+                prob_hi=(2π, 2π, 1.0),
+                is_periodic=(true, true, true)
+            )
+            grid = FLEKSGrid(cfg)
+            sp_cfg = SpeciesConfig(
+                name="protons", charge=1.0, mass=1.0,
+                ppc=(2, 2, 1), density=1.0,
+                u_bulk=(0.05, -0.03, 0.0), u_th=(0.1, 0.1, 0.1),
+                quiet_start=false
+            )
+            h_cfg = HybridSolverConfig(
+                use_rk4=true,
+                n_subcycle=2,
+                use_hall=true,
+                use_upwind=true,
+                upwind_limiter_theta=2.0,
+                electron_temperature=0.05
+            )
+            sim = HybridSimulation(grid, [sp_cfg]; solver_cfg=h_cfg)
+            init_particles_maxwellian!(sim.species[1], grid; rng=MersenneTwister(702))
+
+            init_hybrid_fields!(
+                sim;
+                B_fn=(x, y, z) -> (1.0, 0.0, 0.2)
+            )
+            divb_0 = max_node_div_B(sim.center_B[1], grid)
+            @test divb_0 < 1e-14
+
+            dt = 0.01
+            for _ in 1:15
+                step_hybrid!(sim, dt)
+            end
+
+            divb_end = max_node_div_B(sim.center_B[1], grid)
+            @test divb_end < 1e-12
+        end
+
+        @testset "hyper_resistivity: Exact discrete bi-Laplacian damping rate gamma = (eta_H / 4π) * k_eff^4" begin
+            Lx = 2π
+            nx = 32
+            dx_val = Lx / nx
+            k_wave = 2.0
+            k_eff = sin(k_wave * dx_val / 2.0) / (dx_val / 2.0)
+            eta_H = 0.2
+            gamma_exact = (eta_H / (4.0 * π)) * k_eff^4
+
+            cfg = GridConfig(
+                n_cells=(nx, 4, 1),
+                prob_lo=(0.0, 0.0, 0.0),
+                prob_hi=(Lx, 1.0, 1.0),
+                is_periodic=(true, true, true)
+            )
+            grid = FLEKSGrid(cfg)
+            sp_cfg = SpeciesConfig(
+                name="ions", charge=1.0, mass=1e6,
+                ppc=(1, 1, 1), density=1.0,
+                u_bulk=(0.0, 0.0, 0.0), u_th=(0.0, 0.0, 0.0),
+                quiet_start=true
+            )
+            h_cfg = HybridSolverConfig(
+                use_rk4=true,
+                n_subcycle=2,
+                use_hall=false,
+                use_upwind=false,
+                eta_hyper=eta_H,
+                electron_temperature=0.0
+            )
+            sim = HybridSimulation(grid, [sp_cfg]; solver_cfg=h_cfg)
+            init_particles_maxwellian!(sim.species[1], grid; rng=MersenneTwister(703))
+
+            dB = 0.1
+            init_hybrid_fields!(
+                sim;
+                B_fn=(x, y, z) -> (0.0, 0.0, dB * sin(k_wave * x))
+            )
+
+            times = Float64[0.0]
+            amps  = Float64[abs(measure_transverse_fourier_mode(sim.center_B[1], grid, k_wave))]
+            dt = 0.02
+            for step in 1:20
+                step_hybrid!(sim, dt)
+                push!(times, step * dt)
+                push!(amps, abs(measure_transverse_fourier_mode(sim.center_B[1], grid, k_wave)))
+            end
+
+            fit = fit_exponential_decay(times, amps)
+            @test fit.r2 > 0.99999
+            @test isapprox(fit.gamma, gamma_exact; rtol=1e-2)
+        end
+    end
+end

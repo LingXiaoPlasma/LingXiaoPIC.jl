@@ -35,7 +35,8 @@ Fill periodic/internal ghost cells and apply physical boundary conditions (`OUTF
 to cell-centered magnetic field `center_B`.
 """
 function apply_center_B_bc!(
-    grid::FLEKSGrid, lev::Int, center_B::AMReX.JlMultiFab, bc::FieldBCConfig
+    grid::FLEKSGrid, lev::Int, center_B::AMReX.JlMultiFab, bc::FieldBCConfig;
+    time::Float64=0.0
 )
     geom = geometry(grid, lev)
     AMReX.fill_boundary!(center_B, geom)
@@ -77,6 +78,12 @@ function apply_center_B_bc!(
                                     arr[i, j, k, 1] = fval[1]
                                     arr[i, j, k, 2] = fval[2]
                                     arr[i, j, k, 3] = fval[3]
+                                elseif btype_lo == BC_WAVE
+                                    fval = bc.fixed_B_lo[d]
+                                    ph = bc.wave_freq * time
+                                    arr[i, j, k, 1] = fval[1] + bc.wave_amp[1] * cos(ph)
+                                    arr[i, j, k, 2] = fval[2] + bc.wave_amp[2] * cos(ph)
+                                    arr[i, j, k, 3] = fval[3] + bc.wave_amp[3] * bc.wave_pol * sin(ph)
                                 end
                             end
                         end
@@ -107,6 +114,12 @@ function apply_center_B_bc!(
                                     arr[i, j, k, 1] = fval[1]
                                     arr[i, j, k, 2] = fval[2]
                                     arr[i, j, k, 3] = fval[3]
+                                elseif btype_hi == BC_WAVE
+                                    fval = bc.fixed_B_hi[d]
+                                    ph = bc.wave_freq * time
+                                    arr[i, j, k, 1] = fval[1] + bc.wave_amp[1] * cos(ph)
+                                    arr[i, j, k, 2] = fval[2] + bc.wave_amp[2] * cos(ph)
+                                    arr[i, j, k, 3] = fval[3] + bc.wave_amp[3] * bc.wave_pol * sin(ph)
                                 end
                             end
                         end
@@ -114,6 +127,43 @@ function apply_center_B_bc!(
                 end
             end
         end
+    elseif lev > 0
+        cs_mf = grid.cell_status[lev + 1]
+        AMReX.each_fab(center_B) do mfi, vbx, arr
+            cs_arr = AMReX.iarray4(cs_mf, mfi)
+            rx, ry, rz = AMReX.bounds(vbx)
+            vlo = (first(rx), first(ry), first(rz))
+            vhi = (last(rx), last(ry), last(rz))
+            frx, fry, frz = axes(arr)[1:3]
+            @inbounds for k in frz, j in fry, i in frx
+                if Bit.is_lev_boundary(cs_arr[i, j, k, 1])
+                    ic = clamp(i, vlo[1], vhi[1])
+                    jc = clamp(j, vlo[2], vhi[2])
+                    kc = clamp(k, vlo[3], vhi[3])
+                    arr[i, j, k, 1] = arr[ic, jc, kc, 1]
+                    arr[i, j, k, 2] = arr[ic, jc, kc, 2]
+                    arr[i, j, k, 3] = arr[ic, jc, kc, 3]
+                end
+            end
+        end
+    end
+
+    bmode = bc.body_mode != BODY_NONE ? bc.body_mode : grid.config.body_field_bc
+    if grid.config.use_body && bmode == BODY_LINETIED
+        cs_mf = grid.cell_status[lev + 1]
+        b_body = bc.B_body
+        AMReX.each_fab(center_B) do mfi, vbx, arr
+            cs_arr = AMReX.iarray4(cs_mf, mfi)
+            rx, ry, rz = AMReX.bounds(vbx)
+            @inbounds for k in rz, j in ry, i in rx
+                if Bit.is_body(cs_arr[i, j, k, 1])
+                    arr[i, j, k, 1] = b_body[1]
+                    arr[i, j, k, 2] = b_body[2]
+                    arr[i, j, k, 3] = b_body[3]
+                end
+            end
+        end
+        AMReX.fill_boundary!(center_B, geom)
     end
 
     apply_fake2d_k_clamp!(center_B, grid.is_fake_2d)
@@ -206,6 +256,25 @@ function apply_node_B_bc!(
                             end
                         end
                     end
+                end
+            end
+        end
+    elseif lev > 0
+        ns_mf = grid.node_status[lev + 1]
+        AMReX.each_fab(node_B) do mfi, vbx, arr
+            ns_arr = AMReX.iarray4(ns_mf, mfi)
+            rx, ry, rz = AMReX.bounds(vbx)
+            vlo = (first(rx), first(ry), first(rz))
+            vhi = (last(rx), last(ry), last(rz))
+            frx, fry, frz = axes(arr)[1:3]
+            @inbounds for k in frz, j in fry, i in frx
+                if Bit.is_lev_boundary(ns_arr[i, j, k, 1])
+                    ic = clamp(i, vlo[1], vhi[1])
+                    jc = clamp(j, vlo[2], vhi[2])
+                    kc = clamp(k, vlo[3], vhi[3])
+                    arr[i, j, k, 1] = arr[ic, jc, kc, 1]
+                    arr[i, j, k, 2] = arr[ic, jc, kc, 2]
+                    arr[i, j, k, 3] = arr[ic, jc, kc, 3]
                 end
             end
         end
@@ -304,6 +373,42 @@ function apply_node_E_bc!(
                 end
             end
         end
+    elseif lev > 0
+        ns_mf = grid.node_status[lev + 1]
+        AMReX.each_fab(node_E) do mfi, vbx, arr
+            ns_arr = AMReX.iarray4(ns_mf, mfi)
+            rx, ry, rz = AMReX.bounds(vbx)
+            vlo = (first(rx), first(ry), first(rz))
+            vhi = (last(rx), last(ry), last(rz))
+            frx, fry, frz = axes(arr)[1:3]
+            @inbounds for k in frz, j in fry, i in frx
+                if Bit.is_lev_boundary(ns_arr[i, j, k, 1])
+                    ic = clamp(i, vlo[1], vhi[1])
+                    jc = clamp(j, vlo[2], vhi[2])
+                    kc = clamp(k, vlo[3], vhi[3])
+                    arr[i, j, k, 1] = arr[ic, jc, kc, 1]
+                    arr[i, j, k, 2] = arr[ic, jc, kc, 2]
+                    arr[i, j, k, 3] = arr[ic, jc, kc, 3]
+                end
+            end
+        end
+    end
+
+    bmode = bc.body_mode != BODY_NONE ? bc.body_mode : grid.config.body_field_bc
+    if grid.config.use_body && (bmode == BODY_LINETIED || bmode == BODY_CONDUCTING)
+        ns_mf = grid.node_status[lev + 1]
+        AMReX.each_fab(node_E) do mfi, vbx, arr
+            ns_arr = AMReX.iarray4(ns_mf, mfi)
+            rx, ry, rz = AMReX.bounds(vbx)
+            @inbounds for k in rz, j in ry, i in rx
+                if Bit.is_body(ns_arr[i, j, k, 1])
+                    arr[i, j, k, 1] = 0.0
+                    arr[i, j, k, 2] = 0.0
+                    arr[i, j, k, 3] = 0.0
+                end
+            end
+        end
+        AMReX.fill_boundary!(node_E, geom)
     end
 
     apply_fake2d_k_clamp!(node_E, grid.is_fake_2d)
@@ -434,12 +539,19 @@ to particle `p`. Marks `idcpu[p]` invalid if absorbed/exited.
     plo::NTuple{3, Float64}, phi::NTuple{3, Float64},
     is_per::NTuple{3, Bool}, pbc::ParticleBCConfig, is_fake_2d::Bool
 )
-    # X direction
     x = px[p]
+    y = py[p]
+    z = pz[p]
+    if !isfinite(x) || !isfinite(y) || (!is_fake_2d && !isfinite(z))
+        idcpu[p] = AMReX.make_invalid_idcpu(idcpu[p])
+        return nothing
+    end
+
+    # X direction
     if !is_per[1]
         if x < plo[1]
             if pbc.lo[1] == PBC_REFLECT
-                px[p] = 2.0 * plo[1] - x
+                px[p] = clamp(2.0 * plo[1] - x, plo[1], prevfloat(phi[1]))
                 ux[p] = -ux[p]
             else
                 idcpu[p] = AMReX.make_invalid_idcpu(idcpu[p])
@@ -447,21 +559,22 @@ to particle `p`. Marks `idcpu[p]` invalid if absorbed/exited.
             end
         elseif x >= phi[1]
             if pbc.hi[1] == PBC_REFLECT
-                px[p] = 2.0 * phi[1] - x
+                px[p] = clamp(2.0 * phi[1] - x, plo[1], prevfloat(phi[1]))
                 ux[p] = -ux[p]
             else
                 idcpu[p] = AMReX.make_invalid_idcpu(idcpu[p])
                 return nothing
             end
         end
+    elseif x < plo[1] || x >= phi[1]
+        px[p] = clamp(plo[1] + mod(x - plo[1], phi[1] - plo[1]), plo[1], prevfloat(phi[1]))
     end
 
     # Y direction
-    y = py[p]
     if !is_per[2]
         if y < plo[2]
             if pbc.lo[2] == PBC_REFLECT
-                py[p] = 2.0 * plo[2] - y
+                py[p] = clamp(2.0 * plo[2] - y, plo[2], prevfloat(phi[2]))
                 uy[p] = -uy[p]
             else
                 idcpu[p] = AMReX.make_invalid_idcpu(idcpu[p])
@@ -469,34 +582,39 @@ to particle `p`. Marks `idcpu[p]` invalid if absorbed/exited.
             end
         elseif y >= phi[2]
             if pbc.hi[2] == PBC_REFLECT
-                py[p] = 2.0 * phi[2] - y
+                py[p] = clamp(2.0 * phi[2] - y, plo[2], prevfloat(phi[2]))
                 uy[p] = -uy[p]
             else
                 idcpu[p] = AMReX.make_invalid_idcpu(idcpu[p])
                 return nothing
             end
         end
+    elseif y < plo[2] || y >= phi[2]
+        py[p] = clamp(plo[2] + mod(y - plo[2], phi[2] - plo[2]), plo[2], prevfloat(phi[2]))
     end
 
     # Z direction
-    if !is_fake_2d && !is_per[3]
-        z = pz[p]
-        if z < plo[3]
-            if pbc.lo[3] == PBC_REFLECT
-                pz[p] = 2.0 * plo[3] - z
-                uz[p] = -uz[p]
-            else
-                idcpu[p] = AMReX.make_invalid_idcpu(idcpu[p])
-                return nothing
+    if !is_fake_2d
+        if !is_per[3]
+            if z < plo[3]
+                if pbc.lo[3] == PBC_REFLECT
+                    pz[p] = clamp(2.0 * plo[3] - z, plo[3], prevfloat(phi[3]))
+                    uz[p] = -uz[p]
+                else
+                    idcpu[p] = AMReX.make_invalid_idcpu(idcpu[p])
+                    return nothing
+                end
+            elseif z >= phi[3]
+                if pbc.hi[3] == PBC_REFLECT
+                    pz[p] = clamp(2.0 * phi[3] - z, plo[3], prevfloat(phi[3]))
+                    uz[p] = -uz[p]
+                else
+                    idcpu[p] = AMReX.make_invalid_idcpu(idcpu[p])
+                    return nothing
+                end
             end
-        elseif z >= phi[3]
-            if pbc.hi[3] == PBC_REFLECT
-                pz[p] = 2.0 * phi[3] - z
-                uz[p] = -uz[p]
-            else
-                idcpu[p] = AMReX.make_invalid_idcpu(idcpu[p])
-                return nothing
-            end
+        elseif z < plo[3] || z >= phi[3]
+            pz[p] = clamp(plo[3] + mod(z - plo[3], phi[3] - plo[3]), plo[3], prevfloat(phi[3]))
         end
     end
     return nothing
