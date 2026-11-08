@@ -39,6 +39,7 @@ const TEST_SUITES = [
     ("units",                 "test_units.jl",                 ["units", "unitful", "normalization"]),
     ("intrinsic_field",       "test_intrinsic_field.jl",       ["intrinsic_field", "b0", "dipole", "crustal"]),
     ("explicit_lightwave",    "test_explicit_lightwave.jl",    ["explicit", "lightwave", "explicit_langmuir"]),
+    ("initial_conditions",    "test_initial_conditions.jl",    ["initial_conditions", "ic", "gem", "fadeev", "forcefree", "waveic", "tophat", "beamic"]),
 ]
 
 function should_run_suite(name::String, aliases::Vector{String}, filters::Vector{String})

@@ -162,6 +162,22 @@ calc_B0_energy
 project_conducting_body_B!
 ```
 
+## Preset Initial Conditions
+
+```@docs
+AbstractInitialCondition
+GemIC
+FadeevIC
+ForceFreeIC
+WaveIC
+TopHatIC
+BeamIC
+resolve_ic
+apply_initial_condition!
+load_species_ic!
+apply_beam_split!
+```
+
 ## Multi-Level AMR & Particle Split/Merge
 
 ```@docs

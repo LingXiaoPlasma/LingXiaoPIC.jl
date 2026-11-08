@@ -23,6 +23,8 @@ Provides:
   particle merging.
 - Consistent physical unit system (`PhysicalUnits`, `PlanetaryUnits`, `NormalizedUnits`) with
   `Unitful.jl` inputs converted once to code units.
+- Preset initial conditions (GEM/Harris family, Fadeev islands, force-free sheet, waves, beams,
+  top-hat EM pulse).
 - Test particle tracing (`TestParticleTracker`), guiding-center drift diagnostics,
   `FastInterpolations.jl` cubic spline field evaluators, and `TimerOutputs.jl` profiling.
 """
@@ -58,6 +60,7 @@ include("split_merge.jl")
 include("timing.jl")
 include("interpolation.jl")
 include("physical_inputs.jl")
+include("initial_conditions.jl")
 
 export Bit
 export FieldBCType, BC_PERIODIC, BC_FIXED, BC_INFLOW, BC_OUTFLOW, BC_CONDUCTING, BC_WAVE
@@ -118,6 +121,8 @@ export Species, Domain, HybridOptions, ImplicitOptions, to_config, plasma_freque
 export DipoleB0, CrustalB0, IntrinsicBField, IntrinsicB0Fields, DipoleField, CrustalField
 export eval_dipole_b, eval_crustal_b, eval_b0, dipole_axis, read_crustal_coefficients, intrinsic_field
 export populate_b0!, total_node_B!, calc_B0_energy, project_conducting_body_B!, lorentz_node_B
+export AbstractInitialCondition, GemIC, FadeevIC, ForceFreeIC, WaveIC, TopHatIC, BeamIC
+export resolve_ic, apply_initial_condition!, load_species_ic!, apply_beam_split!
 export extract_level_grid_data, build_scalar_interpolant, VectorFieldInterpolant
 export build_vector_field_interpolant, field_jacobian, grad_field_magnitude, interpolate_along_line!
 
