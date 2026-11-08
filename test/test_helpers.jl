@@ -11,23 +11,23 @@ struct EnergyLogEntry
     n_particles::Int64
 end
 
-function record_hybrid_diag(sim::HybridSimulation, t::Float64=sim.time)::EnergyLogEntry
+function record_hybrid_diag(sim::HybridSimulation, t::Float64 = sim.time)::EnergyLogEntry
     grid = sim.grid
     eb = calc_B_energy(grid, sim.center_B)
     ee = calc_E_energy(grid, sim.node_E)
     ep = sim.total_plasma_energy
     etot = eb + ep
-    np = sum((AMReX.total_number_of_particles(sp.pc) for sp in sim.species); init=Int64(0))
+    np = sum((AMReX.total_number_of_particles(sp.pc) for sp in sim.species); init = Int64(0))
     return EnergyLogEntry(sim.step, t, etot, eb, ee, ep, np)
 end
 
-function record_implicit_diag(sim::ImplicitPICSimulation, t::Float64=sim.time)::EnergyLogEntry
+function record_implicit_diag(sim::ImplicitPICSimulation, t::Float64 = sim.time)::EnergyLogEntry
     grid = sim.grid
     eb = calc_B_energy(grid, sim.center_B)
     ee = calc_E_energy(grid, sim.node_E)
     ep = sim.total_plasma_energy
     etot = eb + ee + ep
-    np = sum((AMReX.total_number_of_particles(sp.pc) for sp in sim.species); init=Int64(0))
+    np = sum((AMReX.total_number_of_particles(sp.pc) for sp in sim.species); init = Int64(0))
     return EnergyLogEntry(sim.step, t, etot, eb, ee, ep, np)
 end
 
@@ -41,32 +41,32 @@ Verify that:
 4. Relative total energy drift `|Etot - Etot_0| / Etot_0 <= rtol_etot`.
 """
 function validate_frozen_field(
-    log::Vector{EnergyLogEntry};
-    rtol_eb::Float64=1e-3,
-    max_ee_over_eb::Float64=1e-4,
-    rtol_etot::Float64=1e-3
-)
+        log::Vector{EnergyLogEntry};
+        rtol_eb::Float64 = 1.0e-3,
+        max_ee_over_eb::Float64 = 1.0e-4,
+        rtol_etot::Float64 = 1.0e-3
+    )
     if length(log) < 2
-        return (passed=false, rel_eb=Inf, ee_ratio=Inf, rel_etot=Inf)
+        return (passed = false, rel_eb = Inf, ee_ratio = Inf, rel_etot = Inf)
     end
     eb0 = log[1].Eb
     e0 = log[1].Etot
     if !(isfinite(eb0) && eb0 > 0.0 && isfinite(e0) && e0 > 0.0)
-        return (passed=false, rel_eb=Inf, ee_ratio=Inf, rel_etot=Inf)
+        return (passed = false, rel_eb = Inf, ee_ratio = Inf, rel_etot = Inf)
     end
     max_rel_eb = 0.0
     max_ee_ratio = 0.0
     max_rel_etot = 0.0
     for entry in log
         if !(isfinite(entry.Etot) && isfinite(entry.Eb) && isfinite(entry.Ee) && isfinite(entry.Epart))
-            return (passed=false, rel_eb=Inf, ee_ratio=Inf, rel_etot=Inf)
+            return (passed = false, rel_eb = Inf, ee_ratio = Inf, rel_etot = Inf)
         end
         max_rel_eb = max(max_rel_eb, abs(entry.Eb - eb0) / eb0)
         max_ee_ratio = max(max_ee_ratio, entry.Ee / eb0)
         max_rel_etot = max(max_rel_etot, abs(entry.Etot - e0) / e0)
     end
     ok = (max_rel_eb <= rtol_eb) && (max_ee_ratio <= max_ee_over_eb) && (max_rel_etot <= rtol_etot)
-    return (passed=ok, rel_eb=max_rel_eb, ee_ratio=max_ee_ratio, rel_etot=max_rel_etot)
+    return (passed = ok, rel_eb = max_rel_eb, ee_ratio = max_ee_ratio, rel_etot = max_rel_etot)
 end
 
 """
@@ -76,29 +76,29 @@ Verify finite energies, total energy drift `|Etot - Etot_0| / Etot_0 <= rtol` at
 and optionally exact macroparticle count conservation.
 """
 function validate_energy_conservation(
-    log::Vector{EnergyLogEntry};
-    rtol::Float64=1e-3,
-    check_particles::Bool=true
-)
+        log::Vector{EnergyLogEntry};
+        rtol::Float64 = 1.0e-3,
+        check_particles::Bool = true
+    )
     if length(log) < 2
-        return (passed=false, rel_etot=Inf)
+        return (passed = false, rel_etot = Inf)
     end
     e0 = log[1].Etot
     np0 = log[1].n_particles
     if !(isfinite(e0) && e0 > 0.0)
-        return (passed=false, rel_etot=Inf)
+        return (passed = false, rel_etot = Inf)
     end
     max_rel = 0.0
     for entry in log
         if !(isfinite(entry.Etot) && isfinite(entry.Eb) && isfinite(entry.Ee) && isfinite(entry.Epart))
-            return (passed=false, rel_etot=Inf)
+            return (passed = false, rel_etot = Inf)
         end
         max_rel = max(max_rel, abs(entry.Etot - e0) / e0)
         if check_particles && entry.n_particles != np0
-            return (passed=false, rel_etot=max_rel)
+            return (passed = false, rel_etot = max_rel)
         end
     end
-    return (passed=(max_rel <= rtol), rel_etot=max_rel)
+    return (passed = (max_rel <= rtol), rel_etot = max_rel)
 end
 
 """
@@ -107,12 +107,12 @@ end
 Fit amplitude decay rate `gamma` where `A(t) = A_0 * exp(-gamma * t)`.
 """
 function fit_exponential_decay(
-    times::AbstractVector{Float64},
-    amps::AbstractVector{Float64}
-)
+        times::AbstractVector{Float64},
+        amps::AbstractVector{Float64}
+    )
     n = length(times)
     @assert n == length(amps) && n >= 2
-    y = [log(max(v, 1e-300)) for v in amps]
+    y = [log(max(v, 1.0e-300)) for v in amps]
     t_mean = sum(times) / n
     y_mean = sum(y) / n
     s_tt = sum((t - t_mean)^2 for t in times)
@@ -124,7 +124,7 @@ function fit_exponential_decay(
     ss_res = sum((y[i] - (intercept + slope * times[i]))^2 for i in 1:n)
     max_res = maximum(abs(y[i] - (intercept + slope * times[i])) for i in 1:n)
     r2 = s_yy > 0.0 ? (1.0 - ss_res / s_yy) : 1.0
-    return (gamma=gamma, max_res=max_res, r2=r2)
+    return (gamma = gamma, max_res = max_res, r2 = r2)
 end
 
 """
@@ -134,8 +134,8 @@ Compute the complex spatial Fourier coefficient `<(By + i Bz) * exp(-i k_wave * 
 owned cells on level `lev`.
 """
 function measure_transverse_fourier_mode(
-    grid::FLEKSGrid, mf_B::AMReX.JlMultiFab, k_wave::Real; lev::Int=0
-)::ComplexF64
+        grid::FLEKSGrid, mf_B::AMReX.JlMultiFab, k_wave::Real; lev::Int = 0
+    )::ComplexF64
     plo = prob_lo(grid, lev)
     dx = cell_size(grid, lev)
     cs = grid.cell_status[lev + 1]
@@ -158,8 +158,8 @@ function measure_transverse_fourier_mode(
     return n_owned > 0 ? (acc / n_owned) : ComplexF64(0.0, 0.0)
 end
 
-measure_transverse_fourier_mode(mf_B::AMReX.JlMultiFab, grid::FLEKSGrid, k_wave::Real; lev::Int=0) =
-    measure_transverse_fourier_mode(grid, mf_B, k_wave; lev=lev)
+measure_transverse_fourier_mode(mf_B::AMReX.JlMultiFab, grid::FLEKSGrid, k_wave::Real; lev::Int = 0) =
+    measure_transverse_fourier_mode(grid, mf_B, k_wave; lev = lev)
 
 """
     measure_phase_frequency(times::AbstractVector{Float64}, modes::AbstractVector{ComplexF64}) -> Float64
@@ -167,9 +167,9 @@ measure_transverse_fourier_mode(mf_B::AMReX.JlMultiFab, grid::FLEKSGrid, k_wave:
 Unwrap the phase of complex Fourier mode history `modes(t)` and return the least-squares angular frequency `|ω|`.
 """
 function measure_phase_frequency(
-    times::AbstractVector{Float64},
-    modes::AbstractVector{ComplexF64}
-)::Float64
+        times::AbstractVector{Float64},
+        modes::AbstractVector{ComplexF64}
+    )::Float64
     n = length(times)
     @assert n == length(modes) && n >= 3
     phases = Vector{Float64}(undef, n)
@@ -191,10 +191,10 @@ end
 Compute `max |div_center_to_node(B)|` on owned interior nodes of level `lev`.
 """
 function max_node_div_B(
-    mf_B::AMReX.JlMultiFab, grid::FLEKSGrid; lev::Int=0
-)::Float64
+        mf_B::AMReX.JlMultiFab, grid::FLEKSGrid; lev::Int = 0
+    )::Float64
     nDivB = allocate_node_mf(grid, lev, 1)
-    div_center_to_node!(mf_B, nDivB, inv_cell_size(grid, lev); is_fake_2d=grid.is_fake_2d)
+    div_center_to_node!(mf_B, nDivB, inv_cell_size(grid, lev); is_fake_2d = grid.is_fake_2d)
     ns = grid.node_status[lev + 1]
     max_d = 0.0
     AMReX.each_fab(nDivB) do mfi, vbx, d_arr
@@ -210,8 +210,8 @@ function max_node_div_B(
     return max_d
 end
 
-max_node_div_B(grid::FLEKSGrid, center_B::AbstractVector{<:AMReX.JlMultiFab}; lev::Int=0) =
-    max_node_div_B(center_B[lev + 1], grid; lev=lev)
+max_node_div_B(grid::FLEKSGrid, center_B::AbstractVector{<:AMReX.JlMultiFab}; lev::Int = 0) =
+    max_node_div_B(center_B[lev + 1], grid; lev = lev)
 
 """
     total_particle_invariants(sp::PicParticles, grid::FLEKSGrid) -> (mass, px, py, pz, ke)
@@ -232,7 +232,7 @@ function total_particle_invariants(sp::PicParticles, grid::FLEKSGrid)
             wpv = AMReX.real_vec(pti, iwp_)
             for p in 1:np
                 if AMReX.is_valid_idcpu(idv[p])
-                    m = abs(qpv[p]) * sp.mass / max(abs(sp.charge), 1e-30)
+                    m = abs(qpv[p]) * sp.mass / max(abs(sp.charge), 1.0e-30)
                     u, v, w = upv[p], vpv[p], wpv[p]
                     Q += m
                     Px += m * u
@@ -243,7 +243,7 @@ function total_particle_invariants(sp::PicParticles, grid::FLEKSGrid)
             end
         end
     end
-    return (mass=Q, px=Px, py=Py, pz=Pz, ke=K)
+    return (mass = Q, px = Px, py = Py, pz = Pz, ke = K)
 end
 
 function total_particle_invariants(species::AbstractVector{PicParticles}, grid::FLEKSGrid)
@@ -252,11 +252,11 @@ function total_particle_invariants(species::AbstractVector{PicParticles}, grid::
     K = 0.0
     for sp in species
         inv_sp = total_particle_invariants(sp, grid)
-        Q  += inv_sp.mass
+        Q += inv_sp.mass
         Px += inv_sp.px
         Py += inv_sp.py
         Pz += inv_sp.pz
-        K  += inv_sp.ke
+        K += inv_sp.ke
     end
-    return (mass=Q, px=Px, py=Py, pz=Pz, ke=K)
+    return (mass = Q, px = Px, py = Py, pz = Pz, ke = K)
 end

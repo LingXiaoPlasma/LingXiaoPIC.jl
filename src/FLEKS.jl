@@ -155,10 +155,10 @@ export build_vector_field_interpolant, field_jacobian, grad_field_magnitude, int
         _ = polytropic_closure(1.0, 1.0, 1.0, 1.6667, 1.0)
         _ = calc_magnetic_moment(1.0, 0.1, 0.2, 0.0, 0.0, 0.0, 1.0)
         _ = calc_guiding_center_drifts(1.0, 1.0, 0.1, 0.2, 0.0, (0.0, 0.1, 0.0), (0.0, 0.0, 1.0), (0.01, 0.0, 0.0))
-        xr = range(0.0, 1.0; length=8)
-        yr = range(0.0, 1.0; length=8)
+        xr = range(0.0, 1.0; length = 8)
+        yr = range(0.0, 1.0; length = 8)
         d2 = [sin(x) * cos(y) for x in xr, y in yr]
-        itp2 = FastInterpolations.cubic_interp((xr, yr), d2; extrap=(FastInterpolations.WrapExtrap(), FastInterpolations.WrapExtrap()))
+        itp2 = FastInterpolations.cubic_interp((xr, yr), d2; extrap = (FastInterpolations.WrapExtrap(), FastInterpolations.WrapExtrap()))
         vfi2 = VectorFieldInterpolant(itp2, itp2, itp2, true)
         _ = vfi2(0.3, 0.4, 0.0)
         _ = field_jacobian(vfi2, 0.3, 0.4, 0.0)

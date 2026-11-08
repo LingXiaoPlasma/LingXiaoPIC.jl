@@ -14,13 +14,13 @@
         @test Bit.is_domain_boundary(st)
 
         cfg = GridConfig(
-            n_cells=(16, 16, 1),
-            prob_lo=(-1.0, -1.0, 0.0),
-            prob_hi=(1.0, 1.0, 1.0),
-            is_periodic=(false, true, true),
-            use_body=true,
-            body_center=(0.0, 0.0, 0.0),
-            body_radius=0.35
+            n_cells = (16, 16, 1),
+            prob_lo = (-1.0, -1.0, 0.0),
+            prob_hi = (1.0, 1.0, 1.0),
+            is_periodic = (false, true, true),
+            use_body = true,
+            body_center = (0.0, 0.0, 0.0),
+            body_radius = 0.35
         )
         grid = FLEKSGrid(cfg)
         @test grid.is_fake_2d
@@ -77,24 +77,24 @@
             _, w1 = bspline_weights_1d(x, Val(1))
             _, w2 = bspline_weights_1d(x, Val(2))
             _, w3 = bspline_weights_1d(x, Val(3))
-            @test isapprox(sum(w1), 1.0; atol=1e-15)
-            @test isapprox(sum(w2), 1.0; atol=1e-15)
-            @test isapprox(sum(w3), 1.0; atol=1e-15)
+            @test isapprox(sum(w1), 1.0; atol = 1.0e-15)
+            @test isapprox(sum(w2), 1.0; atol = 1.0e-15)
+            @test isapprox(sum(w3), 1.0; atol = 1.0e-15)
             @test all(w .>= 0.0 for w in w1)
             @test all(w .>= 0.0 for w in w2)
             @test all(w .>= 0.0 for w in w3)
         end
 
         _, _, (w_lo, w_hi) = find_node_interpolation_cic(0.37, 0.81, 0.42, (0.0, 0.0, 0.0), (10.0, 10.0, 10.0), false)
-        @test isapprox(sum(w_lo) + sum(w_hi), 1.0; atol=1e-15)
+        @test isapprox(sum(w_lo) + sum(w_hi), 1.0; atol = 1.0e-15)
     end
 
     @testset "Staggered discrete operators and div(curl) == 0 / curl(grad) == 0 identities" begin
         cfg = GridConfig(
-            n_cells=(16, 16, 8),
-            prob_lo=(0.0, 0.0, 0.0),
-            prob_hi=(2π, 2π, 2π),
-            is_periodic=(true, true, true)
+            n_cells = (16, 16, 8),
+            prob_lo = (0.0, 0.0, 0.0),
+            prob_hi = (2π, 2π, 2π),
+            is_periodic = (true, true, true)
         )
         grid = FLEKSGrid(cfg)
         geom = geometry(grid, 0)
@@ -131,16 +131,16 @@
         AMReX.fill_boundary!(nE, geom)
 
         # Identity 1: div_node_to_center(curl_center_to_node(B)) == 0
-        curl_center_to_node!(cB, nCurlB, inv_dx; is_fake_2d=false)
+        curl_center_to_node!(cB, nCurlB, inv_dx; is_fake_2d = false)
         AMReX.fill_boundary!(nCurlB, geom)
-        div_node_to_center!(nCurlB, cDivCurlB, inv_dx; is_fake_2d=false)
-        @test AMReX.norm0(cDivCurlB, Int32(0), Int32(0)) < 1e-13
+        div_node_to_center!(nCurlB, cDivCurlB, inv_dx; is_fake_2d = false)
+        @test AMReX.norm0(cDivCurlB, Int32(0), Int32(0)) < 1.0e-13
 
         # Identity 2: div_center_to_node(curl_node_to_center(E)) == 0
-        curl_node_to_center!(nE, cCurlE, inv_dx; is_fake_2d=false)
+        curl_node_to_center!(nE, cCurlE, inv_dx; is_fake_2d = false)
         AMReX.fill_boundary!(cCurlE, geom)
-        div_center_to_node!(cCurlE, nDivCurlE, inv_dx; is_fake_2d=false)
-        @test AMReX.norm0(nDivCurlE, Int32(0), Int32(0)) < 1e-13
+        div_center_to_node!(cCurlE, nDivCurlE, inv_dx; is_fake_2d = false)
+        @test AMReX.norm0(nDivCurlE, Int32(0), Int32(0)) < 1.0e-13
 
         # Identity 3: curl_center_to_node(grad_node_to_center(phi)) == 0
         nPhi = allocate_node_mf(grid, 0, 1)
@@ -153,60 +153,60 @@
             end
         end
         AMReX.fill_boundary!(nPhi, geom)
-        grad_node_to_center!(nPhi, cGradPhi, inv_dx; is_fake_2d=false)
+        grad_node_to_center!(nPhi, cGradPhi, inv_dx; is_fake_2d = false)
         AMReX.fill_boundary!(cGradPhi, geom)
-        curl_center_to_node!(cGradPhi, nCurlGradPhi, inv_dx; is_fake_2d=false)
-        @test AMReX.norm0(nCurlGradPhi, Int32(0), Int32(0)) < 1e-13
+        curl_center_to_node!(cGradPhi, nCurlGradPhi, inv_dx; is_fake_2d = false)
+        @test AMReX.norm0(nCurlGradPhi, Int32(0), Int32(0)) < 1.0e-13
     end
 
     @testset "PicParticles quiet start, moment deposition & Esirkepov charge conservation" begin
         cfg = GridConfig(
-            n_cells=(8, 8, 1),
-            prob_lo=(0.0, 0.0, 0.0),
-            prob_hi=(1.0, 1.0, 1.0),
-            is_periodic=(true, true, true)
+            n_cells = (8, 8, 1),
+            prob_lo = (0.0, 0.0, 0.0),
+            prob_hi = (1.0, 1.0, 1.0),
+            is_periodic = (true, true, true)
         )
         grid = FLEKSGrid(cfg)
         sp_cfg = SpeciesConfig(
-            name="protons",
-            charge=1.0,
-            mass=1.0,
-            ppc=(2, 2, 1),
-            density=2.5,
-            u_bulk=(0.0, 0.0, 0.0),
-            u_th=(0.05, 0.05, 0.05),
-            quiet_start=true
+            name = "protons",
+            charge = 1.0,
+            mass = 1.0,
+            ppc = (2, 2, 1),
+            density = 2.5,
+            u_bulk = (0.0, 0.0, 0.0),
+            u_th = (0.05, 0.05, 0.05),
+            quiet_start = true
         )
         sp = PicParticles(grid, sp_cfg, 1)
-        n_added = init_particles_maxwellian!(sp, grid; rng=MersenneTwister(123))
+        n_added = init_particles_maxwellian!(sp, grid; rng = MersenneTwister(123))
         @test n_added == 8 * 8 * 4
 
         node_mom = [allocate_node_mf(grid, 0, nMoments)]
-        node_B = [allocate_node_mf(grid, 0, 3; init_val=0.0)]
+        node_B = [allocate_node_mf(grid, 0, 3; init_val = 0.0)]
         AMReX.set_val_comp!(node_B[1], 1.0, Int32(2), Int32(1), Int32(2))
 
-        ke = sum_moments!(sp, grid, node_mom, node_B; convert_to_fluid=true)
+        ke = sum_moments!(sp, grid, node_mom, node_B; convert_to_fluid = true)
         @test ke > 0.0
 
         AMReX.each_fab(node_mom[1]) do mfi, vbx, arr
             rx, ry, rz = AMReX.bounds(vbx)
             for k in rz, j in ry, i in rx
-                @test isapprox(arr[i, j, k, iRho_], 2.5; atol=1e-13)
-                @test abs(arr[i, j, k, iMx_]) < 1e-14
-                @test abs(arr[i, j, k, iMy_]) < 1e-14
-                @test abs(arr[i, j, k, iMz_]) < 1e-14
+                @test isapprox(arr[i, j, k, iRho_], 2.5; atol = 1.0e-13)
+                @test abs(arr[i, j, k, iMx_]) < 1.0e-14
+                @test abs(arr[i, j, k, iMy_]) < 1.0e-14
+                @test abs(arr[i, j, k, iMz_]) < 1.0e-14
             end
         end
 
         mom_before = [allocate_node_mf(grid, 0, nMoments)]
-        mom_after  = [allocate_node_mf(grid, 0, nMoments)]
-        node_E     = [allocate_node_mf(grid, 0, 3; init_val=0.0)]
-        node_J     = [allocate_node_mf(grid, 0, 3; init_val=0.0)]
+        mom_after = [allocate_node_mf(grid, 0, nMoments)]
+        node_E = [allocate_node_mf(grid, 0, 3; init_val = 0.0)]
+        node_J = [allocate_node_mf(grid, 0, 3; init_val = 0.0)]
 
-        sum_moments!(sp, grid, mom_before, node_B; convert_to_fluid=false)
+        sum_moments!(sp, grid, mom_before, node_B; convert_to_fluid = false)
         dt = 0.05
-        push_particles!(sp, grid, node_E, node_B, dt; push_stage=0, current_mf=node_J)
-        sum_moments!(sp, grid, mom_after, node_B; convert_to_fluid=false)
+        push_particles!(sp, grid, node_E, node_B, dt; push_stage = 0, current_mf = node_J)
+        sum_moments!(sp, grid, mom_after, node_B; convert_to_fluid = false)
 
         total_drho_dt = 0.0
         AMReX.each_fab(node_J[1]) do mfi, vbx, _
@@ -220,7 +220,6 @@
                 end
             end
         end
-        @test abs(total_drho_dt) < 1e-13
+        @test abs(total_drho_dt) < 1.0e-13
     end
 end
-

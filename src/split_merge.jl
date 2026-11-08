@@ -10,9 +10,9 @@ Strictly conserves total mass/charge, 3-momentum, and kinetic energy.
 Returns the number of newly created child particles.
 """
 function split_particles!(
-    sp::PicParticles, grid::FLEKSGrid, cfg::SplitMergeConfig;
-    rng::AbstractRNG=Random.default_rng()
-)::Int
+        sp::PicParticles, grid::FLEKSGrid, cfg::SplitMergeConfig;
+        rng::AbstractRNG = Random.default_rng()
+    )::Int
     if !cfg.enable_split
         return 0
     end
@@ -89,7 +89,7 @@ function split_particles!(
                 q_thresh = cfg.split_limit * target_q
 
                 # Sort descending by |qp| so heaviest particles are split first
-                sort!(p_indices; by = p -> abs(qpv[p]), rev=true)
+                sort!(p_indices; by = p -> abs(qpv[p]), rev = true)
 
                 cell_xlo = plo[1] + (ci + 0.05) * dx[1]
                 cell_xhi = plo[1] + (ci + 0.95) * dx[1]
@@ -177,11 +177,11 @@ conserving total weight `Q`, center-of-mass position, 3-momentum `P`, and kineti
 to machine precision.
 """
 function merge_cluster_exact!(
-    p_cluster::AbstractVector{Int},
-    pxv::Vector{Float64}, pyv::Vector{Float64}, pzv::Vector{Float64},
-    qpv::Vector{Float64}, upv::Vector{Float64}, vpv::Vector{Float64}, wpv::Vector{Float64},
-    idv::Vector{UInt64}, is_fake_2d::Bool, rng::AbstractRNG
-)
+        p_cluster::AbstractVector{Int},
+        pxv::Vector{Float64}, pyv::Vector{Float64}, pzv::Vector{Float64},
+        qpv::Vector{Float64}, upv::Vector{Float64}, vpv::Vector{Float64}, wpv::Vector{Float64},
+        idv::Vector{UInt64}, is_fake_2d::Bool, rng::AbstractRNG
+    )
     m = length(p_cluster)
     @assert m >= 3 "Cluster merge requires at least 3 particles"
 
@@ -199,7 +199,7 @@ function merge_cluster_exact!(
         v_bar += q * vpv[p]
         w_bar += q * wpv[p]
     end
-    if abs(Q) <= 1e-30
+    if abs(Q) <= 1.0e-30
         return 0
     end
     inv_Q = 1.0 / Q
@@ -234,7 +234,7 @@ function merge_cluster_exact!(
     sigma = sqrt(sig2)
 
     n_norm = sqrt(nx * nx + ny * ny + nz * nz)
-    if n_norm > 1e-15
+    if n_norm > 1.0e-15
         nx /= n_norm
         ny /= n_norm
         nz /= n_norm
@@ -283,9 +283,9 @@ Merge particles in cells where `N_cell > cfg.merge_limit * N_ppc` (e.g., 6-to-5 
 kinetic energy. Returns the number of removed particles.
 """
 function merge_particles!(
-    sp::PicParticles, grid::FLEKSGrid, cfg::SplitMergeConfig;
-    rng::AbstractRNG=Random.default_rng()
-)::Int
+        sp::PicParticles, grid::FLEKSGrid, cfg::SplitMergeConfig;
+        rng::AbstractRNG = Random.default_rng()
+    )::Int
     if !cfg.enable_merge
         return 0
     end
@@ -388,12 +388,12 @@ Synchronize multi-level electromagnetic fields across coarse-fine AMR interfaces
    and `NodeBilinear`).
 """
 function sync_amr_fields!(
-    grid::FLEKSGrid,
-    center_B::AbstractVector{<:AMReX.JlMultiFab},
-    node_B::AbstractVector{<:AMReX.JlMultiFab},
-    node_E::AbstractVector{<:AMReX.JlMultiFab},
-    field_bc::FieldBCConfig
-)
+        grid::FLEKSGrid,
+        center_B::AbstractVector{<:AMReX.JlMultiFab},
+        node_B::AbstractVector{<:AMReX.JlMultiFab},
+        node_E::AbstractVector{<:AMReX.JlMultiFab},
+        field_bc::FieldBCConfig
+    )
     nlev = n_levels(grid)
     if nlev <= 1
         apply_center_B_bc!(grid, 0, center_B[1], field_bc)

@@ -33,44 +33,47 @@ using Random
 # two-stream mode:
 
 Lx_ts = 2π
-grid_ts = FLEKSGrid(GridConfig(
-    n_cells     = (32, 4, 1),
-    prob_lo     = (0.0, 0.0, 0.0),
-    prob_hi     = (Lx_ts, 0.5, 1.0),
-    is_periodic = (true, true, true),
-))
+grid_ts = FLEKSGrid(
+    GridConfig(
+        n_cells = (32, 4, 1),
+        prob_lo = (0.0, 0.0, 0.0),
+        prob_hi = (Lx_ts, 0.5, 1.0),
+        is_periodic = (true, true, true),
+    )
+)
 
-v_beam = 0.20
+v_beam = 0.2
 sp_b1 = SpeciesConfig(
-    name="beam_plus", charge=-1.0, mass=1.0,
-    ppc=(8, 2, 1), density=0.5,
-    u_bulk=(v_beam, 0.0, 0.0), u_th=(0.025, 0.01, 0.01), quiet_start=true
+    name = "beam_plus", charge = -1.0, mass = 1.0,
+    ppc = (8, 2, 1), density = 0.5,
+    u_bulk = (v_beam, 0.0, 0.0), u_th = (0.025, 0.01, 0.01), quiet_start = true
 )
 sp_b2 = SpeciesConfig(
-    name="beam_minus", charge=-1.0, mass=1.0,
-    ppc=(8, 2, 1), density=0.5,
-    u_bulk=(-v_beam, 0.0, 0.0), u_th=(0.025, 0.01, 0.01), quiet_start=true
+    name = "beam_minus", charge = -1.0, mass = 1.0,
+    ppc = (8, 2, 1), density = 0.5,
+    u_bulk = (-v_beam, 0.0, 0.0), u_th = (0.025, 0.01, 0.01), quiet_start = true
 )
 sp_ion = SpeciesConfig(
-    name="ions", charge=1.0, mass=100.0,
-    ppc=(2, 2, 1), density=100.0,
-    u_bulk=(0.0, 0.0, 0.0), u_th=(0.001, 0.001, 0.001), quiet_start=true
+    name = "ions", charge = 1.0, mass = 100.0,
+    ppc = (2, 2, 1), density = 100.0,
+    u_bulk = (0.0, 0.0, 0.0), u_th = (0.001, 0.001, 0.001), quiet_start = true
 )
 
 icfg = ImplicitSolverConfig(
-    theta        = 0.55,
-    krylov_type  = SOLVER_GMRES,
+    theta = 0.55,
+    krylov_type = SOLVER_GMRES,
     precond_type = PRECOND_BLOCK_JACOBI,
-    tol          = 1e-8,
-    max_iter     = 50,
+    tol = 1.0e-8,
+    max_iter = 50,
     correct_divE = true,
 )
 
-sim_ts = ImplicitPICSimulation(grid_ts, [sp_b1, sp_b2, sp_ion]; solver_cfg=icfg)
-init_particles_maxwellian!(sim_ts.species[1], grid_ts; rng=MersenneTwister(301))
-init_particles_maxwellian!(sim_ts.species[2], grid_ts; rng=MersenneTwister(302))
-init_particles_maxwellian!(sim_ts.species[3], grid_ts; rng=MersenneTwister(303))
-init_implicit_fields!(sim_ts;
+sim_ts = ImplicitPICSimulation(grid_ts, [sp_b1, sp_b2, sp_ion]; solver_cfg = icfg)
+init_particles_maxwellian!(sim_ts.species[1], grid_ts; rng = MersenneTwister(301))
+init_particles_maxwellian!(sim_ts.species[2], grid_ts; rng = MersenneTwister(302))
+init_particles_maxwellian!(sim_ts.species[3], grid_ts; rng = MersenneTwister(303))
+init_implicit_fields!(
+    sim_ts;
     B_fn = (x, y, z) -> (0.5, 0.0, 0.0),
     E_fn = (x, y, z) -> (0.02 * sin(x), 0.0, 0.0)
 )
@@ -121,44 +124,48 @@ x_b2, ux_b2 = extract_phase_space(sim_ts.species[2], grid_ts)
 # density compression $\rho(x)$, evolved with MUSCL-Rusanov upwind fluxes:
 
 Lx_sh = 4.0
-grid_sh = FLEKSGrid(GridConfig(
-    n_cells     = (48, 4, 1),
-    prob_lo     = (0.0, 0.0, 0.0),
-    prob_hi     = (Lx_sh, 0.5, 1.0),
-    is_periodic = (true, true, true),
-))
+grid_sh = FLEKSGrid(
+    GridConfig(
+        n_cells = (48, 4, 1),
+        prob_lo = (0.0, 0.0, 0.0),
+        prob_hi = (Lx_sh, 0.5, 1.0),
+        is_periodic = (true, true, true),
+    )
+)
 
 sp_sh = SpeciesConfig(
-    name="protons", charge=1.0, mass=1.0,
-    ppc=(4, 2, 1), density=1.0,
-    u_bulk=(0.0, 0.0, 0.0), u_th=(0.005, 0.005, 0.005), quiet_start=true
+    name = "protons", charge = 1.0, mass = 1.0,
+    ppc = (4, 2, 1), density = 1.0,
+    u_bulk = (0.0, 0.0, 0.0), u_th = (0.005, 0.005, 0.005), quiet_start = true
 )
 
 h_cfg = HybridSolverConfig(
-    use_rk4              = true,
-    n_subcycle           = 2,
-    use_hall             = true,
-    use_upwind           = true,
+    use_rk4 = true,
+    n_subcycle = 2,
+    use_hall = true,
+    use_upwind = true,
     upwind_limiter_theta = 1.5,
     electron_temperature = 0.05,
-    eta_hyper            = 1e-4,
+    eta_hyper = 1.0e-4,
 )
 
-sim_sh = HybridSimulation(grid_sh, [sp_sh]; solver_cfg=h_cfg)
+sim_sh = HybridSimulation(grid_sh, [sp_sh]; solver_cfg = h_cfg)
 compression_profile(x) = 1.0 + 0.6 * 0.5 * (tanh((x - 1.2) / 0.18) - tanh((x - 2.8) / 0.18))
 
-init_particles_maxwellian!(sim_sh.species[1], grid_sh;
+init_particles_maxwellian!(
+    sim_sh.species[1], grid_sh;
     density_fn = (x, y, z) -> compression_profile(x),
-    rng        = MersenneTwister(802)
+    rng = MersenneTwister(802)
 )
-init_hybrid_fields!(sim_sh;
+init_hybrid_fields!(
+    sim_sh;
     B_fn = (x, y, z) -> (0.75, 0.5 * compression_profile(x), 0.0)
 )
 sum_all_species_moments!(sim_sh)
 
-(xr_sh_c, _), by_sh_0  = extract_level_grid_data(grid_sh, sim_sh.center_B[1]; comp=2)
-(xr_sh_n, _), rho_sh_0 = extract_level_grid_data(grid_sh, sim_sh.node_plasma[1][1]; comp=iRho_)
-by_init_sh  = by_sh_0[:, 1]
+(xr_sh_c, _), by_sh_0 = extract_level_grid_data(grid_sh, sim_sh.center_B[1]; comp = 2)
+(xr_sh_n, _), rho_sh_0 = extract_level_grid_data(grid_sh, sim_sh.node_plasma[1][1]; comp = iRho_)
+by_init_sh = by_sh_0[:, 1]
 rho_init_sh = rho_sh_0[:, 1]
 
 dt_sh = 0.015
@@ -167,51 +174,56 @@ for _ in 1:25
 end
 sum_all_species_moments!(sim_sh)
 
-(_, _), by_sh_f  = extract_level_grid_data(grid_sh, sim_sh.center_B[1]; comp=2)
-(_, _), rho_sh_f = extract_level_grid_data(grid_sh, sim_sh.node_plasma[1][1]; comp=iRho_)
-by_final_sh  = by_sh_f[:, 1]
+(_, _), by_sh_f = extract_level_grid_data(grid_sh, sim_sh.center_B[1]; comp = 2)
+(_, _), rho_sh_f = extract_level_grid_data(grid_sh, sim_sh.node_plasma[1][1]; comp = iRho_)
+by_final_sh = by_sh_f[:, 1]
 rho_final_sh = rho_sh_f[:, 1]
 
-@printf("Magnetized shocktube evolved to t = %.3f: max(B_y) = %.3f, max(ρ) = %.3f\n",
-        sim_sh.time, maximum(by_final_sh), maximum(rho_final_sh))
+@printf(
+    "Magnetized shocktube evolved to t = %.3f: max(B_y) = %.3f, max(ρ) = %.3f\n",
+    sim_sh.time, maximum(by_final_sh), maximum(rho_final_sh)
+)
 
 # ## 3. Visualization
 
-fig = Figure(size=(1050, 740), fontsize=17)
+fig = Figure(size = (1050, 740), fontsize = 17)
 
 t_ts_str = @sprintf("%.1f", sim_ts.time)
 t_sh_str = @sprintf("%.2f", sim_sh.time)
 
-ax1 = Axis(fig[1, 1],
-    title     = L"(a) Two-Stream Phase Space $(x, u_x)$ at $t = %$(t_ts_str)$",
+ax1 = Axis(
+    fig[1, 1],
+    title = L"(a) Two-Stream Phase Space $(x, u_x)$ at $t = %$(t_ts_str)$",
     titlesize = 18,
-    xlabel    = L"x\;[c / \omega_{pe}]",
-    ylabel    = L"Velocity $u_x / c$"
+    xlabel = L"x\;[c / \omega_{pe}]",
+    ylabel = L"Velocity $u_x / c$"
 )
-scatter!(ax1, x_b1, ux_b1; label=L"Beam $+v_b$", color=(:royalblue, 0.65), markersize=6)
-scatter!(ax1, x_b2, ux_b2; label=L"Beam $-v_b$", color=(:crimson, 0.65), markersize=6)
-axislegend(ax1; position=:rb, framevisible=true, backgroundcolor=(:white, 0.70), framecolor=(:black, 0.35), labelsize=14)
+scatter!(ax1, x_b1, ux_b1; label = L"Beam $+v_b$", color = (:royalblue, 0.65), markersize = 6)
+scatter!(ax1, x_b2, ux_b2; label = L"Beam $-v_b$", color = (:crimson, 0.65), markersize = 6)
+axislegend(ax1; position = :rb, framevisible = true, backgroundcolor = (:white, 0.7), framecolor = (:black, 0.35), labelsize = 14)
 
-ax2 = Axis(fig[1, 2],
-    title     = L"(b) Two-Stream Electrostatic Energy Growth $E_E(t)$",
+ax2 = Axis(
+    fig[1, 2],
+    title = L"(b) Two-Stream Electrostatic Energy Growth $E_E(t)$",
     titlesize = 18,
-    xlabel    = L"Time $t\;[\omega_{pe}^{-1}]$",
-    ylabel    = L"Electric Field Energy $E_E$"
+    xlabel = L"Time $t\;[\omega_{pe}^{-1}]$",
+    ylabel = L"Electric Field Energy $E_E$"
 )
-scatterlines!(ax2, t_ts, ee_ts; color=:darkorange, linewidth=3.0, markersize=7, label=L"E_E(t)")
-axislegend(ax2; position=:lt, framevisible=true, backgroundcolor=(:white, 0.70), framecolor=(:black, 0.35), labelsize=14)
+scatterlines!(ax2, t_ts, ee_ts; color = :darkorange, linewidth = 3.0, markersize = 7, label = L"E_E(t)")
+axislegend(ax2; position = :lt, framevisible = true, backgroundcolor = (:white, 0.7), framecolor = (:black, 0.35), labelsize = 14)
 
-ax3 = Axis(fig[2, 1:2],
-    title     = L"(c) Hybrid-PIC Magnetized Shocktube ($B_y$, $\rho$)",
+ax3 = Axis(
+    fig[2, 1:2],
+    title = L"(c) Hybrid-PIC Magnetized Shocktube ($B_y$, $\rho$)",
     titlesize = 18,
-    xlabel    = L"x / d_i",
-    ylabel    = L"Field $B_y$ & Density $\rho$"
+    xlabel = L"x / d_i",
+    ylabel = L"Field $B_y$ & Density $\rho$"
 )
-lines!(ax3, collect(xr_sh_n), rho_init_sh;  label=L"Density $\rho$ ($t = 0$)", color=:teal, linestyle=:dash, linewidth=2.5)
-lines!(ax3, collect(xr_sh_n), rho_final_sh; label=L"Density $\rho$ ($t = %$(t_sh_str)$)", color=:teal, linewidth=3.0)
-lines!(ax3, collect(xr_sh_c), by_init_sh;   label=L"Transverse $B_y$ ($t = 0$)", color=:purple, linestyle=:dash, linewidth=2.5)
-lines!(ax3, collect(xr_sh_c), by_final_sh;  label=L"Transverse $B_y$ ($t = %$(t_sh_str)$)", color=:purple, linewidth=3.0)
-axislegend(ax3; position=:rt, framevisible=true, backgroundcolor=(:white, 0.70), framecolor=(:black, 0.35), labelsize=14, nbanks=2)
+lines!(ax3, collect(xr_sh_n), rho_init_sh; label = L"Density $\rho$ ($t = 0$)", color = :teal, linestyle = :dash, linewidth = 2.5)
+lines!(ax3, collect(xr_sh_n), rho_final_sh; label = L"Density $\rho$ ($t = %$(t_sh_str)$)", color = :teal, linewidth = 3.0)
+lines!(ax3, collect(xr_sh_c), by_init_sh; label = L"Transverse $B_y$ ($t = 0$)", color = :purple, linestyle = :dash, linewidth = 2.5)
+lines!(ax3, collect(xr_sh_c), by_final_sh; label = L"Transverse $B_y$ ($t = %$(t_sh_str)$)", color = :purple, linewidth = 3.0)
+axislegend(ax3; position = :rt, framevisible = true, backgroundcolor = (:white, 0.7), framecolor = (:black, 0.35), labelsize = 14, nbanks = 2)
 
 if abspath(PROGRAM_FILE) == @__FILE__
     GC.gc()
@@ -219,4 +231,3 @@ if abspath(PROGRAM_FILE) == @__FILE__
 end
 
 fig
-

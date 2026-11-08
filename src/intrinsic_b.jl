@@ -50,8 +50,10 @@ function CrustalB0(center, r_planet::Float64, C::AbstractMatrix, D::AbstractMatr
         @views Ds[ideg + 1, :] .*= s
         power *= r_planet
     end
-    return CrustalB0(SVector{3, Float64}(center), r_planet, n, Cs, Ds,
-                     zeros(n + 1, n + 1), zeros(n + 2), zeros(n), zeros(n))
+    return CrustalB0(
+        SVector{3, Float64}(center), r_planet, n, Cs, Ds,
+        zeros(n + 1, n + 1), zeros(n + 2), zeros(n), zeros(n)
+    )
 end
 
 """
@@ -65,7 +67,7 @@ struct IntrinsicBField{D <: Union{Nothing, DipoleB0}, C <: Union{Nothing, Crusta
     dipole::D
     crustal::C
 end
-IntrinsicBField(; dipole=nothing, crustal=nothing) = IntrinsicBField(dipole, crustal)
+IntrinsicBField(; dipole = nothing, crustal = nothing) = IntrinsicBField(dipole, crustal)
 
 """
     eval_dipole_b(d::DipoleB0, x, y, z) -> SVector{3, Float64}
@@ -106,7 +108,7 @@ function eval_crustal_b(c::CrustalB0, x::Float64, y::Float64, z::Float64)
     ct = zc / r
     st = sqrt(max(0.0, 1.0 - ct * ct))
     phi = atan(yc, xc)
-    sinmin = 1e-6
+    sinmin = 1.0e-6
 
     xpcos = c.xpcos
     xpsin = c.xpsin
@@ -139,9 +141,11 @@ function eval_crustal_b(c::CrustalB0, x::Float64, y::Float64, z::Float64)
             end
         end
         for m in 0:NN, l in (m + 2):NN
-            R[l + 1, m + 1] = (ct * (2.0 * l - 1.0) * R[l, m + 1] -
-                               R[l - 1, m + 1] * sqrt((l + m - 1.0) * (l - m - 1.0))) /
-                              sqrt(1.0 * l * l - 1.0 * m * m)
+            R[l + 1, m + 1] = (
+                ct * (2.0 * l - 1.0) * R[l, m + 1] -
+                    R[l - 1, m + 1] * sqrt((l + m - 1.0) * (l - m - 1.0))
+            ) /
+                sqrt(1.0 * l * l - 1.0 * m * m)
         end
 
         br = 0.0
@@ -169,9 +173,11 @@ function eval_crustal_b(c::CrustalB0, x::Float64, y::Float64, z::Float64)
         end
         cp = n >= 2 ? xpcos[2] : cos(phi)
         sp = n >= 2 ? xpsin[2] : sin(phi)
-        return SVector(br * (st * cp) + bth * (ct * cp) - bph * sp,
-                       br * (st * sp) + bth * (ct * sp) + bph * cp,
-                       br * ct - bth * st)
+        return SVector(
+            br * (st * cp) + bth * (ct * cp) - bph * sp,
+            br * (st * sp) + bth * (ct * sp) + bph * cp,
+            br * ct - bth * st
+        )
     end
 end
 
@@ -312,9 +318,9 @@ Base.@kwdef struct CrustalField{R, U, P}
     center::P = (0.0, 0.0, 0.0)
 end
 
-function CrustalField(path::AbstractString, n_max::Int; r_planet, unit=Unitful.u"nT", center=(0.0, 0.0, 0.0))
+function CrustalField(path::AbstractString, n_max::Int; r_planet, unit = Unitful.u"nT", center = (0.0, 0.0, 0.0))
     C, D = read_crustal_coefficients(path, n_max)
-    return CrustalField(; r_planet=r_planet, C=C, D=D, unit=unit, center=center)
+    return CrustalField(; r_planet = r_planet, C = C, D = D, unit = unit, center = center)
 end
 
 function to_config(us::AbstractUnitSystem, c::CrustalField)::CrustalB0
@@ -330,9 +336,11 @@ end
 Build a code-unit [`IntrinsicBField`](@ref) from physical [`DipoleField`](@ref) /
 [`CrustalField`](@ref) specs.
 """
-intrinsic_field(us::AbstractUnitSystem; dipole=nothing, crustal=nothing) =
-    IntrinsicBField(dipole === nothing ? nothing : to_config(us, dipole),
-                    crustal === nothing ? nothing : to_config(us, crustal))
+intrinsic_field(us::AbstractUnitSystem; dipole = nothing, crustal = nothing) =
+    IntrinsicBField(
+    dipole === nothing ? nothing : to_config(us, dipole),
+    crustal === nothing ? nothing : to_config(us, crustal)
+)
 
 # ---------------------------------------------------------------------------
 # Grid storage of B0

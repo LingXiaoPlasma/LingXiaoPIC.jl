@@ -35,9 +35,9 @@ Fill periodic/internal ghost cells and apply physical boundary conditions (`OUTF
 to cell-centered magnetic field `center_B`.
 """
 function apply_center_B_bc!(
-    grid::FLEKSGrid, lev::Int, center_B::AMReX.JlMultiFab, bc::FieldBCConfig;
-    time::Float64=0.0
-)
+        grid::FLEKSGrid, lev::Int, center_B::AMReX.JlMultiFab, bc::FieldBCConfig;
+        time::Float64 = 0.0
+    )
     geom = geometry(grid, lev)
     AMReX.fill_boundary!(center_B, geom)
 
@@ -174,9 +174,9 @@ end
     apply_node_B_bc!(grid::FLEKSGrid, lev::Int, node_B::AMReX.JlMultiFab, bc::FieldBCConfig)
 """
 function apply_node_B_bc!(
-    grid::FLEKSGrid, lev::Int, node_B::AMReX.JlMultiFab, bc::FieldBCConfig;
-    b0::Union{Nothing, IntrinsicB0Fields}=nothing
-)
+        grid::FLEKSGrid, lev::Int, node_B::AMReX.JlMultiFab, bc::FieldBCConfig;
+        b0::Union{Nothing, IntrinsicB0Fields} = nothing
+    )
     geom = geometry(grid, lev)
     AMReX.fill_boundary!(node_B, geom)
 
@@ -301,8 +301,8 @@ surface shell nodes (`is_body && !is_body_interior`) remove the normal component
 so that ``\mathbf B_\text{tot}\cdot\hat{\mathbf n} = 0`` there.
 """
 function project_conducting_body_B!(
-    grid::FLEKSGrid, lev::Int, node_B::AMReX.JlMultiFab, node_B0::AMReX.JlMultiFab
-)
+        grid::FLEKSGrid, lev::Int, node_B::AMReX.JlMultiFab, node_B0::AMReX.JlMultiFab
+    )
     ns_mf = grid.node_status[lev + 1]
     plo = prob_lo(grid, lev)
     dx = cell_size(grid, lev)
@@ -321,8 +321,8 @@ function project_conducting_body_B!(
             r > 0.0 || continue
             nx /= r; ny /= r; nz /= r
             bn = (arr[i, j, k, 1] + a0[i, j, k, 1]) * nx +
-                 (arr[i, j, k, 2] + a0[i, j, k, 2]) * ny +
-                 (arr[i, j, k, 3] + a0[i, j, k, 3]) * nz
+                (arr[i, j, k, 2] + a0[i, j, k, 2]) * ny +
+                (arr[i, j, k, 3] + a0[i, j, k, 3]) * nz
             arr[i, j, k, 1] -= bn * nx
             arr[i, j, k, 2] -= bn * ny
             arr[i, j, k, 3] -= bn * nz
@@ -339,8 +339,8 @@ Apply boundary conditions to node-centered electric field `node_E` (`CONDUCTING`
 `OUTFLOW`: zero gradient, `FIXED`/`INFLOW`: prescribed `E`).
 """
 function apply_node_E_bc!(
-    grid::FLEKSGrid, lev::Int, node_E::AMReX.JlMultiFab, bc::FieldBCConfig
-)
+        grid::FLEKSGrid, lev::Int, node_E::AMReX.JlMultiFab, bc::FieldBCConfig
+    )
     geom = geometry(grid, lev)
     AMReX.fill_boundary!(node_E, geom)
 
@@ -514,8 +514,8 @@ end
 Fold particle moments/current deposited into ghost nodes across reflecting/absorbing walls back into the domain.
 """
 function fold_wall_ghost_nodes!(
-    grid::FLEKSGrid, lev::Int, node_mf::AMReX.JlMultiFab, pbc::ParticleBCConfig
-)
+        grid::FLEKSGrid, lev::Int, node_mf::AMReX.JlMultiFab, pbc::ParticleBCConfig
+    )
     if all(grid.config.is_periodic)
         return nothing
     end
@@ -581,12 +581,12 @@ Apply particle domain boundary conditions (`PBC_PERIODIC`, `PBC_REFLECT`, `PBC_A
 to particle `p`. Marks `idcpu[p]` invalid if absorbed/exited.
 """
 @inline function apply_particle_domain_bc!(
-    px::Vector{Float64}, py::Vector{Float64}, pz::Vector{Float64},
-    ux::Vector{Float64}, uy::Vector{Float64}, uz::Vector{Float64},
-    idcpu::Vector{UInt64}, p::Int,
-    plo::NTuple{3, Float64}, phi::NTuple{3, Float64},
-    is_per::NTuple{3, Bool}, pbc::ParticleBCConfig, is_fake_2d::Bool
-)
+        px::Vector{Float64}, py::Vector{Float64}, pz::Vector{Float64},
+        ux::Vector{Float64}, uy::Vector{Float64}, uz::Vector{Float64},
+        idcpu::Vector{UInt64}, p::Int,
+        plo::NTuple{3, Float64}, phi::NTuple{3, Float64},
+        is_per::NTuple{3, Bool}, pbc::ParticleBCConfig, is_fake_2d::Bool
+    )
     x = px[p]
     y = py[p]
     z = pz[p]
@@ -667,4 +667,3 @@ to particle `p`. Marks `idcpu[p]` invalid if absorbed/exited.
     end
     return nothing
 end
-

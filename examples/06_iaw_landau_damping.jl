@@ -37,43 +37,43 @@ using Statistics
 # Matching `#NORMALIZATION` (`lNormSI = 100 km`, `uNormSI = 100 km/s`) in `fleks_decks/iaw/PARAM.in`,
 # one code length unit is $L_0 = 100\,\text{km} \approx d_i$ and one code time unit is $T_0 = 1.0\,\text{s}$:
 
-us = PhysicalUnits(; L=100u"km", c=100u"km/s")
+us = PhysicalUnits(; L = 100u"km", c = 100u"km/s")
 
 dom_iaw = Domain(;
-    lo            = (-800u"km", -25u"km", -25u"km"),
-    hi            = ( 800u"km",  25u"km",  25u"km"),
-    n_cells       = (48, 2, 1),
-    periodic      = (true, true, true),
+    lo = (-800u"km", -25u"km", -25u"km"),
+    hi = (800u"km", 25u"km", 25u"km"),
+    n_cells = (48, 2, 1),
+    periodic = (true, true, true),
     max_grid_size = 24,
 )
 grid_iaw = FLEKSGrid(us, dom_iaw)
 
 sp_iaw = Species(;
-    name        = "H+",
-    charge      = 1,
-    mass        = 1.0u"u",
-    n           = 1.0u"cm^-3",
+    name = "H+",
+    charge = 1,
+    mass = 1.0u"u",
+    n = 1.0u"cm^-3",
     temperature = 4.0e5u"K",
-    ppc         = (512, 1, 1),
+    ppc = (512, 1, 1),
     quiet_start = true,
 )
 
 opt_iaw = HybridOptions(;
-    Te                      = 62.8u"eV",
-    n_ref                   = 1.0u"cm^-3",
-    electron_gamma          = 5.0 / 3.0,
-    rho_min_ohm             = 0.0,
-    use_hall                = false,
-    n_subcycle              = 1,
+    Te = 62.8u"eV",
+    n_ref = 1.0u"cm^-3",
+    electron_gamma = 5.0 / 3.0,
+    rho_min_ohm = 0.0,
+    use_hall = false,
+    n_subcycle = 1,
     use_predictor_corrector = true,
-    smooth_moments          = true,
-    n_smooth_moments        = 2,
-    coef_smooth_moments     = 0.5,
-    smooth_E                = true,
-    n_smooth_E              = 2,
+    smooth_moments = true,
+    n_smooth_moments = 2,
+    coef_smooth_moments = 0.5,
+    smooth_E = true,
+    n_smooth_E = 2,
 )
 
-sim_iaw = HybridSimulation(grid_iaw, [sp_iaw]; units=us, options=opt_iaw)
+sim_iaw = HybridSimulation(grid_iaw, [sp_iaw]; units = us, options = opt_iaw)
 
 # ## 2. Seeding the Ion Acoustic Wave (`WaveIC`) & Quiet Vlasov Loading
 #
@@ -83,8 +83,8 @@ sim_iaw = HybridSimulation(grid_iaw, [sp_iaw]; units=us, options=opt_iaw)
 # radical-inverse Maxwellian velocity distribution along $x$:
 
 pert_iaw = 0.02
-ic_iaw = WaveIC(us, :ionacousticwave; B_guide=0.0u"nT", wave_mode=1, pert=pert_iaw)
-ric_iaw = apply_initial_condition!(sim_iaw, ic_iaw; rng=MersenneTwister(2026))
+ic_iaw = WaveIC(us, :ionacousticwave; B_guide = 0.0u"nT", wave_mode = 1, pert = pert_iaw)
+ric_iaw = apply_initial_condition!(sim_iaw, ic_iaw; rng = MersenneTwister(2026))
 
 function inv_erf_approx(x::Float64)
     a = 0.147
@@ -109,7 +109,7 @@ sp = sim_iaw.species[1]
 nx_p = sp.config.ppc[1]
 npairs = nx_p ÷ 2
 vth = sp.config.u_th[1]
-u_pairs = [sqrt(2.0) * vth * inv_erf_approx(clamp(radical_inverse_base2(m), 1e-6, 1.0 - 1e-6)) for m in 1:npairs]
+u_pairs = [sqrt(2.0) * vth * inv_erf_approx(clamp(radical_inverse_base2(m), 1.0e-6, 1.0 - 1.0e-6)) for m in 1:npairs]
 u_pairs .*= vth / sqrt(mean(abs2, u_pairs))
 
 AMReX.each_particle_tile(sp.pc, 0) do pti
@@ -141,13 +141,15 @@ assemble_ohm_E!(sim_iaw, sim_iaw.center_B[1], sim_iaw.node_E[1], 0, 0.0, true)
 k_iaw = ric_iaw.k
 cs2 = sim_iaw.solver_cfg.electron_gamma * sim_iaw.solver_cfg.electron_temperature
 cs = sqrt(cs2)
-@printf("IAW parameters: c_s = %.4f, v_thi = %.4f, c_s / v_thi = %.3f, k d_i = %.4f\n",
-        cs, vth, cs / vth, k_iaw)
+@printf(
+    "IAW parameters: c_s = %.4f, v_thi = %.4f, c_s / v_thi = %.3f, k d_i = %.4f\n",
+    cs, vth, cs / vth, k_iaw
+)
 
 nv = 2001
-v_grid = collect(range(-8.0 * vth, 8.0 * vth; length=nv))
+v_grid = collect(range(-8.0 * vth, 8.0 * vth; length = nv))
 dv = v_grid[2] - v_grid[1]
-f0 = exp.(-v_grid.^2 ./ (2.0 * vth^2)) ./ (sqrt(2π) * vth)
+f0 = exp.(-v_grid .^ 2 ./ (2.0 * vth^2)) ./ (sqrt(2π) * vth)
 f0p = -(v_grid ./ vth^2) .* f0
 rhs_vlasov(f) = -im .* k_iaw .* v_grid .* f .+ (im * k_iaw * cs2 * (sum(f) * dv)) .* f0p
 
@@ -156,7 +158,7 @@ nsteps_iaw = 1600 # t_max = 32.0 s (~2.2 acoustic periods)
 diag_stride = 10
 
 f_lin = -im * pert_iaw .* ComplexF64.(f0)
-t_vlasov   = Float64[0.0]
+t_vlasov = Float64[0.0]
 sin_vlasov = Float64[1.0]
 amp_vlasov = Float64[1.0]
 for step in 1:nsteps_iaw
@@ -179,27 +181,27 @@ end
 # and record the space-time density perturbation $\delta\rho(x, t)/\rho_0$, the fundamental
 # $\sin(kx)$ projection $\hat{n}_1(t)/\epsilon$, and the $L_2$ norm $\|\delta\rho/\rho_0\|_2$:
 
-(xr_iaw, _), _ = extract_level_grid_data(grid_iaw, sim_iaw.node_plasma[1][1]; comp=iRho_)
-xs_iaw = collect(xr_iaw)[1:end-1]
+(xr_iaw, _), _ = extract_level_grid_data(grid_iaw, sim_iaw.node_plasma[1][1]; comp = iRho_)
+xs_iaw = collect(xr_iaw)[1:(end - 1)]
 nx_iaw = length(xs_iaw)
 
-t_hist   = Float64[]
+t_hist = Float64[]
 sin_hist = Float64[]
 cos_hist = Float64[]
-l2_hist  = Float64[]
-dni_xt   = Vector{Vector{Float64}}()
+l2_hist = Float64[]
+dni_xt = Vector{Vector{Float64}}()
 
 function record_iaw_state!(sim)
     sum_all_species_moments!(sim)
-    (_, _), rho_2d = extract_level_grid_data(sim.grid, sim.node_plasma[1][1]; comp=iRho_)
-    rho_1d = vec(mean(@view(rho_2d[1:end-1, 1:end-1]); dims=2))
+    (_, _), rho_2d = extract_level_grid_data(sim.grid, sim.node_plasma[1][1]; comp = iRho_)
+    rho_1d = vec(mean(@view(rho_2d[1:(end - 1), 1:(end - 1)]); dims = 2))
     rmean = mean(rho_1d)
     dr = (rho_1d .- rmean) ./ rmean
     push!(t_hist, sim.time)
     push!(sin_hist, 2.0 * mean(dr .* sin.(k_iaw .* xs_iaw)) / pert_iaw)
     push!(cos_hist, 2.0 * mean(dr .* cos.(k_iaw .* xs_iaw)) / pert_iaw)
     push!(l2_hist, sqrt(sum(abs2, dr)))
-    push!(dni_xt, copy(dr))
+    return push!(dni_xt, copy(dr))
 end
 
 record_iaw_state!(sim_iaw)
@@ -214,8 +216,10 @@ end
 omega_landau = 0.4366
 gamma_landau = -0.0942
 gamma_vpic_ref = -0.093196
-@printf("IAW evolution complete (t = %.1f s): initial ||δρ/ρ0||_2 = %.4f, final ||δρ/ρ0||_2 = %.4f\n",
-        t_hist[end], l2_hist[1], l2_hist[end])
+@printf(
+    "IAW evolution complete (t = %.1f s): initial ||δρ/ρ0||_2 = %.4f, final ||δρ/ρ0||_2 = %.4f\n",
+    t_hist[end], l2_hist[1], l2_hist[end]
+)
 
 # ## 5. Visualization
 #
@@ -230,53 +234,70 @@ for (it, col) in enumerate(dni_xt)
     dni_mat[it, :] = col
 end
 
-fig = Figure(size=(1080, 920), fontsize=17)
+fig = Figure(size = (1080, 920), fontsize = 17)
 
-ax1 = Axis(fig[1, 1],
-    title     = L"(a) Ion Acoustic Wave Density Perturbation $\delta\rho(x, t) / \rho_0$",
+ax1 = Axis(
+    fig[1, 1],
+    title = L"(a) Ion Acoustic Wave Density Perturbation $\delta\rho(x, t) / \rho_0$",
     titlesize = 18,
-    xlabel    = L"Time $t\;[c_s / d_i]$",
-    ylabel    = L"Position $x\;[d_i]$"
+    xlabel = L"Time $t\;[c_s / d_i]$",
+    ylabel = L"Position $x\;[d_i]$"
 )
 vmax_dn = maximum(abs.(dni_mat))
-hm1 = heatmap!(ax1, t_hist, xs_iaw, dni_mat; colormap=:balance, colorrange=(-vmax_dn, vmax_dn))
-Colorbar(fig[1, 2], hm1; label=L"\delta\rho / \rho_0")
+hm1 = heatmap!(ax1, t_hist, xs_iaw, dni_mat; colormap = :balance, colorrange = (-vmax_dn, vmax_dn))
+Colorbar(fig[1, 2], hm1; label = L"\delta\rho / \rho_0")
 
-ax2 = Axis(fig[2, 1:2],
-    title     = L"(b) Mode-1 Fourier Amplitude $\hat{n}_1(t) / \epsilon$ vs Linear Kinetic Vlasov Theory",
+ax2 = Axis(
+    fig[2, 1:2],
+    title = L"(b) Mode-1 Fourier Amplitude $\hat{n}_1(t) / \epsilon$ vs Linear Kinetic Vlasov Theory",
     titlesize = 18,
-    xlabel    = L"Time $t\;[c_s / d_i]$",
-    ylabel    = L"Normalized Mode Amplitude $\hat{n}_1(t) / \epsilon$"
+    xlabel = L"Time $t\;[c_s / d_i]$",
+    ylabel = L"Normalized Mode Amplitude $\hat{n}_1(t) / \epsilon$"
 )
-hlines!(ax2, [0.0]; color=(:gray50, 0.7), linewidth=1.2)
-lines!(ax2, t_vlasov, exp.(gamma_landau .* t_vlasov);
-       color=:darkorange, linestyle=:dot, linewidth=2.5, label=L"Landau Root Envelope $\pm\exp(\gamma t)$, $\gamma = -0.0942$")
-lines!(ax2, t_vlasov, -exp.(gamma_landau .* t_vlasov);
-       color=:darkorange, linestyle=:dot, linewidth=2.5)
-lines!(ax2, t_vlasov, sin_vlasov;
-       color=:black, linewidth=2.6, label=L"Exact Linearized $1\mathrm{D}$ Vlasov IVP")
-scatter!(ax2, t_hist[1:2:end], sin_hist[1:2:end];
-         color=:dodgerblue3, markersize=8, label=L"FLEKS.jl Hybrid-PIC ($\sin kx$)")
-axislegend(ax2; position=:rt, framevisible=true, backgroundcolor=(:white, 0.70), framecolor=(:black, 0.35), labelsize=14)
+hlines!(ax2, [0.0]; color = (:gray50, 0.7), linewidth = 1.2)
+lines!(
+    ax2, t_vlasov, exp.(gamma_landau .* t_vlasov);
+    color = :darkorange, linestyle = :dot, linewidth = 2.5, label = L"Landau Root Envelope $\pm\exp(\gamma t)$, $\gamma = -0.0942$"
+)
+lines!(
+    ax2, t_vlasov, -exp.(gamma_landau .* t_vlasov);
+    color = :darkorange, linestyle = :dot, linewidth = 2.5
+)
+lines!(
+    ax2, t_vlasov, sin_vlasov;
+    color = :black, linewidth = 2.6, label = L"Exact Linearized $1\mathrm{D}$ Vlasov IVP"
+)
+scatter!(
+    ax2, t_hist[1:2:end], sin_hist[1:2:end];
+    color = :dodgerblue3, markersize = 8, label = L"FLEKS.jl Hybrid-PIC ($\sin kx$)"
+)
+axislegend(ax2; position = :rt, framevisible = true, backgroundcolor = (:white, 0.7), framecolor = (:black, 0.35), labelsize = 14)
 
 gamma_vpic_str = @sprintf("%.4f", gamma_vpic_ref)
-ax3 = Axis(fig[3, 1:2],
-    title     = L"(c) Density Perturbation $L_2$ Norm Decay (Collisionless Ion Landau Damping)",
+ax3 = Axis(
+    fig[3, 1:2],
+    title = L"(c) Density Perturbation $L_2$ Norm Decay (Collisionless Ion Landau Damping)",
     titlesize = 18,
-    xlabel    = L"Time $t\;[c_s / d_i]$",
-    ylabel    = L"\|\delta\rho / \rho_0\|_2",
-    yscale    = log10
+    xlabel = L"Time $t\;[c_s / d_i]$",
+    ylabel = L"\|\delta\rho / \rho_0\|_2",
+    yscale = log10
 )
-l2_vlasov = max.(abs.(sin_vlasov) .* pert_iaw .* sqrt(nx_iaw / 2.0), 1e-4)
-lines!(ax3, t_vlasov, l2_vlasov;
-       color=(:black, 0.65), linewidth=2.0, label=L"Linear Vlasov Mode-1 $\|\delta\rho / \rho_0\|_2$")
-lines!(ax3, t_hist, l2_hist;
-       color=:dodgerblue3, linewidth=2.8, label=L"FLEKS.jl Hybrid-PIC $\|\delta\rho / \rho_0\|_2$")
-lines!(ax3, t_vlasov, (pert_iaw * sqrt(nx_iaw / 2.0)) .* exp.(gamma_vpic_ref .* t_vlasov);
-       color=:crimson, linestyle=:dash, linewidth=2.8,
-       label=L"Hybrid-VPIC Reference Slope ($\gamma = %$(gamma_vpic_str)$)")
-ylims!(ax3, 1.5e-3, 0.20)
-axislegend(ax3; position=:rt, framevisible=true, backgroundcolor=(:white, 0.70), framecolor=(:black, 0.35), labelsize=14)
+l2_vlasov = max.(abs.(sin_vlasov) .* pert_iaw .* sqrt(nx_iaw / 2.0), 1.0e-4)
+lines!(
+    ax3, t_vlasov, l2_vlasov;
+    color = (:black, 0.65), linewidth = 2.0, label = L"Linear Vlasov Mode-1 $\|\delta\rho / \rho_0\|_2$"
+)
+lines!(
+    ax3, t_hist, l2_hist;
+    color = :dodgerblue3, linewidth = 2.8, label = L"FLEKS.jl Hybrid-PIC $\|\delta\rho / \rho_0\|_2$"
+)
+lines!(
+    ax3, t_vlasov, (pert_iaw * sqrt(nx_iaw / 2.0)) .* exp.(gamma_vpic_ref .* t_vlasov);
+    color = :crimson, linestyle = :dash, linewidth = 2.8,
+    label = L"Hybrid-VPIC Reference Slope ($\gamma = %$(gamma_vpic_str)$)"
+)
+ylims!(ax3, 1.5e-3, 0.2)
+axislegend(ax3; position = :rt, framevisible = true, backgroundcolor = (:white, 0.7), framecolor = (:black, 0.35), labelsize = 14)
 
 if abspath(PROGRAM_FILE) == @__FILE__
     GC.gc()
@@ -284,4 +305,3 @@ if abspath(PROGRAM_FILE) == @__FILE__
 end
 
 fig
-

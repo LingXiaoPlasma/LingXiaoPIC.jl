@@ -38,9 +38,9 @@ end
 
 function to_config(us::AbstractUnitSystem, c::NeutralComponent)::NeutralComponentCode
     kind = c.profile === :exponential ? _EXO_EXPONENTIAL :
-           c.profile === :powerlaw ? _EXO_POWERLAW :
-           c.profile === :chamberlain ? _EXO_CHAMBERLAIN :
-           throw(ArgumentError("NeutralComponent: unknown profile :$(c.profile)"))
+        c.profile === :powerlaw ? _EXO_POWERLAW :
+        c.profile === :chamberlain ? _EXO_CHAMBERLAIN :
+        throw(ArgumentError("NeutralComponent: unknown profile :$(c.profile)"))
     H = c.H === nothing ? 0.0 : to_code(us, :length, c.H)
     (kind != _EXO_POWERLAW && H <= 0) && throw(ArgumentError("NeutralComponent $(c.name): profile :$(c.profile) needs H > 0"))
     T0 = to_code(us, :temperature, c.T)
@@ -89,9 +89,11 @@ struct OpticalDepth
     chapman_tau_max::Float64
     chapman_component::Int       # 0: auto (largest vertical optical depth)
 end
-function OpticalDepth(us::AbstractUnitSystem; cross_sections, solar_dir, scale_heights=nothing, chapman::Bool=false,
-                      min_production=nothing, tau_floor::Real=6e-3, tau_cutoff::Real=11.5,
-                      cos_sza_floor::Real=5e-4, chapman_tau_max::Real=13.8, chapman_component=nothing)
+function OpticalDepth(
+        us::AbstractUnitSystem; cross_sections, solar_dir, scale_heights = nothing, chapman::Bool = false,
+        min_production = nothing, tau_floor::Real = 6.0e-3, tau_cutoff::Real = 11.5,
+        cos_sza_floor::Real = 5.0e-4, chapman_tau_max::Real = 13.8, chapman_component = nothing
+    )
     σ = Float64[to_code(us, :cross_section, s) for s in cross_sections]
     any(<(0), σ) && throw(ArgumentError("OpticalDepth: cross sections must be >= 0"))
     any(>(0), σ) || throw(ArgumentError("OpticalDepth: needs at least one positive cross section"))
@@ -103,11 +105,13 @@ function OpticalDepth(us::AbstractUnitSystem; cross_sections, solar_dir, scale_h
     (0 < cos_sza_floor < 1) || throw(ArgumentError("OpticalDepth: cos_sza_floor must be in (0, 1)"))
     tau_floor >= 0 || throw(ArgumentError("OpticalDepth: tau_floor must be >= 0"))
     tau_cutoff > 0 || throw(ArgumentError("OpticalDepth: tau_cutoff must be > 0"))
-    mp = min_production === nothing ? (chapman ? 1e-6 : 1e-5) : Float64(min_production)
+    mp = min_production === nothing ? (chapman ? 1.0e-6 : 1.0e-5) : Float64(min_production)
     (0 <= mp <= 1) || throw(ArgumentError("OpticalDepth: min_production must be in [0, 1]"))
-    return OpticalDepth(σ, H, d / norm(d), chapman, mp, Float64(tau_floor), Float64(tau_cutoff),
-                        Float64(cos_sza_floor), Float64(chapman_tau_max),
-                        chapman_component === nothing ? 0 : Int(chapman_component))
+    return OpticalDepth(
+        σ, H, d / norm(d), chapman, mp, Float64(tau_floor), Float64(tau_cutoff),
+        Float64(cos_sza_floor), Float64(chapman_tau_max),
+        chapman_component === nothing ? 0 : Int(chapman_component)
+    )
 end
 
 """
@@ -136,22 +140,29 @@ Build a code-unit [`ExosphereModel`](@ref) from physical specs ([`NeutralCompone
 [`ShadowCylinder`](@ref), [`OpticalDepth`](@ref)). Shadow cylinder and optical depth are
 alternative models of the same physics and cannot be combined.
 """
-function exosphere(us::AbstractUnitSystem; planet_radius, components, center=(0.0, 0.0, 0.0),
-                   shadow::Union{Nothing, ShadowCylinder}=nothing,
-                   optical_depth::Union{Nothing, OpticalDepth}=nothing,
-                   inner_radius=nothing, photochem_radius=nothing)
-    (shadow !== nothing && optical_depth !== nothing) && throw(ArgumentError(
-        "exosphere: a shadow cylinder and optical-depth attenuation describe the same physics; keep one"))
+function exosphere(
+        us::AbstractUnitSystem; planet_radius, components, center = (0.0, 0.0, 0.0),
+        shadow::Union{Nothing, ShadowCylinder} = nothing,
+        optical_depth::Union{Nothing, OpticalDepth} = nothing,
+        inner_radius = nothing, photochem_radius = nothing
+    )
+    (shadow !== nothing && optical_depth !== nothing) && throw(
+        ArgumentError(
+            "exosphere: a shadow cylinder and optical-depth attenuation describe the same physics; keep one"
+        )
+    )
     comps = NeutralComponentCode[to_config(us, c) for c in components]
     isempty(comps) && throw(ArgumentError("exosphere: needs at least one neutral component"))
     if optical_depth !== nothing
         length(optical_depth.sigma) == length(comps) ||
             throw(ArgumentError("OpticalDepth: one cross section per neutral component required"))
     end
-    exo = ExosphereModel(to_code(us, :length, planet_radius), SVector{3, Float64}(to_code(us, :length, _vec3(center))),
-                         comps, shadow, optical_depth,
-                         inner_radius === nothing ? 0.0 : to_code(us, :length, inner_radius),
-                         photochem_radius === nothing ? 0.0 : to_code(us, :length, photochem_radius))
+    exo = ExosphereModel(
+        to_code(us, :length, planet_radius), SVector{3, Float64}(to_code(us, :length, _vec3(center))),
+        comps, shadow, optical_depth,
+        inner_radius === nothing ? 0.0 : to_code(us, :length, inner_radius),
+        photochem_radius === nothing ? 0.0 : to_code(us, :length, photochem_radius)
+    )
     if optical_depth !== nothing
         for (i, c) in enumerate(comps)
             optical_depth.sigma[i] > 0 && exo_scale_height(exo, exo.Rp, i) <= 0 &&
@@ -165,12 +176,16 @@ function exosphere(us::AbstractUnitSystem; planet_radius, components, center=(0.
                 τ = exo_component_density(exo, exo.Rp, i) * optical_depth.sigma[i] * h
                 τ > best && ((best, bi) = (τ, i))
             end
-            exo = ExosphereModel(exo.Rp, exo.center, comps, shadow,
-                                 OpticalDepth(optical_depth.sigma, optical_depth.H, optical_depth.dir, true,
-                                              optical_depth.min_production, optical_depth.tau_floor,
-                                              optical_depth.tau_cutoff, optical_depth.cos_sza_floor,
-                                              optical_depth.chapman_tau_max, bi),
-                                 exo.inner_radius, exo.photochem_radius)
+            exo = ExosphereModel(
+                exo.Rp, exo.center, comps, shadow,
+                OpticalDepth(
+                    optical_depth.sigma, optical_depth.H, optical_depth.dir, true,
+                    optical_depth.min_production, optical_depth.tau_floor,
+                    optical_depth.tau_cutoff, optical_depth.cos_sza_floor,
+                    optical_depth.chapman_tau_max, bi
+                ),
+                exo.inner_radius, exo.photochem_radius
+            )
         end
     end
     return exo
@@ -260,11 +275,15 @@ function chapman_function(Xp::Float64, cosSZA::Float64)
     end
     sinSZA = sqrt(max(1 - cosSZA^2, 0.0))
     if y < 8
-        return sqrt(2π * Xp) * (sqrt(sinSZA) * exp(Xp * (1 - sinSZA)) -
-                                0.5 * (1.0606963 + 0.5564383y) / (1.0619896 + 1.7245609y + y * y))
+        return sqrt(2π * Xp) * (
+            sqrt(sinSZA) * exp(Xp * (1 - sinSZA)) -
+                0.5 * (1.0606963 + 0.5564383y) / (1.0619896 + 1.7245609y + y * y)
+        )
     end
-    y < 100 && return sqrt(2π * Xp) * (sqrt(sinSZA) * exp(min(100.0, Xp * (1 - sinSZA))) -
-                                       0.5 * 0.56498823 / (0.6651874 + y))
+    y < 100 && return sqrt(2π * Xp) * (
+        sqrt(sinSZA) * exp(min(100.0, Xp * (1 - sinSZA))) -
+            0.5 * 0.56498823 / (0.6651874 + y)
+    )
     return 0.0
 end
 
@@ -287,7 +306,7 @@ function photo_attenuation(exo::ExosphereModel, x::SVector{3, Float64}, r::Float
     if od === nothing
         return (sc !== nothing && _in_shadow(sc, x)) ? 0.0 : 1.0
     end
-    rs = max(r, 1e-3 * max(exo.Rp, 1e-300))
+    rs = max(r, 1.0e-3 * max(exo.Rp, 1.0e-300))
     proj = dot(x, od.dir)
     cosSZA = proj / rs
     mu = max(cosSZA, od.cos_sza_floor)
@@ -319,19 +338,21 @@ end
 const _MAX_CUBE_DEPTH = 8
 
 function _steepest_scale_height(exo::ExosphereModel, rmin::Float64)
-    hmin = 1e300
+    hmin = 1.0e300
     rref = max(rmin, exo.Rp)
     for c in eachindex(exo.comps)
         n = exo_component_density(exo, rref, c)
-        n <= 1e-20 * max(exo.comps[c].n0, 1e-300) && continue
+        n <= 1.0e-20 * max(exo.comps[c].n0, 1.0e-300) && continue
         h = exo_scale_height(exo, rref, c)
         h > 0 && (hmin = min(hmin, h))
     end
     return hmin
 end
 
-function _integrate_cube!(sumN, sumNA, exo::ExosphereModel, c::SVector{3, Float64}, h::SVector{3, Float64},
-                          depth::Int, rcut::Float64)
+function _integrate_cube!(
+        sumN, sumNA, exo::ExosphereModel, c::SVector{3, Float64}, h::SVector{3, Float64},
+        depth::Int, rcut::Float64
+    )
     r = norm(c)
     half = 0.5 * norm(h)
     vol = prod(hd -> hd > 0 ? hd : 1.0, h)
@@ -339,7 +360,7 @@ function _integrate_cube!(sumN, sumNA, exo::ExosphereModel, c::SVector{3, Float6
     straddle = r - half < rcut
     hmax = maximum(h)
     hs = _steepest_scale_height(exo, r - half)
-    split = straddle ? (hmax > 0.5hs && hs < 1e299) : hmax > 2hs
+    split = straddle ? (hmax > 0.5hs && hs < 1.0e299) : hmax > 2hs
     if split && depth < _MAX_CUBE_DEPTH
         vout = 0.0
         for ic in 0:7
@@ -390,7 +411,7 @@ function _integrate_cube!(sumN, sumNA, exo::ExosphereModel, c::SVector{3, Float6
         if hC > 0 && !straddle
             for d in 1:3
                 a = 0.5 * h[d] * abs(ce[d] / re) / hC
-                a > 1e-6 && (n *= sinh(a) / a)
+                a > 1.0e-6 && (n *= sinh(a) / a)
             end
         end
         sumN[k] += n * fout * vol
@@ -457,4 +478,3 @@ function build_neutral_average(grid::FLEKSGrid, exo::ExosphereModel)
     end
     return out
 end
-

@@ -16,7 +16,7 @@ function parse_test_args(args::Vector{String})
         if a == "--include-expensive" || a == "--all"
             include_expensive = true
         elseif startswith(a, "--test=")
-            push!(filters, lowercase(split(a, '='; limit=2)[2]))
+            push!(filters, lowercase(split(a, '='; limit = 2)[2]))
         elseif !startswith(a, "-")
             push!(filters, lowercase(a))
         end
@@ -25,22 +25,22 @@ function parse_test_args(args::Vector{String})
 end
 
 const TEST_SUITES = [
-    ("hygiene_perf",          "test_hygiene_perf.jl",          ["hygiene", "aqua", "perf", "timer", "interp"]),
-    ("grid_operators",        "test_grid_operators.jl",        ["grid", "operators", "bspline", "esirkepov"]),
-    ("singlecell_zerocurrent","test_singlecell_zerocurrent.jl",["singlecell", "zerocurrent"]),
-    ("freestream_beam",       "test_freestream_beam.jl",       ["freestream", "langmuir", "beam", "counterstream"]),
-    ("whistler_ohm",          "test_whistler_ohm.jl",          ["whistler", "ohm"]),
-    ("dissipation",           "test_dissipation.jl",           ["dissipation", "hybrid_upwind", "upwind", "hyper_resistivity"]),
-    ("pcai_shock_recon",      "test_pcai_shock_recon.jl",      ["pcai", "shock", "reconnection"]),
-    ("bc",                    "test_bc.jl",                    ["bc", "bc_reflecting", "bc_absorb", "bc_outflow", "bc_inflow", "bc_wave"]),
-    ("body",                  "test_body.jl",                  ["body", "body_rarefaction"]),
-    ("amr_splitmerge",        "test_amr_splitmerge.jl",        ["amr", "constantppv", "amr_equilibrium", "wave_amr_3d", "splitmerge"]),
-    ("particle_tracker",      "test_particle_tracker.jl",      ["tracker", "particle_tracker", "boris"]),
-    ("units",                 "test_units.jl",                 ["units", "unitful", "normalization"]),
-    ("intrinsic_field",       "test_intrinsic_field.jl",       ["intrinsic_field", "b0", "dipole", "crustal"]),
-    ("explicit_lightwave",    "test_explicit_lightwave.jl",    ["explicit", "lightwave", "explicit_langmuir"]),
-    ("reactions",             "test_reactions.jl",             ["reactions", "exosphere", "ionosphereemission", "chemistry", "cx"]),
-    ("initial_conditions",    "test_initial_conditions.jl",    ["initial_conditions", "ic", "gem", "fadeev", "forcefree", "waveic", "tophat", "beamic"]),
+    ("hygiene_perf", "test_hygiene_perf.jl", ["hygiene", "aqua", "perf", "timer", "interp"]),
+    ("grid_operators", "test_grid_operators.jl", ["grid", "operators", "bspline", "esirkepov"]),
+    ("singlecell_zerocurrent", "test_singlecell_zerocurrent.jl", ["singlecell", "zerocurrent"]),
+    ("freestream_beam", "test_freestream_beam.jl", ["freestream", "langmuir", "beam", "counterstream"]),
+    ("whistler_ohm", "test_whistler_ohm.jl", ["whistler", "ohm"]),
+    ("dissipation", "test_dissipation.jl", ["dissipation", "hybrid_upwind", "upwind", "hyper_resistivity"]),
+    ("pcai_shock_recon", "test_pcai_shock_recon.jl", ["pcai", "shock", "reconnection"]),
+    ("bc", "test_bc.jl", ["bc", "bc_reflecting", "bc_absorb", "bc_outflow", "bc_inflow", "bc_wave"]),
+    ("body", "test_body.jl", ["body", "body_rarefaction"]),
+    ("amr_splitmerge", "test_amr_splitmerge.jl", ["amr", "constantppv", "amr_equilibrium", "wave_amr_3d", "splitmerge"]),
+    ("particle_tracker", "test_particle_tracker.jl", ["tracker", "particle_tracker", "boris"]),
+    ("units", "test_units.jl", ["units", "unitful", "normalization"]),
+    ("intrinsic_field", "test_intrinsic_field.jl", ["intrinsic_field", "b0", "dipole", "crustal"]),
+    ("explicit_lightwave", "test_explicit_lightwave.jl", ["explicit", "lightwave", "explicit_langmuir"]),
+    ("reactions", "test_reactions.jl", ["reactions", "exosphere", "ionosphereemission", "chemistry", "cx"]),
+    ("initial_conditions", "test_initial_conditions.jl", ["initial_conditions", "ic", "gem", "fadeev", "forcefree", "waveic", "tophat", "beamic"]),
 ]
 
 function should_run_suite(name::String, aliases::Vector{String}, filters::Vector{String})

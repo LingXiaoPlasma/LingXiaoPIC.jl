@@ -29,8 +29,8 @@ end
 
 Print the hierarchical `TimerOutput` table for `sim`.
 """
-function TimerOutputs.print_timer(io::IO, sim::FLEKSTimedObject; allocations::Bool=true, sortby::Symbol=:time)
-    TimerOutputs.print_timer(io, get_timer(sim); allocations=allocations, sortby=sortby)
+function TimerOutputs.print_timer(io::IO, sim::FLEKSTimedObject; allocations::Bool = true, sortby::Symbol = :time)
+    TimerOutputs.print_timer(io, get_timer(sim); allocations = allocations, sortby = sortby)
     println(io)
     return nothing
 end

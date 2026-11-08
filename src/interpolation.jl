@@ -8,9 +8,9 @@ Extract the physical coordinate ranges and a dense array for component `comp` (`
 of `mf` on level `lev`. Returns `(axes_tuple, data_array)` suitable for `FastInterpolations`.
 """
 function extract_level_grid_data(
-    grid::FLEKSGrid, mf::AMReX.JlMultiFab;
-    lev::Int=0, comp::Int=1, nodal::Union{Nothing, Bool}=nothing
-)
+        grid::FLEKSGrid, mf::AMReX.JlMultiFab;
+        lev::Int = 0, comp::Int = 1, nodal::Union{Nothing, Bool} = nothing
+    )
     geom = AMReX.geometry(grid, lev)
     dom = AMReX.domain(geom)
     rx_d, ry_d, rz_d = AMReX.bounds(dom)
@@ -77,31 +77,31 @@ Construct a zero-allocation `FastInterpolations` 2D or 3D interpolant (`:linear`
 or `:cubic`) from component `comp` of `mf` on level `lev`.
 """
 function build_scalar_interpolant(
-    grid::FLEKSGrid, mf::AMReX.JlMultiFab;
-    lev::Int=0, comp::Int=1, method::Symbol=:cubic,
-    nodal::Union{Nothing, Bool}=nothing
-)
-    axes_tuple, data = extract_level_grid_data(grid, mf; lev=lev, comp=comp, nodal=nodal)
+        grid::FLEKSGrid, mf::AMReX.JlMultiFab;
+        lev::Int = 0, comp::Int = 1, method::Symbol = :cubic,
+        nodal::Union{Nothing, Bool} = nothing
+    )
+    axes_tuple, data = extract_level_grid_data(grid, mf; lev = lev, comp = comp, nodal = nodal)
     is_per = grid.config.is_periodic
     if grid.is_fake_2d
         extrap = (
             is_per[1] ? FastInterpolations.WrapExtrap() : FastInterpolations.ClampExtrap(),
-            is_per[2] ? FastInterpolations.WrapExtrap() : FastInterpolations.ClampExtrap()
+            is_per[2] ? FastInterpolations.WrapExtrap() : FastInterpolations.ClampExtrap(),
         )
     else
         extrap = (
             is_per[1] ? FastInterpolations.WrapExtrap() : FastInterpolations.ClampExtrap(),
             is_per[2] ? FastInterpolations.WrapExtrap() : FastInterpolations.ClampExtrap(),
-            is_per[3] ? FastInterpolations.WrapExtrap() : FastInterpolations.ClampExtrap()
+            is_per[3] ? FastInterpolations.WrapExtrap() : FastInterpolations.ClampExtrap(),
         )
     end
 
     if method === :linear
-        return FastInterpolations.linear_interp(axes_tuple, data; extrap=extrap)
+        return FastInterpolations.linear_interp(axes_tuple, data; extrap = extrap)
     elseif method === :quadratic
-        return FastInterpolations.quadratic_interp(axes_tuple, data; extrap=extrap)
+        return FastInterpolations.quadratic_interp(axes_tuple, data; extrap = extrap)
     elseif method === :cubic
-        return FastInterpolations.cubic_interp(axes_tuple, data; extrap=extrap)
+        return FastInterpolations.cubic_interp(axes_tuple, data; extrap = extrap)
     else
         throw(ArgumentError("Unsupported interpolation method: $method (expected :linear, :quadratic, or :cubic)"))
     end
@@ -128,26 +128,26 @@ end
 Build a 3-component `VectorFieldInterpolant` from a 3-component `MultiFab` (`node_B`, `center_B`, or `node_E`).
 """
 function build_vector_field_interpolant(
-    grid::FLEKSGrid, mf::AMReX.JlMultiFab;
-    lev::Int=0, method::Symbol=:cubic,
-    nodal::Union{Nothing, Bool}=nothing
-)
-    itp_x = build_scalar_interpolant(grid, mf; lev=lev, comp=1, method=method, nodal=nodal)
-    itp_y = build_scalar_interpolant(grid, mf; lev=lev, comp=2, method=method, nodal=nodal)
-    itp_z = build_scalar_interpolant(grid, mf; lev=lev, comp=3, method=method, nodal=nodal)
+        grid::FLEKSGrid, mf::AMReX.JlMultiFab;
+        lev::Int = 0, method::Symbol = :cubic,
+        nodal::Union{Nothing, Bool} = nothing
+    )
+    itp_x = build_scalar_interpolant(grid, mf; lev = lev, comp = 1, method = method, nodal = nodal)
+    itp_y = build_scalar_interpolant(grid, mf; lev = lev, comp = 2, method = method, nodal = nodal)
+    itp_z = build_scalar_interpolant(grid, mf; lev = lev, comp = 3, method = method, nodal = nodal)
     return VectorFieldInterpolant(itp_x, itp_y, itp_z, grid.is_fake_2d)
 end
 
 function build_vector_field_interpolant(
-    grid::FLEKSGrid, mf::AMReX.JlMultiFab, lev::Int;
-    method::Symbol=:cubic,
-    is_node::Union{Nothing, Bool}=nothing,
-    nodal::Union{Nothing, Bool}=is_node
-)
-    return build_vector_field_interpolant(grid, mf; lev=lev, method=method, nodal=nodal)
+        grid::FLEKSGrid, mf::AMReX.JlMultiFab, lev::Int;
+        method::Symbol = :cubic,
+        is_node::Union{Nothing, Bool} = nothing,
+        nodal::Union{Nothing, Bool} = is_node
+    )
+    return build_vector_field_interpolant(grid, mf; lev = lev, method = method, nodal = nodal)
 end
 
-@inline function (vfi::VectorFieldInterpolant)(x::Float64, y::Float64, z::Float64=0.0)::NTuple{3, Float64}
+@inline function (vfi::VectorFieldInterpolant)(x::Float64, y::Float64, z::Float64 = 0.0)::NTuple{3, Float64}
     if vfi.is_fake_2d
         pt = (x, y)
         return (vfi.itp_x(pt), vfi.itp_y(pt), vfi.itp_z(pt))
@@ -168,8 +168,8 @@ Compute the exact analytical 3×3 Jacobian matrix `J_{ij} = ∂F_i / ∂x_j` at 
 `FastInterpolations.gradient` with zero heap allocations.
 """
 @inline function field_jacobian(
-    vfi::VectorFieldInterpolant, x::Float64, y::Float64, z::Float64=0.0
-)::SMatrix{3, 3, Float64, 9}
+        vfi::VectorFieldInterpolant, x::Float64, y::Float64, z::Float64 = 0.0
+    )::SMatrix{3, 3, Float64, 9}
     if vfi.is_fake_2d
         pt = (x, y)
         gx1, gy1 = FastInterpolations.gradient(vfi.itp_x, pt)
@@ -200,11 +200,11 @@ Compute the exact analytical gradient of the field magnitude `∇|B| = (∇B)ᵀ
 for guiding-center drift diagnostics (`calc_guiding_center_drifts`).
 """
 @inline function grad_field_magnitude(
-    vfi::VectorFieldInterpolant, x::Float64, y::Float64, z::Float64=0.0
-)::NTuple{3, Float64}
+        vfi::VectorFieldInterpolant, x::Float64, y::Float64, z::Float64 = 0.0
+    )::NTuple{3, Float64}
     bx, by, bz = vfi(x, y, z)
     b_abs = sqrt(bx * bx + by * by + bz * bz)
-    if b_abs <= 1e-30
+    if b_abs <= 1.0e-30
         return (0.0, 0.0, 0.0)
     end
     inv_b = 1.0 / b_abs
@@ -224,10 +224,10 @@ Evaluate a 2D or 3D `FastInterpolations` scalar interpolant `itp` along `length(
 spaced points from `p_start` to `p_end` with zero heap allocations.
 """
 function interpolate_along_line!(
-    out::AbstractVector{Float64}, itp::IT,
-    p_start::NTuple{3, Float64}, p_end::NTuple{3, Float64};
-    is_fake_2d::Bool=false
-) where {IT}
+        out::AbstractVector{Float64}, itp::IT,
+        p_start::NTuple{3, Float64}, p_end::NTuple{3, Float64};
+        is_fake_2d::Bool = false
+    ) where {IT}
     n = length(out)
     if n == 0
         return out
@@ -251,9 +251,9 @@ function interpolate_along_line!(
 end
 
 function interpolate_along_line!(
-    out::AbstractMatrix{Float64}, vfi::VectorFieldInterpolant,
-    p_start::NTuple{3, Float64}, p_end::NTuple{3, Float64}
-)
+        out::AbstractMatrix{Float64}, vfi::VectorFieldInterpolant,
+        p_start::NTuple{3, Float64}, p_end::NTuple{3, Float64}
+    )
     size(out, 1) >= 3 || throw(DimensionMismatch("out must have at least 3 rows for VectorFieldInterpolant"))
     n = size(out, 2)
     if n == 0

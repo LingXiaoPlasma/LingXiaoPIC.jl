@@ -106,52 +106,52 @@ mutable struct ImplicitPICSimulation
 end
 
 function ImplicitPICSimulation(
-    grid::FLEKSGrid,
-    species_cfgs::Vector{SpeciesConfig};
-    solver_cfg::ImplicitSolverConfig=ImplicitSolverConfig(),
-    field_bc::FieldBCConfig=FieldBCConfig(),
-    part_bc::ParticleBCConfig=ParticleBCConfig(),
-    units::AbstractUnitSystem=NormalizedUnits(),
-    intrinsic_field::Union{Nothing, IntrinsicBField}=nothing
-)
+        grid::FLEKSGrid,
+        species_cfgs::Vector{SpeciesConfig};
+        solver_cfg::ImplicitSolverConfig = ImplicitSolverConfig(),
+        field_bc::FieldBCConfig = FieldBCConfig(),
+        part_bc::ParticleBCConfig = ParticleBCConfig(),
+        units::AbstractUnitSystem = NormalizedUnits(),
+        intrinsic_field::Union{Nothing, IntrinsicBField} = nothing
+    )
     nlev = n_levels(grid)
     nspec = length(species_cfgs)
     species = [PicParticles(grid, species_cfgs[s], s) for s in 1:nspec]
     n_mm_comp = grid.is_fake_2d ? 81 : 243
 
-    center_B         = [allocate_cell_mf(grid, l, 3) for l in 0:(nlev - 1)]
-    node_B           = [allocate_node_mf(grid, l, 3) for l in 0:(nlev - 1)]
-    node_E           = [allocate_node_mf(grid, l, 3) for l in 0:(nlev - 1)]
-    node_E_theta     = [allocate_node_mf(grid, l, 3) for l in 0:(nlev - 1)]
-    node_J_hat       = [allocate_node_mf(grid, l, 3) for l in 0:(nlev - 1)]
-    node_J_tot       = [allocate_node_mf(grid, l, 3) for l in 0:(nlev - 1)]
-    node_mm          = [allocate_node_mf(grid, l, n_mm_comp) for l in 0:(nlev - 1)]
+    center_B = [allocate_cell_mf(grid, l, 3) for l in 0:(nlev - 1)]
+    node_B = [allocate_node_mf(grid, l, 3) for l in 0:(nlev - 1)]
+    node_E = [allocate_node_mf(grid, l, 3) for l in 0:(nlev - 1)]
+    node_E_theta = [allocate_node_mf(grid, l, 3) for l in 0:(nlev - 1)]
+    node_J_hat = [allocate_node_mf(grid, l, 3) for l in 0:(nlev - 1)]
+    node_J_tot = [allocate_node_mf(grid, l, 3) for l in 0:(nlev - 1)]
+    node_mm = [allocate_node_mf(grid, l, n_mm_comp) for l in 0:(nlev - 1)]
 
-    node_rhs         = [allocate_node_mf(grid, l, 3) for l in 0:(nlev - 1)]
-    node_matvec_in   = [allocate_node_mf(grid, l, 3) for l in 0:(nlev - 1)]
-    node_matvec_out  = [allocate_node_mf(grid, l, 3) for l in 0:(nlev - 1)]
-    center_curl_E    = [allocate_cell_mf(grid, l, 3) for l in 0:(nlev - 1)]
+    node_rhs = [allocate_node_mf(grid, l, 3) for l in 0:(nlev - 1)]
+    node_matvec_in = [allocate_node_mf(grid, l, 3) for l in 0:(nlev - 1)]
+    node_matvec_out = [allocate_node_mf(grid, l, 3) for l in 0:(nlev - 1)]
+    center_curl_E = [allocate_cell_mf(grid, l, 3) for l in 0:(nlev - 1)]
     node_curl_curl_E = [allocate_node_mf(grid, l, 3) for l in 0:(nlev - 1)]
-    center_div_E     = [allocate_cell_mf(grid, l, 1) for l in 0:(nlev - 1)]
-    node_grad_div_E  = [allocate_node_mf(grid, l, 3) for l in 0:(nlev - 1)]
-    node_curl_B      = [allocate_node_mf(grid, l, 3) for l in 0:(nlev - 1)]
-    smooth_scratch3  = [allocate_node_mf(grid, l, 3) for l in 0:(nlev - 1)]
+    center_div_E = [allocate_cell_mf(grid, l, 1) for l in 0:(nlev - 1)]
+    node_grad_div_E = [allocate_node_mf(grid, l, 3) for l in 0:(nlev - 1)]
+    node_curl_B = [allocate_node_mf(grid, l, 3) for l in 0:(nlev - 1)]
+    smooth_scratch3 = [allocate_node_mf(grid, l, 3) for l in 0:(nlev - 1)]
 
-    center_phi       = [allocate_cell_mf(grid, l, 1) for l in 0:(nlev - 1)]
-    center_divE_rhs  = [allocate_cell_mf(grid, l, 1) for l in 0:(nlev - 1)]
-    center_divE_in   = [allocate_cell_mf(grid, l, 1) for l in 0:(nlev - 1)]
-    center_divE_out  = [allocate_cell_mf(grid, l, 1) for l in 0:(nlev - 1)]
-    center_mm        = [allocate_cell_mf(grid, l, 9) for l in 0:(nlev - 1)]
-    node_grad_phi    = [allocate_node_mf(grid, l, 3) for l in 0:(nlev - 1)]
-    node_flux_phi    = [allocate_node_mf(grid, l, 3) for l in 0:(nlev - 1)]
-    node_net_charge  = [allocate_node_mf(grid, l, 1) for l in 0:(nlev - 1)]
+    center_phi = [allocate_cell_mf(grid, l, 1) for l in 0:(nlev - 1)]
+    center_divE_rhs = [allocate_cell_mf(grid, l, 1) for l in 0:(nlev - 1)]
+    center_divE_in = [allocate_cell_mf(grid, l, 1) for l in 0:(nlev - 1)]
+    center_divE_out = [allocate_cell_mf(grid, l, 1) for l in 0:(nlev - 1)]
+    center_mm = [allocate_cell_mf(grid, l, 9) for l in 0:(nlev - 1)]
+    node_grad_phi = [allocate_node_mf(grid, l, 3) for l in 0:(nlev - 1)]
+    node_flux_phi = [allocate_node_mf(grid, l, 3) for l in 0:(nlev - 1)]
+    node_net_charge = [allocate_node_mf(grid, l, 1) for l in 0:(nlev - 1)]
 
-    center_hyp_phi   = [allocate_cell_mf(grid, l, 1) for l in 0:(nlev - 1)]
-    node_div_B       = [allocate_node_mf(grid, l, 1) for l in 0:(nlev - 1)]
+    center_hyp_phi = [allocate_cell_mf(grid, l, 1) for l in 0:(nlev - 1)]
+    node_div_B = [allocate_node_mf(grid, l, 1) for l in 0:(nlev - 1)]
 
     node_plasma = [
         [allocate_node_mf(grid, l, nMoments) for l in 0:(nlev - 1)]
-        for _ in 1:(nspec + 1)
+            for _ in 1:(nspec + 1)
     ]
 
     return ImplicitPICSimulation(
@@ -179,10 +179,10 @@ end
 Initialize `center_B`, `node_B`, `node_E`, and deposit initial moments for all species.
 """
 function init_implicit_fields!(
-    sim::ImplicitPICSimulation;
-    B_fn::FB=(x, y, z) -> (0.0, 0.0, 0.0),
-    E_fn::FE=(x, y, z) -> (0.0, 0.0, 0.0)
-) where {FB, FE}
+        sim::ImplicitPICSimulation;
+        B_fn::FB = (x, y, z) -> (0.0, 0.0, 0.0),
+        E_fn::FE = (x, y, z) -> (0.0, 0.0, 0.0)
+    ) where {FB, FE}
     grid = sim.grid
     nlev = n_levels(grid)
 
@@ -205,8 +205,8 @@ function init_implicit_fields!(
             end
         end
         apply_center_B_bc!(grid, lev, cB, sim.field_bc)
-        average_center_to_node!(cB, sim.node_B[lev + 1]; is_fake_2d=grid.is_fake_2d)
-        apply_node_B_bc!(grid, lev, sim.node_B[lev + 1], sim.field_bc; b0=sim.b0)
+        average_center_to_node!(cB, sim.node_B[lev + 1]; is_fake_2d = grid.is_fake_2d)
+        apply_node_B_bc!(grid, lev, sim.node_B[lev + 1], sim.field_bc; b0 = sim.b0)
 
         AMReX.each_fab(nE) do mfi, vbx, arr
             rx, ry, rz = AMReX.bounds(vbx)
@@ -248,7 +248,7 @@ function sum_implicit_species_moments!(sim::ImplicitPICSimulation)
     for s in 1:nspec
         sp = sim.species[s]
         # Deposit raw charge-weighted moments first so we can accumulate net charge density rho_q
-        e_s = sum_moments!(sp, grid, sim.node_plasma[s], lorentz_node_B(sim); pbc=sim.part_bc, convert_to_fluid=false)
+        e_s = sum_moments!(sp, grid, sim.node_plasma[s], lorentz_node_B(sim); pbc = sim.part_bc, convert_to_fluid = false)
         sim.species_energy[s] = e_s
         sim.total_plasma_energy += e_s
 
@@ -281,7 +281,7 @@ end
 
 const _MM_CORNERS = (
     (0, 0, 0), (1, 0, 0), (0, 1, 0), (1, 1, 0),
-    (0, 0, 1), (1, 0, 1), (0, 1, 1), (1, 1, 1)
+    (0, 0, 1), (1, 0, 1), (0, 1, 1), (1, 1, 1),
 )
 
 """
@@ -363,7 +363,7 @@ function calc_mass_matrix!(sim::ImplicitPICSimulation, dt::Float64)
                     w_lo, w_hi = weights
                     w_tuple = (
                         w_lo[1], w_lo[2], w_lo[3], w_lo[4],
-                        w_hi[1], w_hi[2], w_hi[3], w_hi[4]
+                        w_hi[1], w_hi[2], w_hi[3], w_hi[4],
                     )
 
                     for g in 1:ncorners
@@ -415,8 +415,8 @@ function calc_mass_matrix!(sim::ImplicitPICSimulation, dt::Float64)
             for _ in 1:sim.solver_cfg.n_smooth_J
                 smooth_multifab!(
                     sim.node_J_hat[lev + 1], sim.smooth_scratch3[lev + 1], geom;
-                    di=1, coef=sim.solver_cfg.coef_smooth_J,
-                    is_fake_2d=is_fake_2d, ndim=grid.ndim
+                    di = 1, coef = sim.solver_cfg.coef_smooth_J,
+                    is_fake_2d = is_fake_2d, ndim = grid.ndim
                 )
             end
         end
@@ -450,7 +450,7 @@ function assemble_implicit_rhs!(sim::ImplicitPICSimulation, dt::Float64)
         rhs = sim.node_rhs[lev + 1]
 
         apply_center_B_bc!(grid, lev, cB, sim.field_bc)
-        curl_center_to_node!(cB, nCurlB, inv_dx; is_fake_2d=grid.is_fake_2d)
+        curl_center_to_node!(cB, nCurlB, inv_dx; is_fake_2d = grid.is_fake_2d)
 
         AMReX.each_fab(rhs) do mfi, vbx, r_arr
             e_arr = AMReX.array4(nE, mfi)
@@ -459,7 +459,7 @@ function assemble_implicit_rhs!(sim::ImplicitPICSimulation, dt::Float64)
             rx, ry, rz = AMReX.bounds(vbx)
             @inbounds for c in 1:3, k in rz, j in ry, i in rx
                 r_arr[i, j, k, c] = e_arr[i, j, k, c] +
-                                    th_dt * (cb_arr[i, j, k, c] - fourPI * j_arr[i, j, k, c])
+                    th_dt * (cb_arr[i, j, k, c] - fourPI * j_arr[i, j, k, c])
             end
         end
         apply_node_E_bc!(grid, lev, rhs, sim.field_bc)
@@ -499,17 +499,17 @@ function apply_maxwell_matvec!(sim::ImplicitPICSimulation, dt::Float64)
         apply_node_E_bc!(grid, lev, E_in, sim.field_bc)
 
         # 1. curl(curl(E))
-        curl_node_to_center!(E_in, cCurlE, inv_dx; is_fake_2d=is_fake_2d)
+        curl_node_to_center!(E_in, cCurlE, inv_dx; is_fake_2d = is_fake_2d)
         AMReX.fill_boundary!(cCurlE, geom)
         apply_fake2d_k_clamp!(cCurlE, is_fake_2d)
-        curl_center_to_node!(cCurlE, nCC_E, inv_dx; is_fake_2d=is_fake_2d)
+        curl_center_to_node!(cCurlE, nCC_E, inv_dx; is_fake_2d = is_fake_2d)
 
         # 2. Optional grad(div(E))
         if alpha_d > 0.0
-            div_node_to_center!(E_in, cDivE, inv_dx; is_fake_2d=is_fake_2d)
+            div_node_to_center!(E_in, cDivE, inv_dx; is_fake_2d = is_fake_2d)
             AMReX.fill_boundary!(cDivE, geom)
             apply_fake2d_k_clamp!(cDivE, is_fake_2d)
-            grad_center_to_node!(cDivE, nGD_E, inv_dx; is_fake_2d=is_fake_2d)
+            grad_center_to_node!(cDivE, nGD_E, inv_dx; is_fake_2d = is_fake_2d)
         end
 
         # 3. Combine E + (θ*dt)^2 * (curl(curl(E)) - α_d * grad(div(E))) + 4π * θ * dt * (M ⋅ E)
@@ -517,7 +517,7 @@ function apply_maxwell_matvec!(sim::ImplicitPICSimulation, dt::Float64)
             in_arr = AMReX.array4(E_in, mfi)
             cc_arr = AMReX.array4(nCC_E, mfi)
             gd_arr = AMReX.array4(nGD_E, mfi)
-            m_arr  = AMReX.array4(M_mf, mfi)
+            m_arr = AMReX.array4(M_mf, mfi)
             rx, ry, rz = AMReX.bounds(vbx)
 
             @inbounds for k in rz, j in ry, i in rx
@@ -532,14 +532,14 @@ function apply_maxwell_matvec!(sim::ImplicitPICSimulation, dt::Float64)
                     ez_n = in_arr[i + di, j + dj, k + dk, 3]
 
                     mx += m_arr[i, j, k, base + 1] * ex_n +
-                          m_arr[i, j, k, base + 4] * ey_n +
-                          m_arr[i, j, k, base + 7] * ez_n
+                        m_arr[i, j, k, base + 4] * ey_n +
+                        m_arr[i, j, k, base + 7] * ez_n
                     my += m_arr[i, j, k, base + 2] * ex_n +
-                          m_arr[i, j, k, base + 5] * ey_n +
-                          m_arr[i, j, k, base + 8] * ez_n
+                        m_arr[i, j, k, base + 5] * ey_n +
+                        m_arr[i, j, k, base + 8] * ez_n
                     mz += m_arr[i, j, k, base + 3] * ex_n +
-                          m_arr[i, j, k, base + 6] * ey_n +
-                          m_arr[i, j, k, base + 9] * ez_n
+                        m_arr[i, j, k, base + 6] * ey_n +
+                        m_arr[i, j, k, base + 9] * ez_n
                 end
 
                 gd_x = alpha_d > 0.0 ? (alpha_d * gd_arr[i, j, k, 1]) : 0.0
@@ -640,7 +640,7 @@ function pack_node_mf_to_vec!(vec::Vector{Float64}, mf_vec::AbstractVector{<:AMR
             rx, ry, rz = AMReX.bounds(vbx)
             @inbounds for k in rz, j in ry, i in rx
                 if Bit.is_owner(ns_arr[i, j, k, 1])
-                    vec[idx]     = arr[i, j, k, 1]
+                    vec[idx] = arr[i, j, k, 1]
                     vec[idx + 1] = arr[i, j, k, 2]
                     vec[idx + 2] = arr[i, j, k, 3]
                     idx += 3
@@ -737,7 +737,7 @@ function solve_implicit_E!(sim::ImplicitPICSimulation, dt::Float64)
         end
         Krylov.bicgstab!(
             ws, A_op, b_vec, x0_vec;
-            M=P_op, ldiv=false, atol=cfg.tol, rtol=cfg.tol, itmax=cfg.max_iter
+            M = P_op, ldiv = false, atol = cfg.tol, rtol = cfg.tol, itmax = cfg.max_iter
         )
         sol = ws.x
         stats = ws.stats
@@ -749,7 +749,7 @@ function solve_implicit_E!(sim::ImplicitPICSimulation, dt::Float64)
         end
         Krylov.gmres!(
             ws, A_op, b_vec, x0_vec;
-            M=P_op, ldiv=false, atol=cfg.tol, rtol=cfg.tol, itmax=cfg.max_iter
+            M = P_op, ldiv = false, atol = cfg.tol, rtol = cfg.tol, itmax = cfg.max_iter
         )
         sol = ws.x
         stats = ws.stats
@@ -765,7 +765,7 @@ function solve_implicit_E!(sim::ImplicitPICSimulation, dt::Float64)
             for _ in 1:cfg.n_smooth_E
                 smooth_multifab!(
                     sim.node_E_theta[lev + 1], sim.smooth_scratch3[lev + 1], geom;
-                    di=1, coef=0.5, is_fake_2d=grid.is_fake_2d, ndim=grid.ndim
+                    di = 1, coef = 0.5, is_fake_2d = grid.is_fake_2d, ndim = grid.ndim
                 )
             end
             apply_node_E_bc!(grid, lev, sim.node_E_theta[lev + 1], sim.field_bc)
@@ -784,11 +784,11 @@ Implicit midpoint particle mover (`ParticlesMover.cpp`): iterates `n_pc_iter` ti
 time-centered position `x_bar = x^n + 0.5 * v_bar * dt` and velocity `v^{n+1}` in `(E^θ, B^n)`.
 """
 function push_particles_implicit_pc!(
-    sp::PicParticles, grid::FLEKSGrid,
-    node_E_theta::AbstractVector{<:AMReX.JlMultiFab}, node_B::AbstractVector{<:AMReX.JlMultiFab},
-    dt::Float64; n_pc_iter::Int=1, pbc::ParticleBCConfig=ParticleBCConfig(),
-    current_mf::Union{Nothing, AbstractVector{<:AMReX.JlMultiFab}}=nothing
-)
+        sp::PicParticles, grid::FLEKSGrid,
+        node_E_theta::AbstractVector{<:AMReX.JlMultiFab}, node_B::AbstractVector{<:AMReX.JlMultiFab},
+        dt::Float64; n_pc_iter::Int = 1, pbc::ParticleBCConfig = ParticleBCConfig(),
+        current_mf::Union{Nothing, AbstractVector{<:AMReX.JlMultiFab}} = nothing
+    )
     nlev = n_levels(grid)
     qdto2mc = sp.qom * 0.5 * dt
     inv_dt = 1.0 / dt
@@ -841,8 +841,10 @@ function push_particles_implicit_pc!(
                     if !grid.is_fake_2d
                         pzv[p] = zp + w0 * dt
                     end
-                    apply_particle_domain_bc!(pxv, pyv, pzv, upv, vpv, wpv, idv, p,
-                                              plo, phi, is_per, pbc, grid.is_fake_2d)
+                    apply_particle_domain_bc!(
+                        pxv, pyv, pzv, upv, vpv, wpv, idv, p,
+                        plo, phi, is_per, pbc, grid.is_fake_2d
+                    )
                     continue
                 end
 
@@ -901,8 +903,10 @@ function push_particles_implicit_pc!(
                     end
                 end
 
-                apply_particle_domain_bc!(pxv, pyv, pzv, upv, vpv, wpv, idv, p,
-                                          plo, phi, is_per, pbc, grid.is_fake_2d)
+                apply_particle_domain_bc!(
+                    pxv, pyv, pzv, upv, vpv, wpv, idv, p,
+                    plo, phi, is_per, pbc, grid.is_fake_2d
+                )
             end
         end
     end
@@ -931,11 +935,11 @@ function update_fields_from_E_theta!(sim::ImplicitPICSimulation, dt::Float64)
         nE = sim.node_E[lev + 1]
         nEth = sim.node_E_theta[lev + 1]
 
-        curl_node_to_center!(nEth, cCurlE, inv_dx; is_fake_2d=grid.is_fake_2d)
+        curl_node_to_center!(nEth, cCurlE, inv_dx; is_fake_2d = grid.is_fake_2d)
         AMReX.saxpy!(cB, -dt, cCurlE, 0, 0, 3, 0)
         apply_center_B_bc!(grid, lev, cB, sim.field_bc)
-        average_center_to_node!(cB, sim.node_B[lev + 1]; is_fake_2d=grid.is_fake_2d)
-        apply_node_B_bc!(grid, lev, sim.node_B[lev + 1], sim.field_bc; b0=sim.b0)
+        average_center_to_node!(cB, sim.node_B[lev + 1]; is_fake_2d = grid.is_fake_2d)
+        apply_node_B_bc!(grid, lev, sim.node_B[lev + 1], sim.field_bc; b0 = sim.b0)
 
         AMReX.lincomb!(nE, inv_th, nEth, 0, c_old, nE, 0, 0, 3, Int(AMReX.n_grow(nE)))
         apply_node_E_bc!(grid, lev, nE, sim.field_bc)
@@ -969,8 +973,8 @@ function divE_cleaning!(sim::ImplicitPICSimulation, dt::Float64)
             inv_dx = inv_cell_size(grid, lev)
             cDivE = sim.center_div_E[lev + 1]
             cRhs = sim.center_divE_rhs[lev + 1]
-            div_node_to_center!(sim.node_E[lev + 1], cDivE, inv_dx; is_fake_2d=is_fake_2d)
-            average_node_to_center!(sim.node_net_charge[lev + 1], cRhs; is_fake_2d=is_fake_2d)
+            div_node_to_center!(sim.node_E[lev + 1], cDivE, inv_dx; is_fake_2d = is_fake_2d)
+            average_node_to_center!(sim.node_net_charge[lev + 1], cRhs; is_fake_2d = is_fake_2d)
 
             cs = grid.cell_status[lev + 1]
             AMReX.each_fab(cRhs) do mfi, vbx, r_arr
@@ -1034,10 +1038,10 @@ function divE_cleaning!(sim::ImplicitPICSimulation, dt::Float64)
                 end
                 apply_pe_zero_gradient_bc!(grid, lev, phi_mf)
                 inv_dx = inv_cell_size(grid, lev)
-                grad_center_to_node!(phi_mf, sim.node_grad_phi[lev + 1], inv_dx; is_fake_2d=is_fake_2d)
+                grad_center_to_node!(phi_mf, sim.node_grad_phi[lev + 1], inv_dx; is_fake_2d = is_fake_2d)
                 apply_node_E_bc!(grid, lev, sim.node_grad_phi[lev + 1], sim.field_bc)
                 # Negative divergence -div(grad(phi)) is SPD
-                div_node_to_center!(sim.node_grad_phi[lev + 1], sim.center_divE_out[lev + 1], inv_dx; is_fake_2d=is_fake_2d)
+                div_node_to_center!(sim.node_grad_phi[lev + 1], sim.center_divE_out[lev + 1], inv_dx; is_fake_2d = is_fake_2d)
             end
 
             k_idx = 1
@@ -1064,7 +1068,7 @@ function divE_cleaning!(sim::ImplicitPICSimulation, dt::Float64)
             ws_div = Krylov.GmresWorkspace(ncells, ncells, Vector{Float64})
             sim.divE_gmres_ws = ws_div
         end
-        Krylov.gmres!(ws_div, A_div, b_vec; atol=cfg.divE_tol, rtol=cfg.divE_tol, itmax=cfg.divE_max_iter)
+        Krylov.gmres!(ws_div, A_div, b_vec; atol = cfg.divE_tol, rtol = cfg.divE_tol, itmax = cfg.divE_max_iter)
         phi_sol = ws_div.x
 
         # Unpack phi_sol and update E <- E - grad(phi)
@@ -1084,7 +1088,7 @@ function divE_cleaning!(sim::ImplicitPICSimulation, dt::Float64)
             end
             apply_pe_zero_gradient_bc!(grid, lev, phi_mf)
             inv_dx = inv_cell_size(grid, lev)
-            grad_center_to_node!(phi_mf, sim.node_grad_phi[lev + 1], inv_dx; is_fake_2d=is_fake_2d)
+            grad_center_to_node!(phi_mf, sim.node_grad_phi[lev + 1], inv_dx; is_fake_2d = is_fake_2d)
             apply_node_E_bc!(grid, lev, sim.node_grad_phi[lev + 1], sim.field_bc)
             AMReX.saxpy!(sim.node_E[lev + 1], -1.0, sim.node_grad_phi[lev + 1], 0, 0, 3, Int(AMReX.n_grow(sim.node_E[lev + 1])))
             apply_node_E_bc!(grid, lev, sim.node_E[lev + 1], sim.field_bc)
@@ -1123,7 +1127,7 @@ function step_implicit_pic!(sim::ImplicitPICSimulation, dt::Float64)
             for sp in sim.species
                 push_particles_implicit_pc!(
                     sp, grid, sim.node_E_theta, lorentz_node_B(sim), dt;
-                    n_pc_iter=1, pbc=sim.part_bc, current_mf=sim.node_J_tot
+                    n_pc_iter = 1, pbc = sim.part_bc, current_mf = sim.node_J_tot
                 )
             end
         end

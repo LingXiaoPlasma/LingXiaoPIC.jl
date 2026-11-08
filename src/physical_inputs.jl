@@ -60,7 +60,7 @@ function to_config(us::AbstractUnitSystem, s::Species)::SpeciesConfig
     (s.n === nothing) == (s.rho === nothing) &&
         throw(ArgumentError("Species $(s.name): give exactly one of `n` or `rho`"))
     rho = s.n !== nothing ? to_code(us, :number_density, s.n) * m :
-                            to_code(us, :mass_density, s.rho)
+        to_code(us, :mass_density, s.rho)
 
     ub = to_code(us, :velocity, _vec3(s.velocity))
 
@@ -78,8 +78,10 @@ function to_config(us::AbstractUnitSystem, s::Species)::SpeciesConfig
         (0.0, 0.0, 0.0)
     end
 
-    return SpeciesConfig(; name=s.name, charge=Z, mass=m, ppc=s.ppc, density=rho,
-                         u_bulk=ub, u_th=uth, is_neutral=s.is_neutral, quiet_start=s.quiet_start)
+    return SpeciesConfig(;
+        name = s.name, charge = Z, mass = m, ppc = s.ppc, density = rho,
+        u_bulk = ub, u_th = uth, is_neutral = s.is_neutral, quiet_start = s.quiet_start
+    )
 end
 
 """
@@ -111,10 +113,12 @@ function to_config(us::AbstractUnitSystem, d::Domain)::GridConfig
     use_body = d.body_radius !== nothing
     bc = d.body_center === nothing ? (0.0, 0.0, 0.0) : to_code(us, :length, _vec3(d.body_center))
     br = use_body ? to_code(us, :length, d.body_radius) : 0.0
-    return GridConfig(; n_cells=d.n_cells, prob_lo=lo, prob_hi=hi, is_periodic=d.periodic,
-                      max_level=d.max_level, ref_ratio=d.ref_ratio, max_grid_size=d.max_grid_size,
-                      n_ghost=d.n_ghost, use_body=use_body, body_center=bc, body_radius=br,
-                      body_field_bc=d.body_field_bc)
+    return GridConfig(;
+        n_cells = d.n_cells, prob_lo = lo, prob_hi = hi, is_periodic = d.periodic,
+        max_level = d.max_level, ref_ratio = d.ref_ratio, max_grid_size = d.max_grid_size,
+        n_ghost = d.n_ghost, use_body = use_body, body_center = bc, body_radius = br,
+        body_field_bc = d.body_field_bc
+    )
 end
 
 FLEKSGrid(us::AbstractUnitSystem, d::Domain; kwargs...) = FLEKSGrid(to_config(us, d); kwargs...)
@@ -136,17 +140,19 @@ struct HybridOptions{K}
     upwind_fixed_speed::Any
     kwargs::K
 end
-HybridOptions(; Te=0, n_ref=nothing, eta=0, eta_hyper=0, upwind_fixed_speed=0, kwargs...) =
+HybridOptions(; Te = 0, n_ref = nothing, eta = 0, eta_hyper = 0, upwind_fixed_speed = 0, kwargs...) =
     HybridOptions(Te, n_ref, eta, eta_hyper, upwind_fixed_speed, NamedTuple(kwargs))
 
 function to_config(us::AbstractUnitSystem, o::HybridOptions)::HybridSolverConfig
     nref = o.n_ref === nothing ? 1.0 : to_code(us, :number_density, o.n_ref)
-    return HybridSolverConfig(; electron_temperature=to_code(us, :temperature, o.Te),
-                              electron_density0=nref,
-                              eta_resistivity=to_code(us, :resistivity, o.eta),
-                              eta_hyper=to_code(us, :hyper_resistivity, o.eta_hyper),
-                              upwind_fixed_speed=to_code(us, :velocity, o.upwind_fixed_speed),
-                              o.kwargs...)
+    return HybridSolverConfig(;
+        electron_temperature = to_code(us, :temperature, o.Te),
+        electron_density0 = nref,
+        eta_resistivity = to_code(us, :resistivity, o.eta),
+        eta_hyper = to_code(us, :hyper_resistivity, o.eta_hyper),
+        upwind_fixed_speed = to_code(us, :velocity, o.upwind_fixed_speed),
+        o.kwargs...
+    )
 end
 
 """
@@ -159,10 +165,10 @@ struct ImplicitOptions{K}
     fixed_upwind_vel::Any
     kwargs::K
 end
-ImplicitOptions(; fixed_upwind_vel=0, kwargs...) = ImplicitOptions(fixed_upwind_vel, NamedTuple(kwargs))
+ImplicitOptions(; fixed_upwind_vel = 0, kwargs...) = ImplicitOptions(fixed_upwind_vel, NamedTuple(kwargs))
 
 to_config(us::AbstractUnitSystem, o::ImplicitOptions)::ImplicitSolverConfig =
-    ImplicitSolverConfig(; fixed_upwind_vel=to_code(us, :velocity, o.fixed_upwind_vel), o.kwargs...)
+    ImplicitSolverConfig(; fixed_upwind_vel = to_code(us, :velocity, o.fixed_upwind_vel), o.kwargs...)
 
 to_config(::AbstractUnitSystem, cfg::Union{SpeciesConfig, GridConfig, HybridSolverConfig, ImplicitSolverConfig}) =
     throw(ArgumentError("$(typeof(cfg)) is already an internal code-unit config; pass a physical spec instead"))
@@ -183,10 +189,12 @@ end
 Build a [`HybridSimulation`](@ref) from physical species specs and options; `units` is stored
 in the simulation for physical diagnostics.
 """
-function HybridSimulation(grid::FLEKSGrid, species::AbstractVector{<:Species};
-                          units::AbstractUnitSystem, options::HybridOptions=HybridOptions(), kwargs...)
+function HybridSimulation(
+        grid::FLEKSGrid, species::AbstractVector{<:Species};
+        units::AbstractUnitSystem, options::HybridOptions = HybridOptions(), kwargs...
+    )
     cfgs = SpeciesConfig[to_config(units, s) for s in species]
-    return HybridSimulation(grid, cfgs; solver_cfg=to_config(units, options), units=units, kwargs...)
+    return HybridSimulation(grid, cfgs; solver_cfg = to_config(units, options), units = units, kwargs...)
 end
 
 """
@@ -194,10 +202,12 @@ end
 
 Build an [`ImplicitPICSimulation`](@ref) from physical species specs and options.
 """
-function ImplicitPICSimulation(grid::FLEKSGrid, species::AbstractVector{<:Species};
-                               units::AbstractUnitSystem, options::ImplicitOptions=ImplicitOptions(), kwargs...)
+function ImplicitPICSimulation(
+        grid::FLEKSGrid, species::AbstractVector{<:Species};
+        units::AbstractUnitSystem, options::ImplicitOptions = ImplicitOptions(), kwargs...
+    )
     cfgs = SpeciesConfig[to_config(units, s) for s in species]
-    return ImplicitPICSimulation(grid, cfgs; solver_cfg=to_config(units, options), units=units, kwargs...)
+    return ImplicitPICSimulation(grid, cfgs; solver_cfg = to_config(units, options), units = units, kwargs...)
 end
 
 """
@@ -206,10 +216,11 @@ end
 Build an [`ExplicitPICSimulation`](@ref) from physical species specs (`ExplicitSolverConfig`
 is purely dimensionless).
 """
-function ExplicitPICSimulation(grid::FLEKSGrid, species::AbstractVector{<:Species};
-                               units::AbstractUnitSystem,
-                               options::ExplicitSolverConfig=ExplicitSolverConfig(), kwargs...)
+function ExplicitPICSimulation(
+        grid::FLEKSGrid, species::AbstractVector{<:Species};
+        units::AbstractUnitSystem,
+        options::ExplicitSolverConfig = ExplicitSolverConfig(), kwargs...
+    )
     cfgs = SpeciesConfig[to_config(units, s) for s in species]
-    return ExplicitPICSimulation(grid, cfgs; solver_cfg=options, units=units, kwargs...)
+    return ExplicitPICSimulation(grid, cfgs; solver_cfg = options, units = units, kwargs...)
 end
-

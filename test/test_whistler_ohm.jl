@@ -14,42 +14,42 @@
             Lx = 2π
             Ly = 2π
             cfg = GridConfig(
-                n_cells=(32, 32, 1),
-                prob_lo=(0.0, 0.0, 0.0),
-                prob_hi=(Lx, Ly, 1.0),
-                is_periodic=(true, true, true)
+                n_cells = (32, 32, 1),
+                prob_lo = (0.0, 0.0, 0.0),
+                prob_hi = (Lx, Ly, 1.0),
+                is_periodic = (true, true, true)
             )
             grid = FLEKSGrid(cfg)
             dx = cell_size(grid, 0)
 
             # 1. Polytropic closure unit test: polytropic_closure(rho, p0, inv_rho0, gamma, Te)
             p_iso = polytropic_closure(2.0, 1.0, 1.0, 1.0, 0.5)
-            @test isapprox(p_iso, 1.0; atol=1e-15)
+            @test isapprox(p_iso, 1.0; atol = 1.0e-15)
 
             p_ad = polytropic_closure(2.0, 0.5, 1.0, 5.0 / 3.0, 0.5)
-            @test isapprox(p_ad, 0.5 * 2.0^(5.0 / 3.0); atol=1e-15)
+            @test isapprox(p_ad, 0.5 * 2.0^(5.0 / 3.0); atol = 1.0e-15)
 
             # 2. Convective + Hall + Ambipolar pressure + Resistive + Hyper-resistive terms
             sp_cfg = SpeciesConfig(
-                name="protons", charge=1.0, mass=1.0,
-                ppc=(1, 1, 1), density=1.0,
-                u_bulk=(0.0, 0.0, 0.0), u_th=(0.01, 0.01, 0.01)
+                name = "protons", charge = 1.0, mass = 1.0,
+                ppc = (1, 1, 1), density = 1.0,
+                u_bulk = (0.0, 0.0, 0.0), u_th = (0.01, 0.01, 0.01)
             )
             h_cfg = HybridSolverConfig(
-                use_rk4=true,
-                n_subcycle=1,
-                use_hall=true,
-                electron_temperature=0.4,
-                electron_density0=1.0,
-                electron_gamma=1.0, # isothermal: Pe = rho * Te
-                eta_resistivity=0.05,
-                eta_hyper=0.01,
-                use_upwind=false
+                use_rk4 = true,
+                n_subcycle = 1,
+                use_hall = true,
+                electron_temperature = 0.4,
+                electron_density0 = 1.0,
+                electron_gamma = 1.0, # isothermal: Pe = rho * Te
+                eta_resistivity = 0.05,
+                eta_hyper = 0.01,
+                use_upwind = false
             )
-            sim = HybridSimulation(grid, [sp_cfg]; solver_cfg=h_cfg)
+            sim = HybridSimulation(grid, [sp_cfg]; solver_cfg = h_cfg)
             init_hybrid_fields!(
                 sim;
-                B_fn=(x, y, z) -> (1.0, 0.3 * sin(x), 0.0)
+                B_fn = (x, y, z) -> (1.0, 0.3 * sin(x), 0.0)
             )
 
             # Prescribe analytic moments (rho, mx, my, mz) on sim.node_plasma[2][1] and node_plasma_prev[2][1]:
@@ -63,9 +63,9 @@
                         x = i * dx[1]
                         rho = 1.0 + 0.2 * sin(x)
                         arr[i, j, k, iRho_] = rho
-                        arr[i, j, k, iMx_]  = rho * 0.1
-                        arr[i, j, k, iMy_]  = rho * 0.2
-                        arr[i, j, k, iMz_]  = 0.0
+                        arr[i, j, k, iMx_] = rho * 0.1
+                        arr[i, j, k, iMy_] = rho * 0.2
+                        arr[i, j, k, iMz_] = 0.0
                     end
                 end
                 AMReX.fill_boundary!(mf, geometry(grid, 0))
@@ -102,9 +102,9 @@
                     max_err_ez = max(max_err_ez, abs(arr[i, j, k, 3] - ez_exact))
                 end
             end
-            @test max_err_ex < 5e-3
-            @test max_err_ey < 5e-3
-            @test max_err_ez < 5e-3
+            @test max_err_ex < 5.0e-3
+            @test max_err_ey < 5.0e-3
+            @test max_err_ez < 5.0e-3
         end
 
         @testset "whistler: Right-hand circularly polarized Whistler-Alfven dispersion across RK4, PC, SSPRK3" begin
@@ -122,34 +122,34 @@
 
             for (use_rk4, use_pc) in ((true, false), (true, true), (false, false))
                 cfg = GridConfig(
-                    n_cells=(nx, 4, 1),
-                    prob_lo=(0.0, 0.0, 0.0),
-                    prob_hi=(Lx, 1.0, 1.0),
-                    is_periodic=(true, true, true)
+                    n_cells = (nx, 4, 1),
+                    prob_lo = (0.0, 0.0, 0.0),
+                    prob_hi = (Lx, 1.0, 1.0),
+                    is_periodic = (true, true, true)
                 )
                 grid = FLEKSGrid(cfg)
                 sp_cfg = SpeciesConfig(
-                    name="ions", charge=1.0, mass=1e6,
-                    ppc=(1, 1, 1), density=1.0,
-                    u_bulk=(0.0, 0.0, 0.0), u_th=(0.0, 0.0, 0.0),
-                    quiet_start=true
+                    name = "ions", charge = 1.0, mass = 1.0e6,
+                    ppc = (1, 1, 1), density = 1.0,
+                    u_bulk = (0.0, 0.0, 0.0), u_th = (0.0, 0.0, 0.0),
+                    quiet_start = true
                 )
                 h_cfg = HybridSolverConfig(
-                    use_rk4=use_rk4,
-                    n_subcycle=2,
-                    use_predictor_corrector=use_pc,
-                    use_hall=true,
-                    use_upwind=false,
-                    electron_temperature=0.0
+                    use_rk4 = use_rk4,
+                    n_subcycle = 2,
+                    use_predictor_corrector = use_pc,
+                    use_hall = true,
+                    use_upwind = false,
+                    electron_temperature = 0.0
                 )
-                sim = HybridSimulation(grid, [sp_cfg]; solver_cfg=h_cfg)
-                init_particles_maxwellian!(sim.species[1], grid; rng=MersenneTwister(601))
+                sim = HybridSimulation(grid, [sp_cfg]; solver_cfg = h_cfg)
+                init_particles_maxwellian!(sim.species[1], grid; rng = MersenneTwister(601))
 
                 B0 = 1.0
                 dB = 0.05
                 init_hybrid_fields!(
                     sim;
-                    B_fn=(x, y, z) -> (B0, dB * cos(k_wave * x), dB * sin(k_wave * x))
+                    B_fn = (x, y, z) -> (B0, dB * cos(k_wave * x), dB * sin(k_wave * x))
                 )
 
                 times = Float64[0.0]
@@ -165,11 +165,11 @@
                 end
 
                 omega_meas = abs(measure_phase_frequency(times, modes))
-                @test isapprox(omega_meas, omega_exact; rtol=0.02)
+                @test isapprox(omega_meas, omega_exact; rtol = 0.02)
 
                 # Wave amplitude should remain well-conserved in non-dissipative Hall MHD
                 eb_end = calc_B_energy(grid, sim.center_B)
-                @test isapprox(eb_end, eb_0; rtol=0.02)
+                @test isapprox(eb_end, eb_0; rtol = 0.02)
             end
         end
     end

@@ -26,21 +26,21 @@ struct ParaboloidShape <: AbstractGeoShape
     height::Float64
 end
 
-@inline function contains_point(s::BoxShape, x::Float64, y::Float64, z::Float64, ndim::Int=3)::Bool
+@inline function contains_point(s::BoxShape, x::Float64, y::Float64, z::Float64, ndim::Int = 3)::Bool
     in_x = (x >= s.lo[1]) && (x <= s.hi[1])
     in_y = ndim < 2 || ((y >= s.lo[2]) && (y <= s.hi[2]))
     in_z = ndim < 3 || ((z >= s.lo[3]) && (z <= s.hi[3]))
     return in_x && in_y && in_z
 end
 
-@inline function contains_point(s::SphereShape, x::Float64, y::Float64, z::Float64, ndim::Int=3)::Bool
+@inline function contains_point(s::SphereShape, x::Float64, y::Float64, z::Float64, ndim::Int = 3)::Bool
     dx = x - s.center[1]
     dy = ndim >= 2 ? (y - s.center[2]) : 0.0
     dz = ndim >= 3 ? (z - s.center[3]) : 0.0
     return (dx * dx + dy * dy + dz * dz) <= s.radius * s.radius
 end
 
-@inline function contains_point(s::ShellShape, x::Float64, y::Float64, z::Float64, ndim::Int=3)::Bool
+@inline function contains_point(s::ShellShape, x::Float64, y::Float64, z::Float64, ndim::Int = 3)::Bool
     dx = x - s.center[1]
     dy = ndim >= 2 ? (y - s.center[2]) : 0.0
     dz = ndim >= 3 ? (z - s.center[3]) : 0.0
@@ -48,7 +48,7 @@ end
     return (r2 >= s.r_inner * s.r_inner) && (r2 <= s.r_outer * s.r_outer)
 end
 
-@inline function contains_point(s::ParaboloidShape, x::Float64, y::Float64, z::Float64, ndim::Int=3)::Bool
+@inline function contains_point(s::ParaboloidShape, x::Float64, y::Float64, z::Float64, ndim::Int = 3)::Bool
     rx = x - s.nose[1]
     ry = ndim >= 2 ? (y - s.nose[2]) : 0.0
     rz = ndim >= 3 ? (z - s.nose[3]) : 0.0
@@ -76,10 +76,10 @@ and `2x2x2` trilinear CIC weights `W[ii, jj, kk]` (1-indexed: `ii, jj, kk in 1:2
 When `is_fake_2d == true`, `k0 = 0`, `sz = 0.0`, and `W[:, :, 2] = 0.0`.
 """
 @inline function find_node_interpolation_cic(
-    x::Float64, y::Float64, z::Float64,
-    plo::NTuple{3, Float64}, inv_dx::NTuple{3, Float64},
-    is_fake_2d::Bool
-)
+        x::Float64, y::Float64, z::Float64,
+        plo::NTuple{3, Float64}, inv_dx::NTuple{3, Float64},
+        is_fake_2d::Bool
+    )
     lx = (x - plo[1]) * inv_dx[1]
     ly = (y - plo[2]) * inv_dx[2]
     i0 = unsafe_trunc(Int, floor(lx))
@@ -113,9 +113,9 @@ When `is_fake_2d == true`, `k0 = 0`, `sz = 0.0`, and `W[:, :, 2] = 0.0`.
     w111 = wx1 * wy1 * wz1
 
     return (i0, j0, k0), (sx, sy, sz), (
-        (w000, w100, w010, w110),
-        (w001, w101, w011, w111)
-    )
+            (w000, w100, w010, w110),
+            (w001, w101, w011, w111),
+        )
 end
 
 """
@@ -135,7 +135,7 @@ end
     i_near = unsafe_trunc(Int, floor(pos_norm + 0.5))
     d = pos_norm - i_near # in [-0.5, 0.5)
     w_m1 = 0.5 * (0.5 - d)^2
-    w_0  = 0.75 - d^2
+    w_0 = 0.75 - d^2
     w_p1 = 0.5 * (0.5 + d)^2
     return i_near - 1, (w_m1, w_0, w_p1)
 end
@@ -144,7 +144,7 @@ end
     i0 = unsafe_trunc(Int, floor(pos_norm))
     s = pos_norm - i0 # in [0, 1)
     w_m1 = (1.0 - s)^3 / 6.0
-    w_0  = (4.0 - 6.0 * s^2 + 3.0 * s^3) / 6.0
+    w_0 = (4.0 - 6.0 * s^2 + 3.0 * s^3) / 6.0
     w_p1 = (1.0 + 3.0 * s + 3.0 * s^2 - 3.0 * s^3) / 6.0
     w_p2 = s^3 / 6.0
     return i0 - 1, (w_m1, w_0, w_p1, w_p2)
@@ -157,43 +157,43 @@ Interpolate a 3-component vector field `(fx, fy, fz)` from a node-centered `Offs
 using the `weights` returned by `find_node_interpolation_cic`.
 """
 @inline function interpolate_node_vector_cic(
-    arr, i0::Int, j0::Int, k0::Int,
-    weights, is_fake_2d::Bool, comp_offset::Int=1
-)
+        arr, i0::Int, j0::Int, k0::Int,
+        weights, is_fake_2d::Bool, comp_offset::Int = 1
+    )
     w_lo, w_hi = weights
     w000, w100, w010, w110 = w_lo
     cx = comp_offset
     cy = comp_offset + 1
     cz = comp_offset + 2
 
-    fx = w000 * arr[i0,   j0,   k0, cx] +
-         w100 * arr[i0+1, j0,   k0, cx] +
-         w010 * arr[i0,   j0+1, k0, cx] +
-         w110 * arr[i0+1, j0+1, k0, cx]
-    fy = w000 * arr[i0,   j0,   k0, cy] +
-         w100 * arr[i0+1, j0,   k0, cy] +
-         w010 * arr[i0,   j0+1, k0, cy] +
-         w110 * arr[i0+1, j0+1, k0, cy]
-    fz = w000 * arr[i0,   j0,   k0, cz] +
-         w100 * arr[i0+1, j0,   k0, cz] +
-         w010 * arr[i0,   j0+1, k0, cz] +
-         w110 * arr[i0+1, j0+1, k0, cz]
+    fx = w000 * arr[i0, j0, k0, cx] +
+        w100 * arr[i0 + 1, j0, k0, cx] +
+        w010 * arr[i0, j0 + 1, k0, cx] +
+        w110 * arr[i0 + 1, j0 + 1, k0, cx]
+    fy = w000 * arr[i0, j0, k0, cy] +
+        w100 * arr[i0 + 1, j0, k0, cy] +
+        w010 * arr[i0, j0 + 1, k0, cy] +
+        w110 * arr[i0 + 1, j0 + 1, k0, cy]
+    fz = w000 * arr[i0, j0, k0, cz] +
+        w100 * arr[i0 + 1, j0, k0, cz] +
+        w010 * arr[i0, j0 + 1, k0, cz] +
+        w110 * arr[i0 + 1, j0 + 1, k0, cz]
 
     if !is_fake_2d
         w001, w101, w011, w111 = w_hi
         k1 = k0 + 1
-        fx += w001 * arr[i0,   j0,   k1, cx] +
-              w101 * arr[i0+1, j0,   k1, cx] +
-              w011 * arr[i0,   j0+1, k1, cx] +
-              w111 * arr[i0+1, j0+1, k1, cx]
-        fy += w001 * arr[i0,   j0,   k1, cy] +
-              w101 * arr[i0+1, j0,   k1, cy] +
-              w011 * arr[i0,   j0+1, k1, cy] +
-              w111 * arr[i0+1, j0+1, k1, cy]
-        fz += w001 * arr[i0,   j0,   k1, cz] +
-              w101 * arr[i0+1, j0,   k1, cz] +
-              w011 * arr[i0,   j0+1, k1, cz] +
-              w111 * arr[i0+1, j0+1, k1, cz]
+        fx += w001 * arr[i0, j0, k1, cx] +
+            w101 * arr[i0 + 1, j0, k1, cx] +
+            w011 * arr[i0, j0 + 1, k1, cx] +
+            w111 * arr[i0 + 1, j0 + 1, k1, cx]
+        fy += w001 * arr[i0, j0, k1, cy] +
+            w101 * arr[i0 + 1, j0, k1, cy] +
+            w011 * arr[i0, j0 + 1, k1, cy] +
+            w111 * arr[i0 + 1, j0 + 1, k1, cy]
+        fz += w001 * arr[i0, j0, k1, cz] +
+            w101 * arr[i0 + 1, j0, k1, cz] +
+            w011 * arr[i0, j0 + 1, k1, cz] +
+            w111 * arr[i0 + 1, j0 + 1, k1, cz]
     end
 
     return (fx, fy, fz)
@@ -205,9 +205,9 @@ end
 Deposit a 3-component vector `(vx, vy, vz)` onto a node-centered `OffsetArray`.
 """
 @inline function deposit_node_vector_cic!(
-    arr, i0::Int, j0::Int, k0::Int,
-    weights, val::NTuple{3, Float64}, is_fake_2d::Bool, comp_offset::Int=1
-)
+        arr, i0::Int, j0::Int, k0::Int,
+        weights, val::NTuple{3, Float64}, is_fake_2d::Bool, comp_offset::Int = 1
+    )
     w_lo, w_hi = weights
     w000, w100, w010, w110 = w_lo
     vx, vy, vz = val
@@ -215,38 +215,38 @@ Deposit a 3-component vector `(vx, vy, vz)` onto a node-centered `OffsetArray`.
     cy = comp_offset + 1
     cz = comp_offset + 2
 
-    arr[i0,   j0,   k0, cx] += w000 * vx
-    arr[i0+1, j0,   k0, cx] += w100 * vx
-    arr[i0,   j0+1, k0, cx] += w010 * vx
-    arr[i0+1, j0+1, k0, cx] += w110 * vx
+    arr[i0, j0, k0, cx] += w000 * vx
+    arr[i0 + 1, j0, k0, cx] += w100 * vx
+    arr[i0, j0 + 1, k0, cx] += w010 * vx
+    arr[i0 + 1, j0 + 1, k0, cx] += w110 * vx
 
-    arr[i0,   j0,   k0, cy] += w000 * vy
-    arr[i0+1, j0,   k0, cy] += w100 * vy
-    arr[i0,   j0+1, k0, cy] += w010 * vy
-    arr[i0+1, j0+1, k0, cy] += w110 * vy
+    arr[i0, j0, k0, cy] += w000 * vy
+    arr[i0 + 1, j0, k0, cy] += w100 * vy
+    arr[i0, j0 + 1, k0, cy] += w010 * vy
+    arr[i0 + 1, j0 + 1, k0, cy] += w110 * vy
 
-    arr[i0,   j0,   k0, cz] += w000 * vz
-    arr[i0+1, j0,   k0, cz] += w100 * vz
-    arr[i0,   j0+1, k0, cz] += w010 * vz
-    arr[i0+1, j0+1, k0, cz] += w110 * vz
+    arr[i0, j0, k0, cz] += w000 * vz
+    arr[i0 + 1, j0, k0, cz] += w100 * vz
+    arr[i0, j0 + 1, k0, cz] += w010 * vz
+    arr[i0 + 1, j0 + 1, k0, cz] += w110 * vz
 
     if !is_fake_2d
         w001, w101, w011, w111 = w_hi
         k1 = k0 + 1
-        arr[i0,   j0,   k1, cx] += w001 * vx
-        arr[i0+1, j0,   k1, cx] += w101 * vx
-        arr[i0,   j0+1, k1, cx] += w011 * vx
-        arr[i0+1, j0+1, k1, cx] += w111 * vx
+        arr[i0, j0, k1, cx] += w001 * vx
+        arr[i0 + 1, j0, k1, cx] += w101 * vx
+        arr[i0, j0 + 1, k1, cx] += w011 * vx
+        arr[i0 + 1, j0 + 1, k1, cx] += w111 * vx
 
-        arr[i0,   j0,   k1, cy] += w001 * vy
-        arr[i0+1, j0,   k1, cy] += w101 * vy
-        arr[i0,   j0+1, k1, cy] += w011 * vy
-        arr[i0+1, j0+1, k1, cy] += w111 * vy
+        arr[i0, j0, k1, cy] += w001 * vy
+        arr[i0 + 1, j0, k1, cy] += w101 * vy
+        arr[i0, j0 + 1, k1, cy] += w011 * vy
+        arr[i0 + 1, j0 + 1, k1, cy] += w111 * vy
 
-        arr[i0,   j0,   k1, cz] += w001 * vz
-        arr[i0+1, j0,   k1, cz] += w101 * vz
-        arr[i0,   j0+1, k1, cz] += w011 * vz
-        arr[i0+1, j0+1, k1, cz] += w111 * vz
+        arr[i0, j0, k1, cz] += w001 * vz
+        arr[i0 + 1, j0, k1, cz] += w101 * vz
+        arr[i0, j0 + 1, k1, cz] += w011 * vz
+        arr[i0 + 1, j0 + 1, k1, cz] += w111 * vz
     end
     return nothing
 end
@@ -255,24 +255,23 @@ end
     deposit_node_scalar_cic!(arr, i0, j0, k0, weights, val::Float64, is_fake_2d, comp=1)
 """
 @inline function deposit_node_scalar_cic!(
-    arr, i0::Int, j0::Int, k0::Int,
-    weights, val::Float64, is_fake_2d::Bool, comp::Int=1
-)
+        arr, i0::Int, j0::Int, k0::Int,
+        weights, val::Float64, is_fake_2d::Bool, comp::Int = 1
+    )
     w_lo, w_hi = weights
     w000, w100, w010, w110 = w_lo
-    arr[i0,   j0,   k0, comp] += w000 * val
-    arr[i0+1, j0,   k0, comp] += w100 * val
-    arr[i0,   j0+1, k0, comp] += w010 * val
-    arr[i0+1, j0+1, k0, comp] += w110 * val
+    arr[i0, j0, k0, comp] += w000 * val
+    arr[i0 + 1, j0, k0, comp] += w100 * val
+    arr[i0, j0 + 1, k0, comp] += w010 * val
+    arr[i0 + 1, j0 + 1, k0, comp] += w110 * val
 
     if !is_fake_2d
         w001, w101, w011, w111 = w_hi
         k1 = k0 + 1
-        arr[i0,   j0,   k1, comp] += w001 * val
-        arr[i0+1, j0,   k1, comp] += w101 * val
-        arr[i0,   j0+1, k1, comp] += w011 * val
-        arr[i0+1, j0+1, k1, comp] += w111 * val
+        arr[i0, j0, k1, comp] += w001 * val
+        arr[i0 + 1, j0, k1, comp] += w101 * val
+        arr[i0, j0 + 1, k1, comp] += w011 * val
+        arr[i0 + 1, j0 + 1, k1, comp] += w111 * val
     end
     return nothing
 end
-

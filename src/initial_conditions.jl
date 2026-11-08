@@ -101,11 +101,13 @@ Base.@kwdef struct GemIC <: AbstractInitialCondition
     Ly::Float64 = NaN
 end
 
-function GemIC(us::AbstractUnitSystem; b0, lambda, n_b, T_total, variant::Symbol=:harris,
-               apert::Real=0.0, pert::Symbol=:modal, bg::Real=0.0, uniform_pressure::Bool=false,
-               gauss_x=nothing, gauss_y=nothing, wavelength_x=nothing, wavelength_y=nothing,
-               te_over_ti::Real=1.0, uniform_ion_pressure::Bool=false,
-               b1=nothing, b2=nothing, t1=nothing, t2=nothing)
+function GemIC(
+        us::AbstractUnitSystem; b0, lambda, n_b, T_total, variant::Symbol = :harris,
+        apert::Real = 0.0, pert::Symbol = :modal, bg::Real = 0.0, uniform_pressure::Bool = false,
+        gauss_x = nothing, gauss_y = nothing, wavelength_x = nothing, wavelength_y = nothing,
+        te_over_ti::Real = 1.0, uniform_ion_pressure::Bool = false,
+        b1 = nothing, b2 = nothing, t1 = nothing, t2 = nothing
+    )
     variant in (:harris, :double, :asymmetric, :reflected) ||
         throw(ArgumentError("GemIC: unknown variant :$variant"))
     pert in (:modal, :gaussian) || throw(ArgumentError("GemIC: pert must be :modal or :gaussian"))
@@ -116,18 +118,20 @@ function GemIC(us::AbstractUnitSystem; b0, lambda, n_b, T_total, variant::Symbol
         (b1 === nothing || b2 === nothing || t1 === nothing || t2 === nothing) &&
             throw(ArgumentError("GemIC(:asymmetric) needs b1, b2, t1, t2"))
     end
-    return GemIC(; variant, b0=B0, b1=opt(:magnetic_field, b1, B0), b2=opt(:magnetic_field, b2, B0),
-                 tp=T0, t1=opt(:temperature, t1, T0), t2=opt(:temperature, t2, T0),
-                 lambda=to_code(us, :length, lambda), nb=to_code(us, :number_density, n_b),
-                 apert=Float64(apert), pert, bg=Float64(bg), uniform_pressure,
-                 gauss_x=opt(:length, gauss_x, 0.0), gauss_y=opt(:length, gauss_y, 0.0),
-                 wavelength_x=opt(:length, wavelength_x, 0.0), wavelength_y=opt(:length, wavelength_y, 0.0),
-                 te_over_ti=Float64(te_over_ti), uniform_ion_pressure)
+    return GemIC(;
+        variant, b0 = B0, b1 = opt(:magnetic_field, b1, B0), b2 = opt(:magnetic_field, b2, B0),
+        tp = T0, t1 = opt(:temperature, t1, T0), t2 = opt(:temperature, t2, T0),
+        lambda = to_code(us, :length, lambda), nb = to_code(us, :number_density, n_b),
+        apert = Float64(apert), pert, bg = Float64(bg), uniform_pressure,
+        gauss_x = opt(:length, gauss_x, 0.0), gauss_y = opt(:length, gauss_y, 0.0),
+        wavelength_x = opt(:length, wavelength_x, 0.0), wavelength_y = opt(:length, wavelength_y, 0.0),
+        te_over_ti = Float64(te_over_ti), uniform_ion_pressure
+    )
 end
 
 function resolve_ic(ic::GemIC, grid)
     L = _domain_lengths(grid)
-    return GemIC(; (f => getfield(ic, f) for f in fieldnames(GemIC))..., Lx=L[1], Ly=L[2])
+    return GemIC(; (f => getfield(ic, f) for f in fieldnames(GemIC))..., Lx = L[1], Ly = L[2])
 end
 
 # Derived geometry of the GEM family (C++ GemIC::init_geometry)
@@ -160,8 +164,10 @@ function gem_Bx0(ic::GemIC, g, y)
         return g.b0e * (tanh((y + g.ys) / l0) - tanh((y - g.ys) / l0) - 1.0)
     elseif ic.variant === :asymmetric
         Wy = g.Wy
-        return -g.b0e * (tanh((y - 0.25Wy) / l0) - tanh((y - 0.75Wy) / l0) +
-                         tanh((y - 1.25Wy) / l0) - tanh((y + 0.25Wy) / l0) + 1.0) + 0.5 * (ic.b1 - ic.b2)
+        return -g.b0e * (
+            tanh((y - 0.25Wy) / l0) - tanh((y - 0.75Wy) / l0) +
+                tanh((y - 1.25Wy) / l0) - tanh((y + 0.25Wy) / l0) + 1.0
+        ) + 0.5 * (ic.b1 - ic.b2)
     elseif ic.variant === :reflected
         return y > 0 ? g.b0e * tanh((y - g.ys) / l0) : -g.b0e * tanh((y + g.ys) / l0)
     end
@@ -176,8 +182,10 @@ function gem_Jz(ic::GemIC, g, y)
     elseif ic.variant === :asymmetric
         # J_z = -∂_y B_x/4π of the asymmetric profile (the C++ GemIC has the opposite sign here)
         Wy = g.Wy
-        return -f * (_sech2((y - 0.25Wy) / l0) - _sech2((y - 0.75Wy) / l0) +
-                     _sech2((y - 1.25Wy) / l0) - _sech2((y + 0.25Wy) / l0))
+        return -f * (
+            _sech2((y - 0.25Wy) / l0) - _sech2((y - 0.75Wy) / l0) +
+                _sech2((y - 1.25Wy) / l0) - _sech2((y + 0.25Wy) / l0)
+        )
     elseif ic.variant === :reflected
         return y > 0 ? f * _sech2((y - g.ys) / l0) : -f * _sech2((y + g.ys) / l0)
     end
@@ -192,26 +200,38 @@ function gem_perturbation(ic::GemIC, g, x, y)
     if ic.variant === :double || ic.variant === :asymmetric
         a1 = -a0 * exp(-(xr - g.xT)^2 * gx2 - (y - g.ys)^2 * gy2)
         a2 = a0 * exp(-(xr - g.xB)^2 * gx2 - (y + g.ys)^2 * gy2)
-        dbx = a1 * (-2(y - g.ys) * gy2 * cos(Kx * (xr - g.xT)) * cos(Ky * (y - g.ys)) -
-                    Ky * cos(Kx * (xr - g.xT)) * sin(Ky * (y - g.ys))) +
-              a2 * (-2(y + g.ys) * gy2 * cos(Kx * (xr - g.xB)) * cos(Ky * (y + g.ys)) -
-                    Ky * cos(Kx * (xr - g.xB)) * sin(Ky * (y + g.ys)))
-        dby = a1 * (2(xr - g.xT) * gx2 * cos(Kx * (xr - g.xT)) * cos(Ky * (y - g.ys)) +
-                    Kx * sin(Kx * (xr - g.xT)) * cos(Ky * (y - g.ys))) +
-              a2 * (2(xr - g.xB) * gx2 * cos(Kx * (xr - g.xB)) * cos(Ky * (y + g.ys)) +
-                    Kx * sin(Kx * (xr - g.xB)) * cos(Ky * (y + g.ys)))
+        dbx = a1 * (
+            -2(y - g.ys) * gy2 * cos(Kx * (xr - g.xT)) * cos(Ky * (y - g.ys)) -
+                Ky * cos(Kx * (xr - g.xT)) * sin(Ky * (y - g.ys))
+        ) +
+            a2 * (
+            -2(y + g.ys) * gy2 * cos(Kx * (xr - g.xB)) * cos(Ky * (y + g.ys)) -
+                Ky * cos(Kx * (xr - g.xB)) * sin(Ky * (y + g.ys))
+        )
+        dby = a1 * (
+            2(xr - g.xT) * gx2 * cos(Kx * (xr - g.xT)) * cos(Ky * (y - g.ys)) +
+                Kx * sin(Kx * (xr - g.xT)) * cos(Ky * (y - g.ys))
+        ) +
+            a2 * (
+            2(xr - g.xB) * gx2 * cos(Kx * (xr - g.xB)) * cos(Ky * (y + g.ys)) +
+                Kx * sin(Kx * (xr - g.xB)) * cos(Ky * (y + g.ys))
+        )
         return (dbx, dby)
     elseif ic.variant === :reflected
         kx, ky = 2π / ic.Lx, 2π / ic.Ly
-        return (-2a0 * (π / ic.Ly) * cos(kx * x) * sin(ky * (y - g.ys)),
-                a0 * (2π / ic.Lx) * sin(kx * x) * cos(ky * (y - g.ys)))
+        return (
+            -2a0 * (π / ic.Ly) * cos(kx * x) * sin(ky * (y - g.ys)),
+            a0 * (2π / ic.Lx) * sin(kx * x) * cos(ky * (y - g.ys)),
+        )
     elseif ic.pert === :modal
         kx, ky = 2π / ic.Lx, π / ic.Ly
         return (-a0 * ky * cos(kx * x) * sin(ky * y), a0 * kx * sin(kx * x) * cos(ky * y))
     end
     a = a0 * exp(-xr^2 * gx2 - y^2 * gy2)
-    return (a * (-2y * gy2 * cos(Kx * xr) * cos(Ky * y) - Ky * cos(Kx * xr) * sin(Ky * y)),
-            a * (2xr * gx2 * cos(Kx * xr) * cos(Ky * y) + Kx * sin(Kx * xr) * cos(Ky * y)))
+    return (
+        a * (-2y * gy2 * cos(Kx * xr) * cos(Ky * y) - Ky * cos(Kx * xr) * sin(Ky * y)),
+        a * (2xr * gx2 * cos(Kx * xr) * cos(Ky * y) + Kx * sin(Kx * xr) * cos(Ky * y)),
+    )
 end
 
 function gem_Tp(ic::GemIC, g, y)
@@ -290,15 +310,17 @@ Base.@kwdef struct FadeevIC <: AbstractInitialCondition
     Ly::Float64 = NaN
 end
 
-function FadeevIC(us::AbstractUnitSystem; L, eps::Real, b0, n0, nb::Real=0.2, bg::Real=0.0, perturb::Real=0.0)
+function FadeevIC(us::AbstractUnitSystem; L, eps::Real, b0, n0, nb::Real = 0.2, bg::Real = 0.0, perturb::Real = 0.0)
     0 <= eps < 1 || throw(ArgumentError("FadeevIC: eps must be in [0, 1)"))
-    return FadeevIC(; L=to_code(us, :length, L), eps=Float64(eps), b0=to_code(us, :magnetic_field, b0),
-                    bg=Float64(bg), perturb=Float64(perturb), n0=to_code(us, :number_density, n0), nb=Float64(nb))
+    return FadeevIC(;
+        L = to_code(us, :length, L), eps = Float64(eps), b0 = to_code(us, :magnetic_field, b0),
+        bg = Float64(bg), perturb = Float64(perturb), n0 = to_code(us, :number_density, n0), nb = Float64(nb)
+    )
 end
 
 function resolve_ic(ic::FadeevIC, grid)
     Lg = _domain_lengths(grid)
-    return FadeevIC(; (f => getfield(ic, f) for f in fieldnames(FadeevIC))..., Lx=Lg[1], Ly=Lg[2])
+    return FadeevIC(; (f => getfield(ic, f) for f in fieldnames(FadeevIC))..., Lx = Lg[1], Ly = Lg[2])
 end
 
 function _fadeev_B(ic::FadeevIC, x, y)
@@ -361,18 +383,24 @@ Base.@kwdef struct ForceFreeIC <: AbstractInitialCondition
     ymid::Float64 = 0.0
 end
 
-function ForceFreeIC(us::AbstractUnitSystem; lambda, b0, n0, bg=0, perturb::Real=0.0,
-                     te_over_ti::Real=1.0, uniform_ion_pressure::Bool=false)
-    return ForceFreeIC(; lambda=to_code(us, :length, lambda), b0=to_code(us, :magnetic_field, b0),
-                       bg=to_code(us, :magnetic_field, bg), perturb=Float64(perturb),
-                       n0=to_code(us, :number_density, n0), te_over_ti=Float64(te_over_ti), uniform_ion_pressure)
+function ForceFreeIC(
+        us::AbstractUnitSystem; lambda, b0, n0, bg = 0, perturb::Real = 0.0,
+        te_over_ti::Real = 1.0, uniform_ion_pressure::Bool = false
+    )
+    return ForceFreeIC(;
+        lambda = to_code(us, :length, lambda), b0 = to_code(us, :magnetic_field, b0),
+        bg = to_code(us, :magnetic_field, bg), perturb = Float64(perturb),
+        n0 = to_code(us, :number_density, n0), te_over_ti = Float64(te_over_ti), uniform_ion_pressure
+    )
 end
 
 function resolve_ic(ic::ForceFreeIC, grid)
     L = _domain_lengths(grid)
     m = _domain_mid(grid)
-    return ForceFreeIC(; (f => getfield(ic, f) for f in fieldnames(ForceFreeIC))...,
-                       Lx=L[1], Ly=L[2], xmid=m[1], ymid=m[2])
+    return ForceFreeIC(;
+        (f => getfield(ic, f) for f in fieldnames(ForceFreeIC))...,
+        Lx = L[1], Ly = L[2], xmid = m[1], ymid = m[2]
+    )
 end
 
 function ic_fields(ic::ForceFreeIC, x, y, z)
@@ -443,17 +471,21 @@ Base.@kwdef struct WaveIC <: AbstractInitialCondition
     k::Float64 = NaN
 end
 
-function WaveIC(us::AbstractUnitSystem, profile::Symbol; amplitude=nothing, wavelength=nothing,
-                dir=(0.6, 0.8, 0.0), B_guide=nothing, frac=nothing, wave_mode::Int=1, right_hand::Bool=false,
-                n_ref=nothing, seed_E::Bool=false, pert::Real=0.1, aniso::Real=0.0,
-                gauss_width=nothing, x_center=nothing)
+function WaveIC(
+        us::AbstractUnitSystem, profile::Symbol; amplitude = nothing, wavelength = nothing,
+        dir = (0.6, 0.8, 0.0), B_guide = nothing, frac = nothing, wave_mode::Int = 1, right_hand::Bool = false,
+        n_ref = nothing, seed_E::Bool = false, pert::Real = 0.1, aniso::Real = 0.0,
+        gauss_width = nothing, x_center = nothing
+    )
     profile in (:lightwave, :hybridwave, :alfvenpulse, :convectionwave, :ionacousticwave) ||
         throw(ArgumentError("WaveIC: unknown profile :$profile"))
     d = Float64.(_vec3(dir))
     nd = sqrt(sum(abs2, d))
     nd > 0 || throw(ArgumentError("WaveIC: dir must be non-zero"))
-    defaults = Dict(:hybridwave => (0.02, true), :alfvenpulse => (0.02, false),
-                    :convectionwave => (0.20, false), :lightwave => (0.0, false), :ionacousticwave => (0.0, false))
+    defaults = Dict(
+        :hybridwave => (0.02, true), :alfvenpulse => (0.02, false),
+        :convectionwave => (0.2, false), :lightwave => (0.0, false), :ionacousticwave => (0.0, false)
+    )
     fdef, kick = defaults[profile]
     needs_guide = profile in (:hybridwave, :alfvenpulse, :convectionwave)
     needs_guide && B_guide === nothing && throw(ArgumentError("WaveIC(:$profile) needs B_guide"))
@@ -462,14 +494,16 @@ function WaveIC(us::AbstractUnitSystem, profile::Symbol; amplitude=nothing, wave
         n_ref === nothing && throw(ArgumentError("WaveIC(:hybridwave) needs n_ref for the Walén velocity kick"))
         walen = 1.0 / sqrt(4π * to_code(us, :number_density, n_ref))
     end
-    return WaveIC(; profile,
-                  amplitude=amplitude === nothing ? (us isa NormalizedUnits ? 1.0 : 0.0) : to_code(us, :magnetic_field, amplitude),
-                  wavelength=wavelength === nothing ? 0.0 : to_code(us, :length, wavelength),
-                  dir=d ./ nd, B_guide=B_guide === nothing ? 0.0 : to_code(us, :magnetic_field, B_guide),
-                  frac=frac === nothing ? fdef : Float64(frac), wave_mode, right_hand, walen,
-                  vel_kick=kick, seed_E, pert=Float64(pert), aniso=Float64(aniso),
-                  gauss_width=gauss_width === nothing ? 0.0 : to_code(us, :length, gauss_width),
-                  x_center=x_center === nothing ? NaN : to_code(us, :length, x_center))
+    return WaveIC(;
+        profile,
+        amplitude = amplitude === nothing ? (us isa NormalizedUnits ? 1.0 : 0.0) : to_code(us, :magnetic_field, amplitude),
+        wavelength = wavelength === nothing ? 0.0 : to_code(us, :length, wavelength),
+        dir = d ./ nd, B_guide = B_guide === nothing ? 0.0 : to_code(us, :magnetic_field, B_guide),
+        frac = frac === nothing ? fdef : Float64(frac), wave_mode, right_hand, walen,
+        vel_kick = kick, seed_E, pert = Float64(pert), aniso = Float64(aniso),
+        gauss_width = gauss_width === nothing ? 0.0 : to_code(us, :length, gauss_width),
+        x_center = x_center === nothing ? NaN : to_code(us, :length, x_center)
+    )
 end
 
 function resolve_ic(ic::WaveIC, grid)
@@ -481,7 +515,7 @@ function resolve_ic(ic::WaveIC, grid)
     end
     gw = (ic.profile === :alfvenpulse && ic.gauss_width <= 0) ? 0.25 * L[1] : ic.gauss_width
     xc = isnan(ic.x_center) ? (ic.profile === :alfvenpulse ? _domain_mid(grid)[1] : 0.0) : ic.x_center
-    return WaveIC(; (f => getfield(ic, f) for f in fieldnames(WaveIC))..., k=k, gauss_width=gw, x_center=xc)
+    return WaveIC(; (f => getfield(ic, f) for f in fieldnames(WaveIC))..., k = k, gauss_width = gw, x_center = xc)
 end
 
 ic_loads_particles(ic::WaveIC) = ic.profile !== :lightwave
@@ -597,8 +631,11 @@ function apply_beam_split!(sp::PicParticles, grid::FLEKSGrid, ic::BeamIC)
     ppc = sp.config.ppc
     npc = ppc[1] * ppc[2] * (grid.is_fake_2d ? 1 : ppc[3])
     nbeam = floor(Int, npc * ic.ratio)
-    (nbeam < 1 || nbeam >= npc) && throw(ArgumentError(
-        "BeamIC: ratio * particles-per-cell must give between 1 and npc-1 beam particles"))
+    (nbeam < 1 || nbeam >= npc) && throw(
+        ArgumentError(
+            "BeamIC: ratio * particles-per-cell must give between 1 and npc-1 beam particles"
+        )
+    )
     wb = ic.ratio * npc / nbeam
     wr = (1 - ic.ratio) * npc / (npc - nbeam)
     ub = sp.config.u_bulk
@@ -628,9 +665,9 @@ end
 # Application
 # =============================================================================
 
-_init_fields!(sim::HybridSimulation; B_fn, E_fn) = init_hybrid_fields!(sim; B_fn=B_fn, E_fn=E_fn)
-_init_fields!(sim::ImplicitPICSimulation; B_fn, E_fn) = init_implicit_fields!(sim; B_fn=B_fn, E_fn=E_fn)
-_init_fields!(sim::ExplicitPICSimulation; B_fn, E_fn) = init_explicit_fields!(sim; B_fn=B_fn, E_fn=E_fn)
+_init_fields!(sim::HybridSimulation; B_fn, E_fn) = init_hybrid_fields!(sim; B_fn = B_fn, E_fn = E_fn)
+_init_fields!(sim::ImplicitPICSimulation; B_fn, E_fn) = init_implicit_fields!(sim; B_fn = B_fn, E_fn = E_fn)
+_init_fields!(sim::ExplicitPICSimulation; B_fn, E_fn) = init_explicit_fields!(sim; B_fn = B_fn, E_fn = E_fn)
 
 """
     load_species_ic!(sp::PicParticles, grid, ic; rng=Random.default_rng(), random_pos=false)
@@ -638,8 +675,10 @@ _init_fields!(sim::ExplicitPICSimulation; B_fn, E_fn) = init_explicit_fields!(si
 Load the particles of species `sp` with the density, drift and thermal-speed profiles of
 `ic` (the IC must already be resolved with [`resolve_ic`](@ref)).
 """
-function load_species_ic!(sp::PicParticles, grid::FLEKSGrid, ic::AbstractInitialCondition;
-                          rng::AbstractRNG=Random.default_rng(), random_pos::Bool=false)
+function load_species_ic!(
+        sp::PicParticles, grid::FLEKSGrid, ic::AbstractInitialCondition;
+        rng::AbstractRNG = Random.default_rng(), random_pos::Bool = false
+    )
     cfg = sp.config
     s = sp.species_id
     dens = (x, y, z) -> begin
@@ -648,8 +687,10 @@ function load_species_ic!(sp::PicParticles, grid::FLEKSGrid, ic::AbstractInitial
     end
     ubulk = (x, y, z) -> cfg.u_bulk .+ ic_drift(ic, s, cfg, x, y, z)
     uth = (x, y, z) -> cfg.u_th .* ic_thermal_scale(ic, s, cfg, x, y, z)
-    return init_particles_maxwellian!(sp, grid; density_fn=dens, u_bulk_fn=ubulk, u_th_fn=uth,
-                                      rng=rng, random_pos=random_pos)
+    return init_particles_maxwellian!(
+        sp, grid; density_fn = dens, u_bulk_fn = ubulk, u_th_fn = uth,
+        rng = rng, random_pos = random_pos
+    )
 end
 
 """
@@ -660,29 +701,34 @@ Apply a preset initial condition to a `HybridSimulation`, `ImplicitPICSimulation
 apply a [`BeamIC`](@ref) split, then set E and B and deposit the initial moments.
 Returns the resolved IC.
 """
-function apply_initial_condition!(sim, ic::AbstractInitialCondition;
-                                  rng::AbstractRNG=Random.default_rng(), random_pos::Bool=false)
+function apply_initial_condition!(
+        sim, ic::AbstractInitialCondition;
+        rng::AbstractRNG = Random.default_rng(), random_pos::Bool = false
+    )
     grid = sim.grid
     ric = resolve_ic(ic, grid)
     if ic_loads_particles(ric)
         for sp in sim.species
-            load_species_ic!(sp, grid, ric; rng=rng, random_pos=random_pos)
+            load_species_ic!(sp, grid, ric; rng = rng, random_pos = random_pos)
         end
     end
-    _init_fields!(sim; B_fn=(x, y, z) -> last(ic_fields(ric, x, y, z)),
-                  E_fn=(x, y, z) -> first(ic_fields(ric, x, y, z)))
+    _init_fields!(
+        sim; B_fn = (x, y, z) -> last(ic_fields(ric, x, y, z)),
+        E_fn = (x, y, z) -> first(ic_fields(ric, x, y, z))
+    )
     return ric
 end
 
-function apply_initial_condition!(sim, ic::BeamIC; rng::AbstractRNG=Random.default_rng(), random_pos::Bool=false,
-                                  B_fn=(x, y, z) -> (0.0, 0.0, 0.0), E_fn=(x, y, z) -> (0.0, 0.0, 0.0))
+function apply_initial_condition!(
+        sim, ic::BeamIC; rng::AbstractRNG = Random.default_rng(), random_pos::Bool = false,
+        B_fn = (x, y, z) -> (0.0, 0.0, 0.0), E_fn = (x, y, z) -> (0.0, 0.0, 0.0)
+    )
     grid = sim.grid
     1 <= ic.species <= length(sim.species) || throw(ArgumentError("BeamIC: species index out of range"))
     for sp in sim.species
-        init_particles_maxwellian!(sp, grid; rng=rng, random_pos=random_pos)
+        init_particles_maxwellian!(sp, grid; rng = rng, random_pos = random_pos)
     end
     apply_beam_split!(sim.species[ic.species], grid, ic)
-    _init_fields!(sim; B_fn=B_fn, E_fn=E_fn)
+    _init_fields!(sim; B_fn = B_fn, E_fn = E_fn)
     return ic
 end
-

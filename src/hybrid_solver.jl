@@ -1,6 +1,6 @@
 # Hybrid-PIC Solver: Generalized Ohm's Law, RK4/SSPRK3 Faraday Advance & Subcycling
 
-const fourPI    = 4.0 * π
+const fourPI = 4.0 * π
 const invFourPI = 1.0 / (4.0 * π)
 
 """
@@ -54,44 +54,44 @@ mutable struct HybridSimulation
 end
 
 function HybridSimulation(
-    grid::FLEKSGrid,
-    species_cfgs::Vector{SpeciesConfig};
-    solver_cfg::HybridSolverConfig=HybridSolverConfig(),
-    field_bc::FieldBCConfig=FieldBCConfig(),
-    part_bc::ParticleBCConfig=ParticleBCConfig(),
-    units::AbstractUnitSystem=NormalizedUnits(),
-    intrinsic_field::Union{Nothing, IntrinsicBField}=nothing
-)
+        grid::FLEKSGrid,
+        species_cfgs::Vector{SpeciesConfig};
+        solver_cfg::HybridSolverConfig = HybridSolverConfig(),
+        field_bc::FieldBCConfig = FieldBCConfig(),
+        part_bc::ParticleBCConfig = ParticleBCConfig(),
+        units::AbstractUnitSystem = NormalizedUnits(),
+        intrinsic_field::Union{Nothing, IntrinsicBField} = nothing
+    )
     nlev = n_levels(grid)
     nspec = length(species_cfgs)
     species = [PicParticles(grid, species_cfgs[s], s) for s in 1:nspec]
 
-    center_B        = [allocate_cell_mf(grid, l, 3) for l in 0:(nlev - 1)]
-    node_B          = [allocate_node_mf(grid, l, 3) for l in 0:(nlev - 1)]
-    node_E          = [allocate_node_mf(grid, l, 3) for l in 0:(nlev - 1)]
-    node_J          = [allocate_node_mf(grid, l, 3) for l in 0:(nlev - 1)]
-    node_E_ambi     = [allocate_node_mf(grid, l, 3) for l in 0:(nlev - 1)]
-    center_Pe       = [allocate_cell_mf(grid, l, 1) for l in 0:(nlev - 1)]
+    center_B = [allocate_cell_mf(grid, l, 3) for l in 0:(nlev - 1)]
+    node_B = [allocate_node_mf(grid, l, 3) for l in 0:(nlev - 1)]
+    node_E = [allocate_node_mf(grid, l, 3) for l in 0:(nlev - 1)]
+    node_J = [allocate_node_mf(grid, l, 3) for l in 0:(nlev - 1)]
+    node_E_ambi = [allocate_node_mf(grid, l, 3) for l in 0:(nlev - 1)]
+    center_Pe = [allocate_cell_mf(grid, l, 1) for l in 0:(nlev - 1)]
     center_Pe_state = [allocate_cell_mf(grid, l, 1) for l in 0:(nlev - 1)]
-    node_rho_temp   = [allocate_node_mf(grid, l, 1) for l in 0:(nlev - 1)]
+    node_rho_temp = [allocate_node_mf(grid, l, 1) for l in 0:(nlev - 1)]
 
-    center_B_stage  = [allocate_cell_mf(grid, l, 3) for l in 0:(nlev - 1)]
-    center_B_start  = [allocate_cell_mf(grid, l, 3) for l in 0:(nlev - 1)]
-    center_B_star   = [allocate_cell_mf(grid, l, 3) for l in 0:(nlev - 1)]
-    node_E_stage    = [allocate_node_mf(grid, l, 3) for l in 0:(nlev - 1)]
-    node_B_stage    = [allocate_node_mf(grid, l, 3) for l in 0:(nlev - 1)]
-    k_stages        = [ntuple(_ -> allocate_cell_mf(grid, l, 3), 4) for l in 0:(nlev - 1)]
-    center_lap_B    = [allocate_cell_mf(grid, l, 3) for l in 0:(nlev - 1)]
-    node_hyper_E    = [allocate_node_mf(grid, l, 3) for l in 0:(nlev - 1)]
-    smooth_scratch  = [allocate_node_mf(grid, l, nMoments) for l in 0:(nlev - 1)]
+    center_B_stage = [allocate_cell_mf(grid, l, 3) for l in 0:(nlev - 1)]
+    center_B_start = [allocate_cell_mf(grid, l, 3) for l in 0:(nlev - 1)]
+    center_B_star = [allocate_cell_mf(grid, l, 3) for l in 0:(nlev - 1)]
+    node_E_stage = [allocate_node_mf(grid, l, 3) for l in 0:(nlev - 1)]
+    node_B_stage = [allocate_node_mf(grid, l, 3) for l in 0:(nlev - 1)]
+    k_stages = [ntuple(_ -> allocate_cell_mf(grid, l, 3), 4) for l in 0:(nlev - 1)]
+    center_lap_B = [allocate_cell_mf(grid, l, 3) for l in 0:(nlev - 1)]
+    node_hyper_E = [allocate_node_mf(grid, l, 3) for l in 0:(nlev - 1)]
+    smooth_scratch = [allocate_node_mf(grid, l, nMoments) for l in 0:(nlev - 1)]
 
     node_plasma = [
         [allocate_node_mf(grid, l, nMoments) for l in 0:(nlev - 1)]
-        for _ in 1:(nspec + 1)
+            for _ in 1:(nspec + 1)
     ]
     node_plasma_prev = [
         [allocate_node_mf(grid, l, nHybridMomentsComps) for l in 0:(nlev - 1)]
-        for _ in 1:(nspec + 1)
+            for _ in 1:(nspec + 1)
     ]
 
     return HybridSimulation(
@@ -114,11 +114,11 @@ end
 Evaluate electron pressure `Pe` from density `rho` matching `PicHybrid.cpp`.
 """
 @inline function polytropic_closure(
-    rho::Float64, p0::Float64, inv_rho0::Float64, gamma::Float64, Te::Float64
-)::Float64
+        rho::Float64, p0::Float64, inv_rho0::Float64, gamma::Float64, Te::Float64
+    )::Float64
     if rho <= 0.0
         return 0.0
-    elseif abs(gamma - 1.0) <= 1e-6 || inv_rho0 <= 0.0
+    elseif abs(gamma - 1.0) <= 1.0e-6 || inv_rho0 <= 0.0
         return rho * Te
     else
         return p0 * (rho * inv_rho0)^gamma
@@ -132,10 +132,10 @@ Initialize cell-centered `center_B` and node-centered `node_B`, `node_E`, deposi
 moments, seed `node_plasma_prev`, and assemble initial Ohm's law electric field `node_E`.
 """
 function init_hybrid_fields!(
-    sim::HybridSimulation;
-    B_fn::FB,
-    E_fn::FE=nothing
-) where {FB, FE}
+        sim::HybridSimulation;
+        B_fn::FB,
+        E_fn::FE = nothing
+    ) where {FB, FE}
     grid = sim.grid
     nlev = n_levels(grid)
 
@@ -157,8 +157,8 @@ function init_hybrid_fields!(
             end
         end
         apply_center_B_bc!(grid, lev, cB, sim.field_bc)
-        average_center_to_node!(cB, sim.node_B[lev + 1]; is_fake_2d=grid.is_fake_2d)
-        apply_node_B_bc!(grid, lev, sim.node_B[lev + 1], sim.field_bc; b0=sim.b0)
+        average_center_to_node!(cB, sim.node_B[lev + 1]; is_fake_2d = grid.is_fake_2d)
+        apply_node_B_bc!(grid, lev, sim.node_B[lev + 1], sim.field_bc; b0 = sim.b0)
     end
 
     # Deposit initial particle moments and seed previous-step moments
@@ -215,7 +215,7 @@ function sum_all_species_moments!(sim::HybridSimulation)
     for s in 1:nspec
         e_s = sum_moments!(
             sim.species[s], grid, sim.node_plasma[s], lorentz_node_B(sim);
-            pbc=sim.part_bc, convert_to_fluid=true
+            pbc = sim.part_bc, convert_to_fluid = true
         )
         sim.species_energy[s] = e_s
         sim.total_plasma_energy += e_s
@@ -235,8 +235,8 @@ function sum_all_species_moments!(sim::HybridSimulation)
             for _ in 1:sim.solver_cfg.n_smooth_moments
                 smooth_multifab!(
                     sim.node_plasma[itot][lev + 1], sim.smooth_scratch[lev + 1], geom;
-                    di=1, coef=sim.solver_cfg.coef_smooth_moments,
-                    is_fake_2d=grid.is_fake_2d, ndim=grid.ndim
+                    di = 1, coef = sim.solver_cfg.coef_smooth_moments,
+                    is_fake_2d = grid.is_fake_2d, ndim = grid.ndim
                 )
             end
         end
@@ -271,7 +271,7 @@ function init_electron_pressure!(sim::HybridSimulation)
 
     for lev in 0:(nlev - 1)
         AMReX.copy!(sim.node_rho_temp[lev + 1], sim.node_plasma[itot][lev + 1], 0, 0, 1, Int(AMReX.n_grow(sim.node_rho_temp[lev + 1])))
-        average_node_to_center!(sim.node_rho_temp[lev + 1], sim.center_Pe_state[lev + 1]; is_fake_2d=grid.is_fake_2d)
+        average_node_to_center!(sim.node_rho_temp[lev + 1], sim.center_Pe_state[lev + 1]; is_fake_2d = grid.is_fake_2d)
         AMReX.each_fab(sim.center_Pe_state[lev + 1]) do mfi, vbx, arr
             rx, ry, rz = AMReX.bounds(vbx)
             @inbounds for k in rz, j in ry, i in rx
@@ -311,7 +311,7 @@ function compute_ambipolar_E!(sim::HybridSimulation)
             AMReX.copy!(cPe, sim.center_Pe_state[lev + 1], 0, 0, 1, Int(AMReX.n_grow(cPe)))
         else
             AMReX.copy!(sim.node_rho_temp[lev + 1], sim.node_plasma[itot][lev + 1], 0, 0, 1, Int(AMReX.n_grow(sim.node_rho_temp[lev + 1])))
-            average_node_to_center!(sim.node_rho_temp[lev + 1], cPe; is_fake_2d=grid.is_fake_2d)
+            average_node_to_center!(sim.node_rho_temp[lev + 1], cPe; is_fake_2d = grid.is_fake_2d)
             AMReX.each_fab(cPe) do mfi, vbx, arr
                 rx, ry, rz = AMReX.bounds(vbx)
                 @inbounds for k in rz, j in ry, i in rx
@@ -323,7 +323,7 @@ function compute_ambipolar_E!(sim::HybridSimulation)
         apply_pe_zero_gradient_bc!(grid, lev, cPe)
 
         nE_ambi = sim.node_E_ambi[lev + 1]
-        grad_center_to_node!(cPe, nE_ambi, inv_cell_size(grid, lev); is_fake_2d=grid.is_fake_2d)
+        grad_center_to_node!(cPe, nE_ambi, inv_cell_size(grid, lev); is_fake_2d = grid.is_fake_2d)
 
         mom_mf = sim.node_plasma[itot][lev + 1]
         AMReX.each_fab(nE_ambi) do mfi, vbx, arr_e
@@ -358,9 +358,9 @@ Evaluate the Generalized Ohm's Law at node centers:
 matching `Pic::assemble_ohm_E` in `PicHybrid.cpp`.
 """
 function assemble_ohm_E!(
-    sim::HybridSimulation, B_in::AMReX.JlMultiFab, E_out::AMReX.JlMultiFab,
-    lev::Int, hstep::Float64, include_ambi::Bool=true
-)
+        sim::HybridSimulation, B_in::AMReX.JlMultiFab, E_out::AMReX.JlMultiFab,
+        lev::Int, hstep::Float64, include_ambi::Bool = true
+    )
     grid = sim.grid
     cfg = sim.solver_cfg
     geom = geometry(grid, lev)
@@ -370,14 +370,14 @@ function assemble_ohm_E!(
 
     # 1. Node-centered current J = (1 / 4π) * curl(B)
     nJ = sim.node_J[lev + 1]
-    curl_center_to_node!(B_in, nJ, inv_dx; is_fake_2d=is_fake_2d)
+    curl_center_to_node!(B_in, nJ, inv_dx; is_fake_2d = is_fake_2d)
     AMReX.scale!(nJ, invFourPI)
     AMReX.fill_boundary!(nJ, geom)
 
     # 2. Node-centered B = average_center_to_node(B_in)
     nB = sim.node_B_stage[lev + 1]
-    average_center_to_node!(B_in, nB; is_fake_2d=is_fake_2d)
-    apply_node_B_bc!(grid, lev, nB, sim.field_bc; b0=sim.b0)
+    average_center_to_node!(B_in, nB; is_fake_2d = is_fake_2d)
+    apply_node_B_bc!(grid, lev, nB, sim.field_bc; b0 = sim.b0)
     # Lorentz-force terms (u x B, J x B) use the total field B1 + B0
     if sim.b0 !== nothing
         AMReX.plus!(nB, sim.b0.node_B0[lev + 1], 0, 0, 3, Int(AMReX.n_grow(nB)))
@@ -402,10 +402,10 @@ function assemble_ohm_E!(
     upwind_dirs = (dom_nx > 1, dom_ny > 1, !is_fake_2d && dom_nz > 1)
 
     AMReX.each_fab(E_out) do mfi, vbx, arr_E
-        arr_J    = AMReX.array4(nJ, mfi)
-        arr_B    = AMReX.array4(nB, mfi)
-        arr_Bin  = AMReX.array4(B_in, mfi)
-        arr_cur  = AMReX.array4(mom_cur_mf, mfi)
+        arr_J = AMReX.array4(nJ, mfi)
+        arr_B = AMReX.array4(nB, mfi)
+        arr_Bin = AMReX.array4(B_in, mfi)
+        arr_cur = AMReX.array4(mom_cur_mf, mfi)
         arr_prev = AMReX.array4(mom_prev_mf, mfi)
         arr_ambi = AMReX.array4(ambi_mf, mfi)
         rx, ry, rz = AMReX.bounds(vbx)
@@ -474,7 +474,7 @@ function assemble_ohm_E!(
                 # X-direction jump across node i (between i-1 and i)
                 if upwind_dirs[1]
                     a_x = cfg.upwind_fixed_speed > 0.0 ? cfg.upwind_fixed_speed :
-                          (abs(uex) + c_fast + cfg.upwind_whistler_coef * 0.25 * b_abs * inv_rho_eff * inv_dx[1])
+                        (abs(uex) + c_fast + cfg.upwind_whistler_coef * 0.25 * b_abs * inv_rho_eff * inv_dx[1])
                     half_ax = 0.5 * a_x
                     # Average face jump over transverse cells (j-1, j) and (k-1, k)
                     jy_sum = 0.0
@@ -485,10 +485,10 @@ function assemble_ohm_E!(
                         jj = j + dj
                         kk = k + dk
                         for c in (2, 3)
-                            bm2 = arr_Bin[i-2, jj, kk, c]
-                            bm1 = arr_Bin[i-1, jj, kk, c]
-                            b0  = arr_Bin[i,   jj, kk, c]
-                            bp1 = arr_Bin[i+1, jj, kk, c]
+                            bm2 = arr_Bin[i - 2, jj, kk, c]
+                            bm1 = arr_Bin[i - 1, jj, kk, c]
+                            b0 = arr_Bin[i, jj, kk, c]
+                            bp1 = arr_Bin[i + 1, jj, kk, c]
                             sL = muscl_slope(lim_type, bm1 - bm2, b0 - bm1)
                             sR = muscl_slope(lim_type, b0 - bm1, bp1 - b0)
                             jmp = (b0 - 0.5 * sR) - (bm1 + 0.5 * sL)
@@ -508,7 +508,7 @@ function assemble_ohm_E!(
                 # Y-direction jump across node j (between j-1 and j)
                 if upwind_dirs[2]
                     a_y = cfg.upwind_fixed_speed > 0.0 ? cfg.upwind_fixed_speed :
-                          (abs(uey) + c_fast + cfg.upwind_whistler_coef * 0.25 * b_abs * inv_rho_eff * inv_dx[2])
+                        (abs(uey) + c_fast + cfg.upwind_whistler_coef * 0.25 * b_abs * inv_rho_eff * inv_dx[2])
                     half_ay = 0.5 * a_y
                     jx_sum = 0.0
                     jz_sum = 0.0
@@ -518,10 +518,10 @@ function assemble_ohm_E!(
                         ii = i + di
                         kk = k + dk
                         for c in (1, 3)
-                            bm2 = arr_Bin[ii, j-2, kk, c]
-                            bm1 = arr_Bin[ii, j-1, kk, c]
-                            b0  = arr_Bin[ii, j,   kk, c]
-                            bp1 = arr_Bin[ii, j+1, kk, c]
+                            bm2 = arr_Bin[ii, j - 2, kk, c]
+                            bm1 = arr_Bin[ii, j - 1, kk, c]
+                            b0 = arr_Bin[ii, j, kk, c]
+                            bp1 = arr_Bin[ii, j + 1, kk, c]
                             sL = muscl_slope(lim_type, bm1 - bm2, b0 - bm1)
                             sR = muscl_slope(lim_type, b0 - bm1, bp1 - b0)
                             jmp = (b0 - 0.5 * sR) - (bm1 + 0.5 * sL)
@@ -549,11 +549,11 @@ function assemble_ohm_E!(
     if cfg.eta_hyper > 0.0
         lap_B = sim.center_lap_B[lev + 1]
         hyp_E = sim.node_hyper_E[lev + 1]
-        lap_center_to_center!(B_in, lap_B, inv_dx; is_fake_2d=is_fake_2d)
+        lap_center_to_center!(B_in, lap_B, inv_dx; is_fake_2d = is_fake_2d)
         AMReX.fill_boundary!(lap_B, geom)
         apply_fake2d_k_clamp!(lap_B, is_fake_2d)
 
-        curl_center_to_node!(lap_B, hyp_E, inv_dx; is_fake_2d=is_fake_2d)
+        curl_center_to_node!(lap_B, hyp_E, inv_dx; is_fake_2d = is_fake_2d)
         AMReX.fill_boundary!(hyp_E, geom)
         f_global = cfg.eta_hyper * invFourPI
         AMReX.saxpy!(E_out, -f_global, hyp_E, 0, 0, 3, 0)
@@ -570,9 +570,9 @@ end
 Assemble `node_E_stage` from `B_in` on all levels and compute `k_stages[lev+1][stage_idx] = curl(node_E_stage)`.
 """
 function faraday_stage_rhs!(
-    sim::HybridSimulation, B_in::AbstractVector{<:AMReX.JlMultiFab},
-    stage_idx::Int, hstep::Float64, include_ambi::Bool
-)
+        sim::HybridSimulation, B_in::AbstractVector{<:AMReX.JlMultiFab},
+        stage_idx::Int, hstep::Float64, include_ambi::Bool
+    )
     grid = sim.grid
     nlev = n_levels(grid)
     for lev in 0:(nlev - 1)
@@ -583,7 +583,7 @@ function faraday_stage_rhs!(
             sim.node_E_stage[lev + 1],
             sim.k_stages[lev + 1][stage_idx],
             inv_cell_size(grid, lev);
-            is_fake_2d=grid.is_fake_2d
+            is_fake_2d = grid.is_fake_2d
         )
     end
     return nothing
@@ -609,7 +609,7 @@ function update_B_hybrid!(sim::HybridSimulation, dt::Float64)
     ambi_in_stages = cfg.electron_temperature > 0.0
 
     for lev in 0:(nlev - 1)
-        apply_center_B_bc!(grid, lev, sim.center_B[lev + 1], sim.field_bc; time=sim.time)
+        apply_center_B_bc!(grid, lev, sim.center_B[lev + 1], sim.field_bc; time = sim.time)
     end
 
     compute_ambipolar_E!(sim)
@@ -618,8 +618,8 @@ function update_B_hybrid!(sim::HybridSimulation, dt::Float64)
         g = sub * inv_sub
         t_sub = sim.time + sub * sub_dt
         h_start = use_pc ? g : 0.5
-        h_half  = use_pc ? (g + 0.5 * inv_sub) : 0.5
-        h_end   = use_pc ? (g + inv_sub) : 0.5
+        h_half = use_pc ? (g + 0.5 * inv_sub) : 0.5
+        h_end = use_pc ? (g + inv_sub) : 0.5
 
         if cfg.use_rk4
             c_stage = (0.5, 0.5, 1.0)
@@ -636,7 +636,7 @@ function update_B_hybrid!(sim::HybridSimulation, dt::Float64)
                         -c_stage[s] * sub_dt, sim.k_stages[lev + 1][s], 0,
                         0, 3, 0
                     )
-                    apply_center_B_bc!(grid, lev, sim.center_B_stage[lev + 1], sim.field_bc; time=t_st)
+                    apply_center_B_bc!(grid, lev, sim.center_B_stage[lev + 1], sim.field_bc; time = t_st)
                 end
             end
 
@@ -652,7 +652,7 @@ function update_B_hybrid!(sim::HybridSimulation, dt::Float64)
                 AMReX.saxpy!(cB, dt_third, ks[2], 0, 0, 3, 0)
                 AMReX.saxpy!(cB, dt_third, ks[3], 0, 0, 3, 0)
                 AMReX.saxpy!(cB, dt_sixth, ks[4], 0, 0, 3, 0)
-                apply_center_B_bc!(grid, lev, cB, sim.field_bc; time=t_end)
+                apply_center_B_bc!(grid, lev, cB, sim.field_bc; time = t_end)
             end
         else
             # 3-stage Shu-Osher SSPRK3
@@ -669,7 +669,7 @@ function update_B_hybrid!(sim::HybridSimulation, dt::Float64)
                     -sub_dt, sim.k_stages[lev + 1][1], 0,
                     0, 3, 0
                 )
-                apply_center_B_bc!(grid, lev, sim.center_B_stage[lev + 1], sim.field_bc; time=(t_sub + sub_dt))
+                apply_center_B_bc!(grid, lev, sim.center_B_stage[lev + 1], sim.field_bc; time = (t_sub + sub_dt))
             end
 
             # Stage 2: B2 = 3/4 B_n + 1/4 (B1 - sub_dt * curl(E(B1)))
@@ -682,7 +682,7 @@ function update_B_hybrid!(sim::HybridSimulation, dt::Float64)
                     0, 3, 0
                 )
                 AMReX.saxpy!(sim.center_B_stage[lev + 1], -0.25 * sub_dt, sim.k_stages[lev + 1][2], 0, 0, 3, 0)
-                apply_center_B_bc!(grid, lev, sim.center_B_stage[lev + 1], sim.field_bc; time=(t_sub + 0.5 * sub_dt))
+                apply_center_B_bc!(grid, lev, sim.center_B_stage[lev + 1], sim.field_bc; time = (t_sub + 0.5 * sub_dt))
             end
 
             # Stage 3: B^{n+1} = 1/3 B_n + 2/3 (B2 - sub_dt * curl(E(B2)))
@@ -695,15 +695,15 @@ function update_B_hybrid!(sim::HybridSimulation, dt::Float64)
                     0, 3, 0
                 )
                 AMReX.saxpy!(sim.center_B[lev + 1], (-2.0 / 3.0) * sub_dt, sim.k_stages[lev + 1][3], 0, 0, 3, 0)
-                apply_center_B_bc!(grid, lev, sim.center_B[lev + 1], sim.field_bc; time=(t_sub + sub_dt))
+                apply_center_B_bc!(grid, lev, sim.center_B[lev + 1], sim.field_bc; time = (t_sub + sub_dt))
             end
         end
     end
 
     # Sync node_B and assemble E^{n+1}
     for lev in 0:(nlev - 1)
-        average_center_to_node!(sim.center_B[lev + 1], sim.node_B[lev + 1]; is_fake_2d=grid.is_fake_2d)
-        apply_node_B_bc!(grid, lev, sim.node_B[lev + 1], sim.field_bc; b0=sim.b0)
+        average_center_to_node!(sim.center_B[lev + 1], sim.node_B[lev + 1]; is_fake_2d = grid.is_fake_2d)
+        apply_node_B_bc!(grid, lev, sim.node_B[lev + 1], sim.field_bc; b0 = sim.b0)
         assemble_ohm_E!(sim, sim.center_B[lev + 1], sim.node_E[lev + 1], lev, 1.0, true)
 
         if cfg.smooth_E && cfg.n_smooth_E > 0
@@ -711,7 +711,7 @@ function update_B_hybrid!(sim::HybridSimulation, dt::Float64)
             for ic in 1:cfg.n_smooth_E
                 smooth_multifab!(
                     sim.node_E[lev + 1], sim.node_E_stage[lev + 1], geom;
-                    di=(ic % 2 + 1), coef=0.5, is_fake_2d=grid.is_fake_2d, ndim=grid.ndim
+                    di = (ic % 2 + 1), coef = 0.5, is_fake_2d = grid.is_fake_2d, ndim = grid.ndim
                 )
             end
             apply_node_E_bc!(grid, lev, sim.node_E[lev + 1], sim.field_bc)
@@ -737,7 +737,7 @@ function step_hybrid!(sim::HybridSimulation, dt::Float64)
             # 1. Push particles (v^{n-1/2} -> v^{n+1/2}, x^n -> x^{n+1}) using E^n, B^n
             @timeit sim.timer "push_particles!" begin
                 for sp in sim.species
-                    push_particles!(sp, grid, sim.node_E, lorentz_node_B(sim), dt; push_stage=0, pbc=sim.part_bc)
+                    push_particles!(sp, grid, sim.node_E, lorentz_node_B(sim), dt; push_stage = 0, pbc = sim.part_bc)
                 end
             end
 
@@ -765,7 +765,7 @@ function step_hybrid!(sim::HybridSimulation, dt::Float64)
             # 2. Predictor particle push with (E^n, B^n)
             @timeit sim.timer "push_particles!" begin
                 for sp in sim.species
-                    push_particles!(sp, grid, sim.node_E, lorentz_node_B(sim), dt; push_stage=1, pbc=sim.part_bc)
+                    push_particles!(sp, grid, sim.node_E, lorentz_node_B(sim), dt; push_stage = 1, pbc = sim.part_bc)
                 end
             end
             @timeit sim.timer "sum_all_species_moments!" begin
@@ -787,15 +787,15 @@ function step_hybrid!(sim::HybridSimulation, dt::Float64)
                     0.5, sim.center_B_stage[lev + 1], 0,
                     0, 3, Int(AMReX.n_grow(sim.center_B[lev + 1]))
                 )
-                average_center_to_node!(sim.center_B[lev + 1], sim.node_B[lev + 1]; is_fake_2d=grid.is_fake_2d)
-                apply_node_B_bc!(grid, lev, sim.node_B[lev + 1], sim.field_bc; b0=sim.b0)
+                average_center_to_node!(sim.center_B[lev + 1], sim.node_B[lev + 1]; is_fake_2d = grid.is_fake_2d)
+                apply_node_B_bc!(grid, lev, sim.node_B[lev + 1], sim.field_bc; b0 = sim.b0)
             end
 
             # 5. Restore particles to t^n and execute corrector push with midpoint fields
             @timeit sim.timer "push_particles!" begin
                 for sp in sim.species
                     restore_particles_from_pc!(sp, grid)
-                    push_particles!(sp, grid, sim.node_E, lorentz_node_B(sim), dt; push_stage=1, pbc=sim.part_bc)
+                    push_particles!(sp, grid, sim.node_E, lorentz_node_B(sim), dt; push_stage = 1, pbc = sim.part_bc)
                 end
             end
             @timeit sim.timer "sum_all_species_moments!" begin

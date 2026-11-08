@@ -17,7 +17,7 @@ mutable struct FLEKSGrid
     refine_shapes::Vector{AbstractGeoShape}
 end
 
-function FLEKSGrid(cfg::GridConfig; refine_shapes::Vector{AbstractGeoShape}=AbstractGeoShape[])
+function FLEKSGrid(cfg::GridConfig; refine_shapes::Vector{AbstractGeoShape} = AbstractGeoShape[])
     nx, ny, nz = cfg.n_cells
     is_fake_2d = (nz == 1)
     ndim = is_fake_2d ? (ny == 1 ? 1 : 2) : 3
@@ -33,11 +33,11 @@ function FLEKSGrid(cfg::GridConfig; refine_shapes::Vector{AbstractGeoShape}=Abst
 
     amr = AMReX.AmrCore(
         rb, cfg.n_cells;
-        max_level=cfg.max_level,
-        coord=0,
-        is_periodic=cfg.is_periodic,
-        max_grid_size=mgs,
-        blocking_factor=(bfx, bfy, bfz)
+        max_level = cfg.max_level,
+        coord = 0,
+        is_periodic = cfg.is_periodic,
+        max_grid_size = mgs,
+        blocking_factor = (bfx, bfy, bfz)
     )
 
     for s in refine_shapes
@@ -45,8 +45,10 @@ function FLEKSGrid(cfg::GridConfig; refine_shapes::Vector{AbstractGeoShape}=Abst
             AMReX.add_tag_box!(amr, s.lo[1], s.lo[2], s.lo[3], s.hi[1], s.hi[2], s.hi[3])
         elseif s isa SphereShape
             r = s.radius
-            AMReX.add_tag_box!(amr, s.center[1]-r, s.center[2]-r, s.center[3]-r,
-                                    s.center[1]+r, s.center[2]+r, s.center[3]+r)
+            AMReX.add_tag_box!(
+                amr, s.center[1] - r, s.center[2] - r, s.center[3] - r,
+                s.center[1] + r, s.center[2] + r, s.center[3] + r
+            )
         end
     end
     AMReX.init_from_scratch!(amr, 0.0)
@@ -62,43 +64,43 @@ end
 
 @inline AMReX.finest_level(g::FLEKSGrid)::Int = Int(AMReX.finest_level(g.amr))
 @inline n_levels(g::FLEKSGrid)::Int = AMReX.finest_level(g) + 1
-@inline AMReX.geometry(g::FLEKSGrid, lev::Int=0) = AMReX.geometry(g.amr, Int32(lev))
-@inline AMReX.box_array(g::FLEKSGrid, lev::Int=0) = AMReX.box_array(g.amr, Int32(lev))
-@inline AMReX.node_box_array(g::FLEKSGrid, lev::Int=0) = AMReX.nodal_box_array(AMReX.box_array(g, lev))
-@inline AMReX.dist_map(g::FLEKSGrid, lev::Int=0) = AMReX.dist_map(g.amr, Int32(lev))
-@inline AMReX.cell_size(g::FLEKSGrid, lev::Int=0) = AMReX.cell_sizes(AMReX.geometry(g, lev))
-@inline AMReX.inv_cell_size(g::FLEKSGrid, lev::Int=0) = AMReX.inv_cell_sizes(AMReX.geometry(g, lev))
-@inline AMReX.prob_lo(g::FLEKSGrid, lev::Int=0) = AMReX.prob_lo_tuple(AMReX.geometry(g, lev))
-@inline AMReX.prob_hi(g::FLEKSGrid, lev::Int=0) = AMReX.prob_hi_tuple(AMReX.geometry(g, lev))
+@inline AMReX.geometry(g::FLEKSGrid, lev::Int = 0) = AMReX.geometry(g.amr, Int32(lev))
+@inline AMReX.box_array(g::FLEKSGrid, lev::Int = 0) = AMReX.box_array(g.amr, Int32(lev))
+@inline AMReX.node_box_array(g::FLEKSGrid, lev::Int = 0) = AMReX.nodal_box_array(AMReX.box_array(g, lev))
+@inline AMReX.dist_map(g::FLEKSGrid, lev::Int = 0) = AMReX.dist_map(g.amr, Int32(lev))
+@inline AMReX.cell_size(g::FLEKSGrid, lev::Int = 0) = AMReX.cell_sizes(AMReX.geometry(g, lev))
+@inline AMReX.inv_cell_size(g::FLEKSGrid, lev::Int = 0) = AMReX.inv_cell_sizes(AMReX.geometry(g, lev))
+@inline AMReX.prob_lo(g::FLEKSGrid, lev::Int = 0) = AMReX.prob_lo_tuple(AMReX.geometry(g, lev))
+@inline AMReX.prob_hi(g::FLEKSGrid, lev::Int = 0) = AMReX.prob_hi_tuple(AMReX.geometry(g, lev))
 
-@inline function cell_volume(g::FLEKSGrid, lev::Int=0)::Float64
+@inline function cell_volume(g::FLEKSGrid, lev::Int = 0)::Float64
     dx = cell_size(g, lev)
     return g.is_fake_2d ? (dx[1] * dx[2]) : (dx[1] * dx[2] * dx[3])
 end
 
-@inline function inv_cell_volume(g::FLEKSGrid, lev::Int=0)::Float64
+@inline function inv_cell_volume(g::FLEKSGrid, lev::Int = 0)::Float64
     return 1.0 / cell_volume(g, lev)
 end
 
-function allocate_cell_mf(g::FLEKSGrid, lev::Int, ncomp::Int, nghost::Int=g.config.n_ghost; init_val::Float64=0.0)::AMReX.JlMultiFabAllocated
+function allocate_cell_mf(g::FLEKSGrid, lev::Int, ncomp::Int, nghost::Int = g.config.n_ghost; init_val::Float64 = 0.0)::AMReX.JlMultiFabAllocated
     mf = AMReX.MultiFab(box_array(g, lev), dist_map(g, lev), ncomp, nghost)
     AMReX.set_val!(mf, init_val)
     return mf
 end
 
-function allocate_node_mf(g::FLEKSGrid, lev::Int, ncomp::Int, nghost::Int=g.config.n_ghost; init_val::Float64=0.0)::AMReX.JlMultiFabAllocated
+function allocate_node_mf(g::FLEKSGrid, lev::Int, ncomp::Int, nghost::Int = g.config.n_ghost; init_val::Float64 = 0.0)::AMReX.JlMultiFabAllocated
     mf = AMReX.MultiFab(node_box_array(g, lev), dist_map(g, lev), ncomp, nghost)
     AMReX.set_val!(mf, init_val)
     return mf
 end
 
-function allocate_cell_imf(g::FLEKSGrid, lev::Int, ncomp::Int, nghost::Int=g.config.n_ghost; init_val::Int32=Int32(0))::AMReX.JliMultiFabAllocated
+function allocate_cell_imf(g::FLEKSGrid, lev::Int, ncomp::Int, nghost::Int = g.config.n_ghost; init_val::Int32 = Int32(0))::AMReX.JliMultiFabAllocated
     imf = AMReX.iMultiFab(box_array(g, lev), dist_map(g, lev), ncomp, nghost)
     AMReX.set_val!(imf, init_val)
     return imf
 end
 
-function allocate_node_imf(g::FLEKSGrid, lev::Int, ncomp::Int, nghost::Int=g.config.n_ghost; init_val::Int32=Int32(0))::AMReX.JliMultiFabAllocated
+function allocate_node_imf(g::FLEKSGrid, lev::Int, ncomp::Int, nghost::Int = g.config.n_ghost; init_val::Int32 = Int32(0))::AMReX.JliMultiFabAllocated
     imf = AMReX.iMultiFab(node_box_array(g, lev), dist_map(g, lev), ncomp, nghost)
     AMReX.set_val!(imf, init_val)
     return imf
@@ -159,22 +161,22 @@ function update_cell_status!(g::FLEKSGrid, lev::Int)
         for k in frz, j in fry, i in frx
             st = arr[i, j, k, 1]
             in_valid = (i >= vlo[1] && i <= vhi[1]) &&
-                       (j >= vlo[2] && j <= vhi[2]) &&
-                       (k >= vlo[3] && k <= vhi[3])
+                (j >= vlo[2] && j <= vhi[2]) &&
+                (k >= vlo[3] && k <= vhi[3])
             if !in_valid
                 st = Bit.remove_owner(st)
             end
 
             is_dom_bny = (!is_per[1] && (i < dlo[1] || i > dhi[1])) ||
-                         (!is_per[2] && (j < dlo[2] || j > dhi[2])) ||
-                         (!g.is_fake_2d && !is_per[3] && (k < dlo[3] || k > dhi[3]))
+                (!is_per[2] && (j < dlo[2] || j > dhi[2])) ||
+                (!g.is_fake_2d && !is_per[3] && (k < dlo[3] || k > dhi[3]))
             if is_dom_bny
                 st = Bit.set_domain_boundary(st)
                 st = Bit.set_lev_boundary(st)
             else
                 is_dom_edge = (!is_per[1] && (i == dlo[1] || i == dhi[1])) ||
-                              (!is_per[2] && (j == dlo[2] || j == dhi[2])) ||
-                              (!g.is_fake_2d && !is_per[3] && (k == dlo[3] || k == dhi[3]))
+                    (!is_per[2] && (j == dlo[2] || j == dhi[2])) ||
+                    (!g.is_fake_2d && !is_per[3] && (k == dlo[3] || k == dhi[3]))
                 if is_dom_edge
                     st = Bit.set_domain_edge(st)
                 end
@@ -254,27 +256,27 @@ function update_node_status!(g::FLEKSGrid, lev::Int)
         for k in frz, j in fry, i in frx
             st = arr[i, j, k, 1]
             in_valid = (i >= vlo[1] && i <= vhi[1]) &&
-                       (j >= vlo[2] && j <= vhi[2]) &&
-                       (k >= vlo[3] && k <= vhi[3])
+                (j >= vlo[2] && j <= vhi[2]) &&
+                (k >= vlo[3] && k <= vhi[3])
             is_unique_owner = in_valid &&
-                              !(is_per[1] && i == dhi[1]) &&
-                              !(is_per[2] && j == dhi[2]) &&
-                              !(g.is_fake_2d && k > dlo[3]) &&
-                              !(!g.is_fake_2d && is_per[3] && k == dhi[3])
+                !(is_per[1] && i == dhi[1]) &&
+                !(is_per[2] && j == dhi[2]) &&
+                !(g.is_fake_2d && k > dlo[3]) &&
+                !(!g.is_fake_2d && is_per[3] && k == dhi[3])
             if !is_unique_owner
                 st = Bit.remove_owner(st)
             end
 
             is_dom_bny = (!is_per[1] && (i < dlo[1] || i > dhi[1])) ||
-                         (!is_per[2] && (j < dlo[2] || j > dhi[2])) ||
-                         (!g.is_fake_2d && !is_per[3] && (k < dlo[3] || k > dhi[3]))
+                (!is_per[2] && (j < dlo[2] || j > dhi[2])) ||
+                (!g.is_fake_2d && !is_per[3] && (k < dlo[3] || k > dhi[3]))
             if is_dom_bny
                 st = Bit.set_domain_boundary(st)
                 st = Bit.set_lev_boundary(st)
             else
                 is_dom_edge = (!is_per[1] && (i == dlo[1] || i == dhi[1])) ||
-                              (!is_per[2] && (j == dlo[2] || j == dhi[2])) ||
-                              (!g.is_fake_2d && !is_per[3] && (k == dlo[3] || k == dhi[3]))
+                    (!is_per[2] && (j == dlo[2] || j == dhi[2])) ||
+                    (!g.is_fake_2d && !is_per[3] && (k == dlo[3] || k == dhi[3]))
                 if is_dom_edge
                     st = Bit.set_domain_edge(st)
                 end

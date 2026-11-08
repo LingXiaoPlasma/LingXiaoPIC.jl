@@ -14,36 +14,36 @@
     let
         @testset "body: BODY_LINETIED, BODY_CONDUCTING & BODY_INSULATING field boundary modes" begin
             cfg = GridConfig(
-                n_cells=(24, 24, 1),
-                prob_lo=(-1.5, -1.5, 0.0),
-                prob_hi=(1.5, 1.5, 1.0),
-                is_periodic=(true, true, true),
-                use_body=true,
-                body_center=(0.0, 0.0, 0.0),
-                body_radius=0.45
+                n_cells = (24, 24, 1),
+                prob_lo = (-1.5, -1.5, 0.0),
+                prob_hi = (1.5, 1.5, 1.0),
+                is_periodic = (true, true, true),
+                use_body = true,
+                body_center = (0.0, 0.0, 0.0),
+                body_radius = 0.45
             )
             grid = FLEKSGrid(cfg)
             B_bg = (0.0, 0.15, 1.0)
 
             for mode in (BODY_LINETIED, BODY_CONDUCTING, BODY_INSULATING)
                 fbc = FieldBCConfig(
-                    body_mode=mode,
-                    B_body=B_bg
+                    body_mode = mode,
+                    B_body = B_bg
                 )
                 sp_cfg = SpeciesConfig(
-                    name="protons", charge=1.0, mass=1.0,
-                    ppc=(2, 2, 1), density=1.0,
-                    u_bulk=(0.2, 0.0, 0.0), u_th=(0.05, 0.05, 0.05),
-                    quiet_start=true
+                    name = "protons", charge = 1.0, mass = 1.0,
+                    ppc = (2, 2, 1), density = 1.0,
+                    u_bulk = (0.2, 0.0, 0.0), u_th = (0.05, 0.05, 0.05),
+                    quiet_start = true
                 )
                 sim = HybridSimulation(
                     grid, [sp_cfg];
-                    solver_cfg=HybridSolverConfig(use_rk4=true, n_subcycle=2, use_upwind=true, upwind_limiter_theta=0.0),
-                    field_bc=fbc,
-                    part_bc=ParticleBCConfig(absorb_at_body=true)
+                    solver_cfg = HybridSolverConfig(use_rk4 = true, n_subcycle = 2, use_upwind = true, upwind_limiter_theta = 0.0),
+                    field_bc = fbc,
+                    part_bc = ParticleBCConfig(absorb_at_body = true)
                 )
-                init_particles_maxwellian!(sim.species[1], grid; rng=MersenneTwister(1001))
-                init_hybrid_fields!(sim; B_fn=(x, y, z) -> B_bg)
+                init_particles_maxwellian!(sim.species[1], grid; rng = MersenneTwister(1001))
+                init_hybrid_fields!(sim; B_fn = (x, y, z) -> B_bg)
 
                 for _ in 1:8
                     step_hybrid!(sim, 0.02)
@@ -67,9 +67,9 @@
                         rx, ry, rz = AMReX.bounds(vbx)
                         for k in rz, j in ry, i in rx
                             if Bit.is_body(cs_arr[i, j, k, 1])
-                                @test isapprox(b_arr[i, j, k, 1], B_bg[1]; atol=1e-14)
-                                @test isapprox(b_arr[i, j, k, 2], B_bg[2]; atol=1e-14)
-                                @test isapprox(b_arr[i, j, k, 3], B_bg[3]; atol=1e-14)
+                                @test isapprox(b_arr[i, j, k, 1], B_bg[1]; atol = 1.0e-14)
+                                @test isapprox(b_arr[i, j, k, 2], B_bg[2]; atol = 1.0e-14)
+                                @test isapprox(b_arr[i, j, k, 3], B_bg[3]; atol = 1.0e-14)
                             end
                         end
                     end
@@ -95,31 +95,31 @@
 
         @testset "body_rarefaction: Absorbing vs specularly reflecting spherical obstacle & wake cavity" begin
             cfg = GridConfig(
-                n_cells=(24, 24, 1),
-                prob_lo=(-1.5, -1.5, 0.0),
-                prob_hi=(1.5, 1.5, 1.0),
-                is_periodic=(true, true, true),
-                use_body=true,
-                body_center=(0.0, 0.0, 0.0),
-                body_radius=0.45
+                n_cells = (24, 24, 1),
+                prob_lo = (-1.5, -1.5, 0.0),
+                prob_hi = (1.5, 1.5, 1.0),
+                is_periodic = (true, true, true),
+                use_body = true,
+                body_center = (0.0, 0.0, 0.0),
+                body_radius = 0.45
             )
             grid = FLEKSGrid(cfg)
 
             # 1. Absorbing lunar-like obstacle in streaming solar wind -> downstream wake cavity
             sp_cfg = SpeciesConfig(
-                name="solar_wind", charge=1.0, mass=1.0,
-                ppc=(2, 2, 1), density=1.0,
-                u_bulk=(0.5, 0.0, 0.0), u_th=(0.05, 0.05, 0.05),
-                quiet_start=true
+                name = "solar_wind", charge = 1.0, mass = 1.0,
+                ppc = (2, 2, 1), density = 1.0,
+                u_bulk = (0.5, 0.0, 0.0), u_th = (0.05, 0.05, 0.05),
+                quiet_start = true
             )
             sim_abs = HybridSimulation(
                 grid, [sp_cfg];
-                solver_cfg=HybridSolverConfig(use_rk4=true, n_subcycle=2, use_upwind=true, upwind_limiter_theta=0.0),
-                field_bc=FieldBCConfig(body_mode=BODY_INSULATING, B_body=(0.0, 0.0, 1.0)),
-                part_bc=ParticleBCConfig(absorb_at_body=true)
+                solver_cfg = HybridSolverConfig(use_rk4 = true, n_subcycle = 2, use_upwind = true, upwind_limiter_theta = 0.0),
+                field_bc = FieldBCConfig(body_mode = BODY_INSULATING, B_body = (0.0, 0.0, 1.0)),
+                part_bc = ParticleBCConfig(absorb_at_body = true)
             )
-            n_outside = init_particles_maxwellian!(sim_abs.species[1], grid; rng=MersenneTwister(1002))
-            init_hybrid_fields!(sim_abs; B_fn=(x, y, z) -> (0.0, 0.0, 1.0))
+            n_outside = init_particles_maxwellian!(sim_abs.species[1], grid; rng = MersenneTwister(1002))
+            init_hybrid_fields!(sim_abs; B_fn = (x, y, z) -> (0.0, 0.0, 1.0))
 
             for _ in 1:12
                 step_hybrid!(sim_abs, 0.04)
@@ -155,18 +155,18 @@
 
             # 2. Specularly reflecting spherical obstacle (absorb_at_body=false)
             sp_ref = PicParticles(grid, sp_cfg, 1)
-            n_ref_0 = init_particles_maxwellian!(sp_ref, grid; rng=MersenneTwister(1003))
+            n_ref_0 = init_particles_maxwellian!(sp_ref, grid; rng = MersenneTwister(1003))
             inv_ref_0 = total_particle_invariants(sp_ref, grid)
 
-            node_E0 = [allocate_node_mf(grid, 0, 3; init_val=0.0)]
-            node_B0 = [allocate_node_mf(grid, 0, 3; init_val=0.0)]
-            pbc_sphere_ref = ParticleBCConfig(absorb_at_body=false)
+            node_E0 = [allocate_node_mf(grid, 0, 3; init_val = 0.0)]
+            node_B0 = [allocate_node_mf(grid, 0, 3; init_val = 0.0)]
+            pbc_sphere_ref = ParticleBCConfig(absorb_at_body = false)
             for _ in 1:10
-                push_particles!(sp_ref, grid, node_E0, node_B0, 0.05; pbc=pbc_sphere_ref)
+                push_particles!(sp_ref, grid, node_E0, node_B0, 0.05; pbc = pbc_sphere_ref)
             end
             inv_ref_1 = total_particle_invariants(sp_ref, grid)
             @test AMReX.total_number_of_particles(sp_ref.pc) == n_ref_0
-            @test isapprox(inv_ref_1.ke, inv_ref_0.ke; rtol=1e-13)
+            @test isapprox(inv_ref_1.ke, inv_ref_0.ke; rtol = 1.0e-13)
         end
     end
 end

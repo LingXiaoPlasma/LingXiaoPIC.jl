@@ -25,11 +25,11 @@ for script in DEMO_SCRIPTS
         joinpath(EXAMPLES_DIR, script),
         EXAMPLES_OUT;
         documenter = true,
-        credit     = false,
+        credit = false,
     )
 end
 
-DocMeta.setdocmeta!(FLEKS, :DocTestSetup, :(using AMReX, FLEKS); recursive=true)
+DocMeta.setdocmeta!(FLEKS, :DocTestSetup, :(using AMReX, FLEKS); recursive = true)
 
 try
     makedocs(;
@@ -88,5 +88,3 @@ finally
         AMReX.amrex_finalize()
     end
 end
-
-

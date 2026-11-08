@@ -1,31 +1,31 @@
 # PicParticles: Pure-SoA Particle Container, Maxwellian Init, Boris Pusher & Moment Deposition
 
 # Moment component indices (1-based for Julia OffsetArray 4th index)
-const iRho_    = 1
-const iUx_     = 2
-const iUy_     = 3
-const iUz_     = 4
-const iMx_     = 2
-const iMy_     = 3
-const iMz_     = 4
-const iPxx_    = 5
-const iPyy_    = 6
-const iPzz_    = 7
-const iPxy_    = 8
-const iPxz_    = 9
-const iPyz_    = 10
-const iPpar_   = 11
-const iPperp_  = 12
-const iNum_    = 13
+const iRho_ = 1
+const iUx_ = 2
+const iUy_ = 3
+const iUz_ = 4
+const iMx_ = 2
+const iMy_ = 3
+const iMz_ = 4
+const iPxx_ = 5
+const iPyy_ = 6
+const iPzz_ = 7
+const iPxy_ = 8
+const iPxz_ = 9
+const iPyz_ = 10
+const iPpar_ = 11
+const iPperp_ = 12
+const iNum_ = 13
 const iWeight_ = 14
 const nMoments = 14
 const nHybridMomentsComps = 4
 
 # Particle SoA runtime component indices (1-based for AMReX.real_vec / int_vec)
-const iqp_    = 1
-const iup_    = 2
-const ivp_    = 3
-const iwp_    = 4
+const iqp_ = 1
+const iup_ = 2
+const ivp_ = 3
+const iwp_ = 4
 const isupID_ = 1
 
 struct ParticleTileBackup
@@ -58,8 +58,8 @@ mutable struct PicParticles
     backups::Dict{Tuple{Int, Int, Int}, ParticleTileBackup}
 end
 
-function PicParticles(grid::FLEKSGrid, cfg::SpeciesConfig, species_id::Int=1)
-    pc = AMReX.ParticleContainer(grid.amr; n_real=4, n_int=1)
+function PicParticles(grid::FLEKSGrid, cfg::SpeciesConfig, species_id::Int = 1)
+    pc = AMReX.ParticleContainer(grid.amr; n_real = 4, n_int = 1)
     qom = cfg.is_neutral ? 0.0 : (cfg.charge / cfg.mass)
     qom_sign = qom >= 0.0 ? 1.0 : -1.0
     return PicParticles(
@@ -74,11 +74,11 @@ end
 Standard non-relativistic Boris velocity update matching FLEKS `boris_push_nonrelativistic`.
 """
 @inline function boris_push_nonrelativistic(
-    ux::Float64, uy::Float64, uz::Float64,
-    ex::Float64, ey::Float64, ez::Float64,
-    bx::Float64, by::Float64, bz::Float64,
-    qdto2mc::Float64
-)
+        ux::Float64, uy::Float64, uz::Float64,
+        ex::Float64, ey::Float64, ez::Float64,
+        bx::Float64, by::Float64, bz::Float64,
+        qdto2mc::Float64
+    )
     ut = ux + qdto2mc * ex
     vt = uy + qdto2mc * ey
     wt = uz + qdto2mc * ez
@@ -112,13 +112,13 @@ end
 Relativistic Boris velocity update (`c = 1` in normalized CGS units) matching `TestParticles.cpp`.
 """
 @inline function boris_push_relativistic(
-    ux::Float64, uy::Float64, uz::Float64,
-    ex::Float64, ey::Float64, ez::Float64,
-    bx::Float64, by::Float64, bz::Float64,
-    qdto2mc::Float64
-)
+        ux::Float64, uy::Float64, uz::Float64,
+        ex::Float64, ey::Float64, ez::Float64,
+        bx::Float64, by::Float64, bz::Float64,
+        qdto2mc::Float64
+    )
     v2 = ux * ux + uy * uy + uz * uz
-    inv_gamma0 = sqrt(max(1e-20, 1.0 - v2))
+    inv_gamma0 = sqrt(max(1.0e-20, 1.0 - v2))
     gamma0 = 1.0 / inv_gamma0
 
     # Four-velocity u = gamma * v
@@ -169,11 +169,11 @@ Populate `sp` across all unrefined cells on all AMR levels.
   at identical sub-cell positions so initial net thermal momentum is identically zero.
 """
 function init_particles_maxwellian!(
-    sp::PicParticles, grid::FLEKSGrid;
-    density_fn::FD=nothing, u_bulk_fn::FU=nothing, u_th_fn::FT=nothing,
-    weight_mod_fn::FW=nothing, rng::AbstractRNG=Random.default_rng(),
-    random_pos::Bool=false
-) where {FD, FU, FT, FW}
+        sp::PicParticles, grid::FLEKSGrid;
+        density_fn::FD = nothing, u_bulk_fn::FU = nothing, u_th_fn::FT = nothing,
+        weight_mod_fn::FW = nothing, rng::AbstractRNG = Random.default_rng(),
+        random_pos::Bool = false
+    ) where {FD, FU, FT, FW}
     nlev = n_levels(grid)
     ppc = sp.config.ppc
     nx_p = ppc[1]
@@ -279,7 +279,7 @@ function init_particles_maxwellian!(
                             ut_cached = (
                                 uth[1] * randn(rng),
                                 uth[2] * randn(rng),
-                                uth[3] * randn(rng)
+                                uth[3] * randn(rng),
                             )
                             ut = ut_cached
                             has_pair = true
@@ -291,7 +291,7 @@ function init_particles_maxwellian!(
                         ut = (
                             uth[1] * randn(rng),
                             uth[2] * randn(rng),
-                            uth[3] * randn(rng)
+                            uth[3] * randn(rng),
                         )
                     end
 
@@ -416,11 +416,11 @@ end
 Charge-conserving Esirkepov current deposition matching `ParticlesMover.cpp` (zero-allocation).
 """
 @inline function deposit_esirkepov!(
-    j_arr, x0::NTuple{3, Float64}, x1::NTuple{3, Float64},
-    q::Float64, v_out::Float64,
-    plo::NTuple{3, Float64}, inv_dx::NTuple{3, Float64}, dx::NTuple{3, Float64},
-    inv_dt::Float64, inv_vol::Float64, is_fake_2d::Bool
-)::Bool
+        j_arr, x0::NTuple{3, Float64}, x1::NTuple{3, Float64},
+        q::Float64, v_out::Float64,
+        plo::NTuple{3, Float64}, inv_dx::NTuple{3, Float64}, dx::NTuple{3, Float64},
+        inv_dt::Float64, inv_vol::Float64, is_fake_2d::Bool
+    )::Bool
     ok1, base1, n1, S0_1, DS_1 = _esirkepov_1d(x0[1], x1[1], plo[1], inv_dx[1])
     ok1 || return false
     ok2, base2, n2, S0_2, DS_2 = _esirkepov_1d(x0[2], x1[2], plo[2], inv_dx[2])
@@ -503,13 +503,13 @@ Advance particle velocities and positions via the Boris pusher.
   (summed across ranks/periodic images); `trial_only = true` deposits without moving.
 """
 function push_particles!(
-    sp::PicParticles, grid::FLEKSGrid,
-    node_E::AbstractVector{<:AMReX.JlMultiFab}, node_B::AbstractVector{<:AMReX.JlMultiFab},
-    dt::Float64; dt_next::Float64=dt, push_stage::Int=0,
-    pbc::ParticleBCConfig=ParticleBCConfig(),
-    current_mf::Union{Nothing, AbstractVector{<:AMReX.JlMultiFab}}=nothing,
-    trial_only::Bool=false, relativistic::Bool=false
-)
+        sp::PicParticles, grid::FLEKSGrid,
+        node_E::AbstractVector{<:AMReX.JlMultiFab}, node_B::AbstractVector{<:AMReX.JlMultiFab},
+        dt::Float64; dt_next::Float64 = dt, push_stage::Int = 0,
+        pbc::ParticleBCConfig = ParticleBCConfig(),
+        current_mf::Union{Nothing, AbstractVector{<:AMReX.JlMultiFab}} = nothing,
+        trial_only::Bool = false, relativistic::Bool = false
+    )
     nlev = n_levels(grid)
     qdto2mc = sp.qom * 0.5 * dt
     dt_loc = 0.5 * (dt + dt_next)
@@ -569,8 +569,10 @@ function push_particles!(
                         if !grid.is_fake_2d
                             pzv[p] = zp + w_start * dt
                         end
-                        apply_particle_domain_bc!(pxv, pyv, pzv, upv, vpv, wpv, idv, p,
-                                                  plo, phi, is_per, pbc, grid.is_fake_2d)
+                        apply_particle_domain_bc!(
+                            pxv, pyv, pzv, upv, vpv, wpv, idv, p,
+                            plo, phi, is_per, pbc, grid.is_fake_2d
+                        )
                     end
                     continue
                 end
@@ -631,7 +633,7 @@ function push_particles!(
                             idv[p] = AMReX.make_invalid_idcpu(idv[p])
                             continue
                         else
-                            r_b = max(sqrt(r2_b), 1e-15)
+                            r_b = max(sqrt(r2_b), 1.0e-15)
                             nx_b = rx_b / r_b
                             ny_b = ry_b / r_b
                             nz_b = rz_b / r_b
@@ -651,8 +653,10 @@ function push_particles!(
                     end
                 end
 
-                apply_particle_domain_bc!(pxv, pyv, pzv, upv, vpv, wpv, idv, p,
-                                          plo, phi, is_per, pbc, grid.is_fake_2d)
+                apply_particle_domain_bc!(
+                    pxv, pyv, pzv, upv, vpv, wpv, idv, p,
+                    plo, phi, is_per, pbc, grid.is_fake_2d
+                )
             end
         end
 
@@ -676,8 +680,8 @@ end
 Advance particle positions by a half step `0.5 * dt * v` and redistribute.
 """
 function update_position_to_half_stage!(
-    sp::PicParticles, grid::FLEKSGrid, dt::Float64; pbc::ParticleBCConfig=ParticleBCConfig()
-)
+        sp::PicParticles, grid::FLEKSGrid, dt::Float64; pbc::ParticleBCConfig = ParticleBCConfig()
+    )
     dt_loc = 0.5 * dt
     nlev = n_levels(grid)
     is_per = grid.config.is_periodic
@@ -702,8 +706,10 @@ function update_position_to_half_stage!(
                 if !grid.is_fake_2d
                     pzv[p] += wpv[p] * dt_loc
                 end
-                apply_particle_domain_bc!(pxv, pyv, pzv, upv, vpv, wpv, idv, p,
-                                          plo, phi, is_per, pbc, grid.is_fake_2d)
+                apply_particle_domain_bc!(
+                    pxv, pyv, pzv, upv, vpv, wpv, idv, p,
+                    plo, phi, is_per, pbc, grid.is_fake_2d
+                )
             end
         end
     end
@@ -721,12 +727,12 @@ boundaries, optionally convert raw charge-weighted moments to fluid mass/momentu
 and return the total species kinetic energy.
 """
 function sum_moments!(
-    sp::PicParticles, grid::FLEKSGrid,
-    node_moments::AbstractVector{<:AMReX.JlMultiFab},
-    node_B::AbstractVector{<:AMReX.JlMultiFab};
-    pbc::ParticleBCConfig=ParticleBCConfig(),
-    convert_to_fluid::Bool=true
-)::Float64
+        sp::PicParticles, grid::FLEKSGrid,
+        node_moments::AbstractVector{<:AMReX.JlMultiFab},
+        node_B::AbstractVector{<:AMReX.JlMultiFab};
+        pbc::ParticleBCConfig = ParticleBCConfig(),
+        convert_to_fluid::Bool = true
+    )::Float64
     nlev = n_levels(grid)
     total_energy = 0.0
     m_over_abs_q = sp.config.is_neutral ? sp.mass : (sp.mass / abs(sp.charge))
@@ -776,7 +782,7 @@ function sum_moments!(
 
                 bx, by, bz = interpolate_node_vector_cic(B_arr, i0, j0, k0, weights, grid.is_fake_2d)
                 b2 = bx * bx + by * by + bz * bz
-                u_par2 = b2 > 1e-30 ? ((up * bx + vp * by + wp * bz)^2 / b2) : 0.0
+                u_par2 = b2 > 1.0e-30 ? ((up * bx + vp * by + wp * bz)^2 / b2) : 0.0
                 u_perp2 = max(0.0, v2 - u_par2)
 
                 q = qp * inv_vol
@@ -794,27 +800,27 @@ function sum_moments!(
                     q * u_par2,         # 11: iPpar_
                     0.5 * q * u_perp2,  # 12: iPperp_
                     1.0,                # 13: iNum_
-                    abs(qp)             # 14: iWeight_
+                    abs(qp),             # 14: iWeight_
                 )
 
                 w_lo, w_hi = weights
                 w000, w100, w010, w110 = w_lo
                 for c in 1:nMoments
                     vc = vals[c]
-                    mom_arr[i0,   j0,   k0, c] += w000 * vc
-                    mom_arr[i0+1, j0,   k0, c] += w100 * vc
-                    mom_arr[i0,   j0+1, k0, c] += w010 * vc
-                    mom_arr[i0+1, j0+1, k0, c] += w110 * vc
+                    mom_arr[i0, j0, k0, c] += w000 * vc
+                    mom_arr[i0 + 1, j0, k0, c] += w100 * vc
+                    mom_arr[i0, j0 + 1, k0, c] += w010 * vc
+                    mom_arr[i0 + 1, j0 + 1, k0, c] += w110 * vc
                 end
                 if !grid.is_fake_2d
                     w001, w101, w011, w111 = w_hi
                     k1 = k0 + 1
                     for c in 1:nMoments
                         vc = vals[c]
-                        mom_arr[i0,   j0,   k1, c] += w001 * vc
-                        mom_arr[i0+1, j0,   k1, c] += w101 * vc
-                        mom_arr[i0,   j0+1, k1, c] += w011 * vc
-                        mom_arr[i0+1, j0+1, k1, c] += w111 * vc
+                        mom_arr[i0, j0, k1, c] += w001 * vc
+                        mom_arr[i0 + 1, j0, k1, c] += w101 * vc
+                        mom_arr[i0, j0 + 1, k1, c] += w011 * vc
+                        mom_arr[i0 + 1, j0 + 1, k1, c] += w111 * vc
                     end
                 end
             end

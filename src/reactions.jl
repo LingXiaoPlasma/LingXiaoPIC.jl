@@ -42,7 +42,7 @@ struct Recombination
     temp_exp::Float64
     T_ref::Float64
 end
-function Recombination(us::AbstractUnitSystem; species::Int, k0, temp_exp::Real=0.0, T_ref=nothing)
+function Recombination(us::AbstractUnitSystem; species::Int, k0, temp_exp::Real = 0.0, T_ref = nothing)
     k = to_code(us, :rate_coefficient, k0)
     k > 0 || throw(ArgumentError("Recombination: k0 must be positive"))
     (temp_exp != 0 && T_ref === nothing) && throw(ArgumentError("Recombination: temp_exp ≠ 0 needs T_ref"))
@@ -67,8 +67,10 @@ struct ChemistryReaction
     temp_exp::Float64
     T_ref::Float64
 end
-function ChemistryReaction(us::AbstractUnitSystem; reactant::Int=0, product::Int=0, neutral::Int=0,
-                           photo_rate=nothing, k=nothing, temp_exp::Real=0.0, T_ref=nothing)
+function ChemistryReaction(
+        us::AbstractUnitSystem; reactant::Int = 0, product::Int = 0, neutral::Int = 0,
+        photo_rate = nothing, k = nothing, temp_exp::Real = 0.0, T_ref = nothing
+    )
     (photo_rate === nothing) == (k === nothing) &&
         throw(ArgumentError("ChemistryReaction: give exactly one of photo_rate or k"))
     (reactant == 0 && product == 0) && throw(ArgumentError("ChemistryReaction: reactant and product both 0 (no-op)"))
@@ -77,8 +79,10 @@ function ChemistryReaction(us::AbstractUnitSystem; reactant::Int=0, product::Int
     (!photo && neutral == 0 && reactant == 0) &&
         throw(ArgumentError("ChemistryReaction: thermal reaction with neither neutral nor reactant ion"))
     rate = photo ? to_code(us, :frequency, photo_rate) : to_code(us, :rate_coefficient, k)
-    return ChemistryReaction(reactant, product, neutral, photo, rate, Float64(temp_exp),
-                             T_ref === nothing ? 0.0 : to_code(us, :temperature, T_ref))
+    return ChemistryReaction(
+        reactant, product, neutral, photo, rate, Float64(temp_exp),
+        T_ref === nothing ? 0.0 : to_code(us, :temperature, T_ref)
+    )
 end
 
 """
@@ -114,8 +118,10 @@ struct IonosphereEmission
     rates::Vector{Float64}       # [particles / code time]
     temperatures::Vector{Float64}
 end
-function IonosphereEmission(us::AbstractUnitSystem; radius, solar_dir, noon::Real, night::Real, ppc::Int,
-                            rates, temperatures)
+function IonosphereEmission(
+        us::AbstractUnitSystem; radius, solar_dir, noon::Real, night::Real, ppc::Int,
+        rates, temperatures
+    )
     d = SVector{3, Float64}(_vec3(solar_dir))
     (norm(d) > 0 && ppc >= 1) || throw(ArgumentError("IonosphereEmission: solar_dir and ppc must be positive"))
     r = to_code(us, :length, radius)
@@ -178,11 +184,13 @@ _species_of(sim) = sim.species
 _hybrid_Te(sim::HybridSimulation) = sim.solver_cfg.electron_temperature
 _hybrid_Te(sim) = 0.0
 
-function ReactionSet(us::AbstractUnitSystem, sim; exosphere::Union{Nothing, ExosphereModel}=nothing,
-                     component_species=nothing, photo_rates=nothing, electron_impact=nothing,
-                     cx_cross_sections=nothing, recombination=Recombination[], chemistry=ChemistryReaction[],
-                     source_particles::SourceParticles=SourceParticles(),
-                     emission::Union{Nothing, IonosphereEmission}=nothing)
+function ReactionSet(
+        us::AbstractUnitSystem, sim; exosphere::Union{Nothing, ExosphereModel} = nothing,
+        component_species = nothing, photo_rates = nothing, electron_impact = nothing,
+        cx_cross_sections = nothing, recombination = Recombination[], chemistry = ChemistryReaction[],
+        source_particles::SourceParticles = SourceParticles(),
+        emission::Union{Nothing, IonosphereEmission} = nothing
+    )
     grid = sim.grid
     species = _species_of(sim)
     nS = length(species)
@@ -193,7 +201,7 @@ function ReactionSet(us::AbstractUnitSystem, sim; exosphere::Union{Nothing, Exos
     photo = photo_rates === nothing ? Float64[] : Float64[to_code(us, :frequency, q) for q in photo_rates]
     impact = electron_impact === nothing ? ElectronImpact[] : collect(ElectronImpact, electron_impact)
     cx = cx_cross_sections === nothing ? zeros(0, 0) :
-         [to_code(us, :cross_section, cx_cross_sections[c, s]) for c in axes(cx_cross_sections, 1), s in axes(cx_cross_sections, 2)]
+        [to_code(us, :cross_section, cx_cross_sections[c, s]) for c in axes(cx_cross_sections, 1), s in axes(cx_cross_sections, 2)]
     maps = !isempty(photo) || !isempty(impact) || !isempty(cx)
     if maps || !isempty(chemistry)
         exosphere === nothing && throw(ArgumentError("ReactionSet: ionization/charge exchange/chemistry need an exosphere"))
@@ -210,22 +218,27 @@ function ReactionSet(us::AbstractUnitSystem, sim; exosphere::Union{Nothing, Exos
         is_ion(r.species) || throw(ArgumentError("Recombination: species $(r.species) is not an ion species"))
     end
     if !isempty(chemistry)
-        (!isempty(photo) || !isempty(cx) || !isempty(recombination)) && throw(ArgumentError(
-            "ReactionSet: chemistry cannot be combined with photo-ionization, charge exchange or recombination"))
+        (!isempty(photo) || !isempty(cx) || !isempty(recombination)) && throw(
+            ArgumentError(
+                "ReactionSet: chemistry cannot be combined with photo-ionization, charge exchange or recombination"
+            )
+        )
         for rx in chemistry
             (rx.reactant == 0 || is_ion(rx.reactant)) || throw(ArgumentError("ChemistryReaction: reactant $(rx.reactant) out of range"))
             (rx.product == 0 || is_ion(rx.product)) || throw(ArgumentError("ChemistryReaction: product $(rx.product) out of range"))
             rx.neutral <= nC || throw(ArgumentError("ChemistryReaction: neutral $(rx.neutral) > number of components"))
         end
     end
-    nref = sum((sp.config.density / sp.mass for sp in species if sp.charge > 0); init=0.0)
+    nref = sum((sp.config.density / sp.mass for sp in species if sp.charge > 0); init = 0.0)
     nlev = n_levels(grid)
     neu = exosphere === nothing ? AMReX.JlMultiFabAllocated[] : build_neutral_average(grid, exosphere)
     src = [[allocate_node_mf(grid, l, 5) for l in 0:(nlev - 1)] for _ in 1:nS]
     loss = [[allocate_node_mf(grid, l, 1) for l in 0:(nlev - 1)] for _ in 1:nS]
-    return ReactionSet(exosphere, csp, photo, impact, cx, collect(Recombination, recombination),
-                       collect(ChemistryReaction, chemistry), source_particles, emission, eidx,
-                       _hybrid_Te(sim), nref, neu, src, loss, 0, zeros(Int, nS), zeros(nS))
+    return ReactionSet(
+        exosphere, csp, photo, impact, cx, collect(Recombination, recombination),
+        collect(ChemistryReaction, chemistry), source_particles, emission, eidx,
+        _hybrid_Te(sim), nref, neu, src, loss, 0, zeros(Int, nS), zeros(nS)
+    )
 end
 
 """
@@ -235,7 +248,7 @@ Fraction ``(1-e^{-\\nu\\Delta t})/(\\nu\\Delta t)`` of the linear-rate loss that
 exponential decay over one step really removes; products are scaled with it so they carry
 exactly the reactant mass lost, also for stiff rates.
 """
-@inline stiff_factor(nudt::Float64) = nudt < 1e-8 ? 1.0 : -expm1(-nudt) / nudt
+@inline stiff_factor(nudt::Float64) = nudt < 1.0e-8 ? 1.0 : -expm1(-nudt) / nudt
 
 @inline function _chem_k(rx::ChemistryReaction, Te::Float64)
     k = rx.rate
@@ -399,7 +412,7 @@ function set_source!(rs::ReactionSet, sim, dt::Float64)
                         nuR[s] > 0 && (recomb += nsp[s] * nuR[s] * stf[s])
                     end
                     if recomb > 0 && ne > 0
-                        nuL[eS] = dt > 0 ? -log1p(-min(recomb * dt / ne, 1 - 1e-12)) / dt : recomb / ne
+                        nuL[eS] = dt > 0 ? -log1p(-min(recomb * dt / ne, 1 - 1.0e-12)) / dt : recomb / ne
                     end
                 end
                 for s in 1:nS
@@ -426,7 +439,7 @@ end
         w_lo[3] * arr[i0, j0 + 1, k0, comp] + w_lo[4] * arr[i0 + 1, j0 + 1, k0, comp]
     if !is_fake_2d
         v += w_hi[1] * arr[i0, j0, k0 + 1, comp] + w_hi[2] * arr[i0 + 1, j0, k0 + 1, comp] +
-             w_hi[3] * arr[i0, j0 + 1, k0 + 1, comp] + w_hi[4] * arr[i0 + 1, j0 + 1, k0 + 1, comp]
+            w_hi[3] * arr[i0, j0 + 1, k0 + 1, comp] + w_hi[4] * arr[i0 + 1, j0 + 1, k0 + 1, comp]
     end
     return v
 end
@@ -441,8 +454,10 @@ Multiply every particle weight by the interpolated nodal survival factor ``e^{-\
 `min_loss_weight_ratio` times a reference particle weight a particle plays Russian roulette
 (survives with probability ``w/w_\\min`` at weight ``w_\\min``).
 """
-function apply_particle_loss!(sp::PicParticles, grid::FLEKSGrid, node_loss::AbstractVector{<:AMReX.JlMultiFab},
-                              dt::Float64; step::Int=0, min_loss_weight_ratio::Float64=1e-6)
+function apply_particle_loss!(
+        sp::PicParticles, grid::FLEKSGrid, node_loss::AbstractVector{<:AMReX.JlMultiFab},
+        dt::Float64; step::Int = 0, min_loss_weight_ratio::Float64 = 1.0e-6
+    )
     ppc = sp.config.ppc
     npc = ppc[1] * ppc[2] * (grid.is_fake_2d ? 1 : ppc[3])
     abs_qom = sp.config.is_neutral ? 1.0 : abs(sp.charge) / sp.mass
@@ -496,8 +511,10 @@ Create Maxwellian source particles carrying the nodal source rates `S_n dt` of s
 [`SourceParticles`](@ref). `n_ref` is the reference-plasma ion number density for the floor.
 Returns the number of created particles.
 """
-function add_particles_source!(sp::PicParticles, grid::FLEKSGrid, node_source::AbstractVector{<:AMReX.JlMultiFab},
-                               dt::Float64, opts::SourceParticles; n_ref::Float64, step::Int=0)
+function add_particles_source!(
+        sp::PicParticles, grid::FLEKSGrid, node_source::AbstractVector{<:AMReX.JlMultiFab},
+        dt::Float64, opts::SourceParticles; n_ref::Float64, step::Int = 0
+    )
     sp.config.is_neutral && return 0
     my_rank = Int(AMReX.mpi_rank())
     abs_qom = abs(sp.charge) / sp.mass
@@ -622,8 +639,10 @@ function emission_shell_weights(grid::FLEKSGrid, em::IonosphereEmission, center)
             for k in rz, j in ry, i in rx
                 w[i, j, k, 1] = 0.0
                 Bit.is_refined(st[i, j, k, 1]) && continue
-                x = SVector(plo[1] + (i + 0.5) * dx[1] - center[1], plo[2] + (j + 0.5) * dx[2] - center[2],
-                            grid.is_fake_2d ? 0.0 : plo[3] + (k + 0.5) * dx[3] - center[3])
+                x = SVector(
+                    plo[1] + (i + 0.5) * dx[1] - center[1], plo[2] + (j + 0.5) * dx[2] - center[2],
+                    grid.is_fake_2d ? 0.0 : plo[3] + (k + 0.5) * dx[3] - center[3]
+                )
                 r = norm(x)
                 (em.radius <= r < em.radius + dmax) || continue
                 cosχ = r > 0 ? dot(x, em.dir) / r : 1.0
@@ -649,15 +668,17 @@ Inject the ionospheric outflow of one step: for every ion species with a positiv
 outward half-Maxwellian; in full PIC co-located electrons with exactly the opposite charge
 (distributed over the electron species by their rates). Returns per-species particle counts.
 """
-function emit_ionosphere_particles!(species::AbstractVector{PicParticles}, grid::FLEKSGrid, em::IonosphereEmission,
-                                    dt::Float64; center=(0.0, 0.0, 0.0), step::Int=0,
-                                    weights=emission_shell_weights(grid, em, center))
+function emit_ionosphere_particles!(
+        species::AbstractVector{PicParticles}, grid::FLEKSGrid, em::IonosphereEmission,
+        dt::Float64; center = (0.0, 0.0, 0.0), step::Int = 0,
+        weights = emission_shell_weights(grid, em, center)
+    )
     nS = length(species)
     length(em.rates) == nS || throw(ArgumentError("IonosphereEmission: one rate per species required"))
     my_rank = Int(AMReX.mpi_rank())
     ions = [s for s in 1:nS if species[s].charge > 0 && em.rates[s] > 0]
     eles = [s for s in 1:nS if species[s].charge < 0]
-    erate = sum((em.rates[e] * abs(species[e].charge) for e in eles if em.rates[e] > 0); init=0.0)
+    erate = sum((em.rates[e] * abs(species[e].charge) for e in eles if em.rates[e] > 0); init = 0.0)
     efrac = Dict(e => (erate > 0 ? em.rates[e] * abs(species[e].charge) / erate : 1 / length(eles)) for e in eles)
     counts = zeros(Int, nS)
     for s in ions
@@ -730,12 +751,12 @@ function apply_reactions!(sim, rs::ReactionSet, dt::Float64)
     rs.step += 1
     set_source!(rs, sim, dt)
     for (s, sp) in enumerate(species)
-        apply_particle_loss!(sp, grid, rs.node_loss[s], dt; step=rs.step)
-        rs.inject_count[s] += add_particles_source!(sp, grid, rs.node_source[s], dt, rs.srcp; n_ref=rs.n_ref, step=rs.step)
+        apply_particle_loss!(sp, grid, rs.node_loss[s], dt; step = rs.step)
+        rs.inject_count[s] += add_particles_source!(sp, grid, rs.node_source[s], dt, rs.srcp; n_ref = rs.n_ref, step = rs.step)
     end
     if rs.emission !== nothing
         c = rs.exo === nothing ? grid.config.body_center : Tuple(rs.exo.center)
-        cnt = emit_ionosphere_particles!(species, grid, rs.emission, dt; center=c, step=rs.step)
+        cnt = emit_ionosphere_particles!(species, grid, rs.emission, dt; center = c, step = rs.step)
         rs.inject_count .+= cnt
     end
     _refresh_moments!(sim)

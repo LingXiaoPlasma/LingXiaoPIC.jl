@@ -66,17 +66,17 @@ struct PhysicalUnits <: AbstractUnitSystem
     scaling::Float64
 end
 
-function PhysicalUnits(; L, c=_C_SI * Unitful.u"m/s", scaling::Real=1.0)
+function PhysicalUnits(; L, c = _C_SI * Unitful.u"m/s", scaling::Real = 1.0)
     L0 = _strip_checked(L, Unitful.u"m", :length)
     U0 = _strip_checked(c, Unitful.u"m/s", :velocity)
     (L0 > 0 && U0 > 0) || throw(ArgumentError("PhysicalUnits: L and c must be positive"))
     scaling > 0 || throw(ArgumentError("PhysicalUnits: scaling must be positive"))
     S = Float64(scaling)
     T0 = L0 / U0
-    M0 = 1e7 * L0 * (_MP_SI / _E_SI * S)^2
+    M0 = 1.0e7 * L0 * (_MP_SI / _E_SI * S)^2
     rho0 = M0 / L0^3
     n0 = rho0 / _MP_SI
-    B0 = sqrt(1e-7 * rho0) * U0
+    B0 = sqrt(1.0e-7 * rho0) * U0
     E0 = U0 * B0
     P0 = rho0 * U0^2
     # Current density: reproduce C++ Si2NoJ = 1e-5 * Unorm / Jnorm (all CGS).
@@ -85,7 +85,7 @@ function PhysicalUnits(; L, c=_C_SI * Unitful.u"m/s", scaling::Real=1.0)
     Mcgs = 1000.0 * M0
     Qcgs = sqrt(Mcgs * Lcgs) * Ucgs
     Jcgs = Qcgs * Ucgs / Lcgs^3
-    J0 = Jcgs / (1e-5 * Ucgs)
+    J0 = Jcgs / (1.0e-5 * Ucgs)
     return PhysicalUnits(L0, U0, T0, M0, rho0, n0, B0, E0, P0, J0, S)
 end
 
@@ -96,8 +96,8 @@ Convenience [`PhysicalUnits`](@ref) whose length unit is one planetary radius, m
 the SWMF/BATSRUS convention. Lengths can then be written naturally, e.g.
 `R = 2439.7u"km"; Domain(lo=(-4R, -4R, -4R), ...)`.
 """
-PlanetaryUnits(R_planet; c=_C_SI * Unitful.u"m/s", scaling::Real=1.0) =
-    PhysicalUnits(; L=R_planet, c=c, scaling=scaling)
+PlanetaryUnits(R_planet; c = _C_SI * Unitful.u"m/s", scaling::Real = 1.0) =
+    PhysicalUnits(; L = R_planet, c = c, scaling = scaling)
 
 # -----------------------------------------------------------------------------
 # Quantity kinds: expected SI unit and code-unit factor
@@ -187,8 +187,11 @@ function _strip_checked(q::Unitful.Quantity, unit, kind::Symbol)::Float64
     end
     return Float64(Unitful.ustrip(unit, q))
 end
-_strip_checked(x, unit, kind::Symbol) = throw(ArgumentError(
-    "expected a $kind quantity with units (e.g. $(_example(kind))), got $(repr(x))"))
+_strip_checked(x, unit, kind::Symbol) = throw(
+    ArgumentError(
+        "expected a $kind quantity with units (e.g. $(_example(kind))), got $(repr(x))"
+    )
+)
 
 # Temperature: accept absolute temperature [K] or an energy [eV, J] via k_B.
 function _temperature_si(q::Unitful.Quantity)::Float64
@@ -238,8 +241,11 @@ function to_code(us::PhysicalUnits, kind::Symbol, x::Real)::Float64
         # Zero is unambiguous in every unit (but not for temperatures given as offsets).
         return 0.0
     end
-    throw(ArgumentError(
-        "PhysicalUnits requires units for $kind inputs, e.g. $(_example(kind)); got bare number $x"))
+    throw(
+        ArgumentError(
+            "PhysicalUnits requires units for $kind inputs, e.g. $(_example(kind)); got bare number $x"
+        )
+    )
 end
 
 function to_code(::NormalizedUnits, kind::Symbol, x::Real)::Float64
@@ -252,9 +258,12 @@ function to_code(::NormalizedUnits, kind::Symbol, x::Unitful.Quantity)
     if Unitful.dimension(x) == Unitful.NoDims
         return Float64(Unitful.ustrip(Unitful.NoUnits, x))
     end
-    throw(ArgumentError(
-        "NormalizedUnits takes bare numbers in code units; got the physical quantity $x for $kind. " *
-        "Use PhysicalUnits/PlanetaryUnits to supply physical inputs."))
+    throw(
+        ArgumentError(
+            "NormalizedUnits takes bare numbers in code units; got the physical quantity $x for $kind. " *
+                "Use PhysicalUnits/PlanetaryUnits to supply physical inputs."
+        )
+    )
 end
 
 to_code(::AbstractUnitSystem, kind::Symbol, ::Nothing) = nothing
@@ -279,8 +288,11 @@ function to_physical(us::PhysicalUnits, kind::Symbol, x::Real, unit)
     return Unitful.uconvert(unit, q)
 end
 
-to_physical(::NormalizedUnits, kind::Symbol, x::Real, unit=nothing) = throw(ArgumentError(
-    "NormalizedUnits has no physical scale; cannot convert $kind back to physical units"))
+to_physical(::NormalizedUnits, kind::Symbol, x::Real, unit = nothing) = throw(
+    ArgumentError(
+        "NormalizedUnits has no physical scale; cannot convert $kind back to physical units"
+    )
+)
 
 """
     code_speed_of_light(us) -> Float64
@@ -298,14 +310,16 @@ Useful for cross-checking against C++ output.
 """
 function si2no_factors(us::PhysicalUnits)
     return (
-        Si2NoL=_si2no(us, :length), Si2NoV=_si2no(us, :velocity),
-        Si2NoRho=_si2no(us, :mass_density), Si2NoB=_si2no(us, :magnetic_field),
-        Si2NoE=_si2no(us, :electric_field), Si2NoP=_si2no(us, :pressure),
-        Si2NoJ=_si2no(us, :current_density), Si2NoT=_si2no(us, :time),
-        Si2NoN=_si2no(us, :number_density),
+        Si2NoL = _si2no(us, :length), Si2NoV = _si2no(us, :velocity),
+        Si2NoRho = _si2no(us, :mass_density), Si2NoB = _si2no(us, :magnetic_field),
+        Si2NoE = _si2no(us, :electric_field), Si2NoP = _si2no(us, :pressure),
+        Si2NoJ = _si2no(us, :current_density), Si2NoT = _si2no(us, :time),
+        Si2NoN = _si2no(us, :number_density),
     )
 end
 
-Base.show(io::IO, us::PhysicalUnits) = print(io,
+Base.show(io::IO, us::PhysicalUnits) = print(
+    io,
     "PhysicalUnits(L0=", us.L0, " m, U0=", us.U0, " m/s, n0=", us.n0, " m^-3, B0=", us.B0,
-    " T, scaling=", us.scaling, ")")
+    " T, scaling=", us.scaling, ")"
+)
