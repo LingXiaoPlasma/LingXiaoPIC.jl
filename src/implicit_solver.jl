@@ -64,7 +64,6 @@ mutable struct ImplicitPICSimulation
     center_curl_E::Vector{AMReX.JlMultiFabAllocated}
     node_curl_curl_E::Vector{AMReX.JlMultiFabAllocated}
     center_div_E::Vector{AMReX.JlMultiFabAllocated}
-    node_grad_div_E::Vector{AMReX.JlMultiFabAllocated}
     node_curl_B::Vector{AMReX.JlMultiFabAllocated}
     smooth_scratch3::Vector{AMReX.JlMultiFabAllocated}
 
@@ -133,7 +132,6 @@ function ImplicitPICSimulation(
     center_curl_E = [allocate_cell_mf(grid, l, 3) for l in 0:(nlev - 1)]
     node_curl_curl_E = [allocate_node_mf(grid, l, 3) for l in 0:(nlev - 1)]
     center_div_E = [allocate_cell_mf(grid, l, 1) for l in 0:(nlev - 1)]
-    node_grad_div_E = [allocate_node_mf(grid, l, 3) for l in 0:(nlev - 1)]
     node_curl_B = [allocate_node_mf(grid, l, 3) for l in 0:(nlev - 1)]
     smooth_scratch3 = [allocate_node_mf(grid, l, 3) for l in 0:(nlev - 1)]
 
@@ -159,7 +157,7 @@ function ImplicitPICSimulation(
         intrinsic_field === nothing ? nothing : IntrinsicB0Fields(grid, intrinsic_field), species,
         center_B, node_B, node_E, node_E_theta, node_J_hat, node_J_tot, node_mm,
         node_rhs, node_matvec_in, node_matvec_out,
-        center_curl_E, node_curl_curl_E, center_div_E, node_grad_div_E, node_curl_B, smooth_scratch3,
+        center_curl_E, node_curl_curl_E, center_div_E, node_curl_B, smooth_scratch3,
         center_phi, center_divE_rhs, center_divE_in, center_divE_out,
         center_mm, node_grad_phi, node_flux_phi, node_net_charge,
         center_hyp_phi, node_div_B,
@@ -471,8 +469,7 @@ end
     apply_maxwell_matvec!(sim::ImplicitPICSimulation, dt::Float64)
 
 Evaluate the matrix-free implicit Maxwell operator on `sim.node_matvec_in` into `sim.node_matvec_out`:
-`A(E) = E + (θ*dt)^2 * (curl(curl(E)) - α_d * grad(div(E))) + 4π * θ * dt * (M ⋅ E)`
-matching `PicFieldSolver.cpp`.
+`A(E) = E + (θ*dt)^2 * curl(curl(E)) + 4π * θ * dt * (M ⋅ E)` with `θ = 0.5`.
 """
 function apply_maxwell_matvec!(sim::ImplicitPICSimulation, dt::Float64)
     grid = sim.grid
@@ -482,7 +479,6 @@ function apply_maxwell_matvec!(sim::ImplicitPICSimulation, dt::Float64)
     th_dt = theta * dt
     c_curl2 = th_dt * th_dt
     c_mm = fourPI * th_dt
-    alpha_d = sim.solver_cfg.coef_diff
     k_range = is_fake_2d ? (0:0) : (-1:1)
 
     for lev in 0:(nlev - 1)
@@ -492,8 +488,6 @@ function apply_maxwell_matvec!(sim::ImplicitPICSimulation, dt::Float64)
         E_out = sim.node_matvec_out[lev + 1]
         cCurlE = sim.center_curl_E[lev + 1]
         nCC_E = sim.node_curl_curl_E[lev + 1]
-        cDivE = sim.center_div_E[lev + 1]
-        nGD_E = sim.node_grad_div_E[lev + 1]
         M_mf = sim.node_mm[lev + 1]
 
         apply_node_E_bc!(grid, lev, E_in, sim.field_bc)
@@ -504,19 +498,10 @@ function apply_maxwell_matvec!(sim::ImplicitPICSimulation, dt::Float64)
         apply_fake2d_k_clamp!(cCurlE, is_fake_2d)
         curl_center_to_node!(cCurlE, nCC_E, inv_dx; is_fake_2d = is_fake_2d)
 
-        # 2. Optional grad(div(E))
-        if alpha_d > 0.0
-            div_node_to_center!(E_in, cDivE, inv_dx; is_fake_2d = is_fake_2d)
-            AMReX.fill_boundary!(cDivE, geom)
-            apply_fake2d_k_clamp!(cDivE, is_fake_2d)
-            grad_center_to_node!(cDivE, nGD_E, inv_dx; is_fake_2d = is_fake_2d)
-        end
-
-        # 3. Combine E + (θ*dt)^2 * (curl(curl(E)) - α_d * grad(div(E))) + 4π * θ * dt * (M ⋅ E)
+        # 2. Combine E + (θ*dt)^2 * curl(curl(E)) + 4π * θ * dt * (M ⋅ E)
         AMReX.each_fab(E_out) do mfi, vbx, out_arr
             in_arr = AMReX.array4(E_in, mfi)
             cc_arr = AMReX.array4(nCC_E, mfi)
-            gd_arr = AMReX.array4(nGD_E, mfi)
             m_arr = AMReX.array4(M_mf, mfi)
             rx, ry, rz = AMReX.bounds(vbx)
 
@@ -542,13 +527,9 @@ function apply_maxwell_matvec!(sim::ImplicitPICSimulation, dt::Float64)
                         m_arr[i, j, k, base + 9] * ez_n
                 end
 
-                gd_x = alpha_d > 0.0 ? (alpha_d * gd_arr[i, j, k, 1]) : 0.0
-                gd_y = alpha_d > 0.0 ? (alpha_d * gd_arr[i, j, k, 2]) : 0.0
-                gd_z = alpha_d > 0.0 ? (alpha_d * gd_arr[i, j, k, 3]) : 0.0
-
-                out_arr[i, j, k, 1] = in_arr[i, j, k, 1] + c_curl2 * (cc_arr[i, j, k, 1] - gd_x) + c_mm * mx
-                out_arr[i, j, k, 2] = in_arr[i, j, k, 2] + c_curl2 * (cc_arr[i, j, k, 2] - gd_y) + c_mm * my
-                out_arr[i, j, k, 3] = in_arr[i, j, k, 3] + c_curl2 * (cc_arr[i, j, k, 3] - gd_z) + c_mm * mz
+                out_arr[i, j, k, 1] = in_arr[i, j, k, 1] + c_curl2 * cc_arr[i, j, k, 1] + c_mm * mx
+                out_arr[i, j, k, 2] = in_arr[i, j, k, 2] + c_curl2 * cc_arr[i, j, k, 2] + c_mm * my
+                out_arr[i, j, k, 3] = in_arr[i, j, k, 3] + c_curl2 * cc_arr[i, j, k, 3] + c_mm * mz
             end
         end
 
@@ -569,7 +550,6 @@ function collect_owned_node_dofs(sim::ImplicitPICSimulation, dt::Float64)
     th_dt = theta * dt
     c_curl2 = th_dt * th_dt
     c_mm = fourPI * th_dt
-    alpha_d = sim.solver_cfg.coef_diff
     center_s_idx = stencil_offset_to_idx(0, 0, 0, is_fake_2d)
     base0 = center_s_idx * 9
     ptype = sim.solver_cfg.precond_type
@@ -585,11 +565,11 @@ function collect_owned_node_dofs(sim::ImplicitPICSimulation, dt::Float64)
         idy2 = inv_dx[2]^2
         idz2 = is_fake_2d ? 0.0 : inv_dx[3]^2
 
-        # Diagonal of curl(curl(E)) - alpha_d * grad(div(E)) at node (i,j,k)
+        # Diagonal of curl(curl(E)) at node (i,j,k)
         c_wt = is_fake_2d ? 1.0 : 0.5
-        d_cc_x = c_wt * (idy2 + idz2 + alpha_d * idx2)
-        d_cc_y = c_wt * (idx2 + idz2 + alpha_d * idy2)
-        d_cc_z = c_wt * (idx2 + idy2 + alpha_d * idz2)
+        d_cc_x = c_wt * (idy2 + idz2)
+        d_cc_y = c_wt * (idx2 + idz2)
+        d_cc_z = c_wt * (idx2 + idy2)
 
         AMReX.each_fab(m_mf) do mfi, vbx, m_arr
             ns_arr = AMReX.iarray4(ns_mf, mfi)

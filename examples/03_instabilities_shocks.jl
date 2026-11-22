@@ -60,7 +60,7 @@ sp_ion = SpeciesConfig(
 )
 
 icfg = ImplicitSolverConfig(
-    theta = 0.55,
+    theta = 0.5,
     krylov_type = SOLVER_GMRES,
     precond_type = PRECOND_BLOCK_JACOBI,
     tol = 1.0e-8,

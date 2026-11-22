@@ -184,13 +184,14 @@ end
 @doc raw"""
     ImplicitSolverConfig(; theta=0.5, tol=1e-8, max_iter=200, krylov_type=SOLVER_GMRES, precond_type=PRECOND_BLOCK_JACOBI, ...)
 
-Numerical parameters for the $\theta$-implicit full-PIC `ImplicitPICSimulation` solver,
-including `Krylov.jl` tolerances, preconditioner choice, and $\nabla\cdot\mathbf{E}$ cleaning.
+Numerical parameters for the energy-conserving semi-implicit ($\theta = 0.5$ ECsim) full-PIC
+`ImplicitPICSimulation` solver, including `Krylov.jl` tolerances, preconditioner choice, and
+$\nabla\cdot\mathbf{E}$ cleaning. Only `theta == 0.5` is permitted so that the discrete Maxwell-particle
+coupling preserves exact energy conservation and second-order temporal accuracy.
 """
 Base.@kwdef struct ImplicitSolverConfig
     theta::Float64 = 0.5
     rho_theta::Float64 = 1.0
-    coef_diff::Float64 = 0.0
     tol::Float64 = 1.0e-8
     max_iter::Int = 200
     krylov_type::KrylovSolverType = SOLVER_GMRES
@@ -212,6 +213,32 @@ Base.@kwdef struct ImplicitSolverConfig
     coef_smooth_J::Float64 = 0.5
     smooth_E::Bool = false
     n_smooth_E::Int = 1
+
+    function ImplicitSolverConfig(
+            theta::Real, rho_theta::Real, tol::Real, max_iter::Integer,
+            krylov_type::KrylovSolverType, precond_type::PrecondType,
+            use_jfnk::Bool, jfnk_eps::Real,
+            correct_divE::Bool, n_divE_iter::Integer, divE_tol::Real, divE_max_iter::Integer,
+            use_hyperbolic_divB_cleaning::Bool, hyp_decay::Real,
+            use_upwind_B::Bool, use_curl_upwind_B::Bool, limiter_theta_B::Real, fixed_upwind_vel::Real,
+            smooth_J::Bool, n_smooth_J::Integer, coef_smooth_J::Real,
+            smooth_E::Bool, n_smooth_E::Integer
+        )
+        th = Float64(theta)
+        th == 0.5 || throw(ArgumentError(
+            "ImplicitSolverConfig requires theta == 0.5 for exact discrete energy conservation (got theta = $th)."
+        ))
+        return new(
+            th, Float64(rho_theta), Float64(tol), Int(max_iter),
+            krylov_type, precond_type,
+            use_jfnk, Float64(jfnk_eps),
+            correct_divE, Int(n_divE_iter), Float64(divE_tol), Int(divE_max_iter),
+            use_hyperbolic_divB_cleaning, Float64(hyp_decay),
+            use_upwind_B, use_curl_upwind_B, Float64(limiter_theta_B), Float64(fixed_upwind_vel),
+            smooth_J, Int(n_smooth_J), Float64(coef_smooth_J),
+            smooth_E, Int(n_smooth_E)
+        )
+    end
 end
 
 """

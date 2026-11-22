@@ -117,9 +117,38 @@
                 u_bulk = (0.0, 0.0, 0.0), u_th = (0.001, 0.001, 0.001),
                 quiet_start = true
             )
+            # Verify ImplicitSolverConfig enforces theta == 0.5
+            @test_throws ArgumentError ImplicitSolverConfig(theta = 0.51)
+            @test_throws ArgumentError ImplicitSolverConfig(theta = 0.55)
+            @test_throws ArgumentError ImplicitSolverConfig(theta = 0.49)
+
+            # Verify exact discrete energy conservation at theta = 0.5 (without divE_cleaning!)
+            icfg_ec = ImplicitSolverConfig(
+                theta = 0.5,
+                tol = 1.0e-12,
+                max_iter = 80,
+                krylov_type = SOLVER_GMRES,
+                precond_type = PRECOND_BLOCK_JACOBI,
+                correct_divE = false,
+            )
+            sim_ec = ImplicitPICSimulation(grid, [sp_b1, sp_b2, sp_ion]; solver_cfg = icfg_ec)
+            init_particles_maxwellian!(sim_ec.species[1], grid; rng = MersenneTwister(401))
+            init_particles_maxwellian!(sim_ec.species[2], grid; rng = MersenneTwister(402))
+            init_particles_maxwellian!(sim_ec.species[3], grid; rng = MersenneTwister(403))
+            init_implicit_fields!(
+                sim_ec;
+                B_fn = (x, y, z) -> (0.0, 0.0, 0.0),
+                E_fn = (x, y, z) -> (0.02 * sin(x), 0.0, 0.0)
+            )
+            log_ec = EnergyLogEntry[record_implicit_diag(sim_ec, 0.0)]
+            for step in 1:10
+                step_implicit_pic!(sim_ec, 0.05)
+                push!(log_ec, record_implicit_diag(sim_ec, step * 0.05))
+            end
+            @test validate_energy_conservation(log_ec; rtol = 1.0e-10).passed
+
             icfg = ImplicitSolverConfig(
                 theta = 0.5,
-                coef_diff = 0.1,
                 tol = 1.0e-10,
                 max_iter = 80,
                 krylov_type = SOLVER_GMRES,
