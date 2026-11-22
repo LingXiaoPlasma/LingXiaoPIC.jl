@@ -4,7 +4,7 @@
 [![Dev](https://img.shields.io/badge/docs-dev-blue.svg)](https://henry2004y.github.io/FLEKS.jl/dev)
 [![Build Status](https://github.com/henry2004y/FLEKS.jl/actions/workflows/CI.yml/badge.svg?branch=main)](https://github.com/henry2004y/FLEKS.jl/actions/workflows/CI.yml?query=branch%3Amain)
 [![Coverage](https://codecov.io/gh/henry2004y/FLEKS.jl/branch/main/graph/badge.svg)](https://codecov.io/gh/henry2004y/FLEKS.jl)
-[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
+[![License](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](https://opensource.org/licenses/Apache-2.0)
 
 Pure-Julia implementation of the **Flexible Exascale Kinetic Simulator ([FLEKS](https://github.com/SWMFsoftware/FLEKS))** for space and astrophysical plasma simulations on block-structured Adaptive Mesh Refinement (AMR) grids, built on [`AMReX.jl`](https://github.com/henry2004y/AMReX.jl).
 
