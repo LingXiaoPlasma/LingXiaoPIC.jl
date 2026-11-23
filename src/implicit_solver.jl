@@ -65,6 +65,7 @@ mutable struct ImplicitPICSimulation
     node_curl_curl_E::Vector{AMReX.JlMultiFabAllocated}
     center_div_E::Vector{AMReX.JlMultiFabAllocated}
     node_curl_B::Vector{AMReX.JlMultiFabAllocated}
+    node_smooth_E::Vector{AMReX.JlMultiFabAllocated}
     smooth_scratch3::Vector{AMReX.JlMultiFabAllocated}
 
     # Accurate div(E) cleaning MultiFabs per level
@@ -133,6 +134,7 @@ function ImplicitPICSimulation(
     node_curl_curl_E = [allocate_node_mf(grid, l, 3) for l in 0:(nlev - 1)]
     center_div_E = [allocate_cell_mf(grid, l, 1) for l in 0:(nlev - 1)]
     node_curl_B = [allocate_node_mf(grid, l, 3) for l in 0:(nlev - 1)]
+    node_smooth_E = [allocate_node_mf(grid, l, 3) for l in 0:(nlev - 1)]
     smooth_scratch3 = [allocate_node_mf(grid, l, 3) for l in 0:(nlev - 1)]
 
     center_phi = [allocate_cell_mf(grid, l, 1) for l in 0:(nlev - 1)]
@@ -157,7 +159,7 @@ function ImplicitPICSimulation(
         intrinsic_field === nothing ? nothing : IntrinsicB0Fields(grid, intrinsic_field), species,
         center_B, node_B, node_E, node_E_theta, node_J_hat, node_J_tot, node_mm,
         node_rhs, node_matvec_in, node_matvec_out,
-        center_curl_E, node_curl_curl_E, center_div_E, node_curl_B, smooth_scratch3,
+        center_curl_E, node_curl_curl_E, center_div_E, node_curl_B, node_smooth_E, smooth_scratch3,
         center_phi, center_divE_rhs, center_divE_in, center_divE_out,
         center_mm, node_grad_phi, node_flux_phi, node_net_charge,
         center_hyp_phi, node_div_B,
@@ -281,6 +283,24 @@ const _MM_CORNERS = (
     (0, 0, 0), (1, 0, 0), (0, 1, 0), (1, 1, 0),
     (0, 0, 1), (1, 0, 1), (0, 1, 1), (1, 1, 1),
 )
+
+@inline function apply_ec_smooth!(
+        mf::AMReX.JlMultiFab, scratch::AMReX.JlMultiFab,
+        grid::FLEKSGrid, lev::Int, n_passes::Int, coef::Float64
+    )
+    geom = geometry(grid, lev)
+    AMReX.fill_boundary!(mf, geom)
+    apply_fake2d_k_clamp!(mf, grid.is_fake_2d)
+    for _ in 1:n_passes
+        smooth_multifab!(
+            mf, scratch, geom;
+            di = 1, coef = coef,
+            is_fake_2d = grid.is_fake_2d, ndim = grid.ndim
+        )
+        apply_fake2d_k_clamp!(mf, grid.is_fake_2d)
+    end
+    return nothing
+end
 
 """
     calc_mass_matrix!(sim::ImplicitPICSimulation, dt::Float64)
@@ -409,14 +429,11 @@ function calc_mass_matrix!(sim::ImplicitPICSimulation, dt::Float64)
         AMReX.fill_boundary!(sim.node_J_hat[lev + 1], geom)
         apply_fake2d_k_clamp!(sim.node_J_hat[lev + 1], is_fake_2d)
 
-        if sim.solver_cfg.smooth_J && sim.solver_cfg.n_smooth_J > 0
-            for _ in 1:sim.solver_cfg.n_smooth_J
-                smooth_multifab!(
-                    sim.node_J_hat[lev + 1], sim.smooth_scratch3[lev + 1], geom;
-                    di = 1, coef = sim.solver_cfg.coef_smooth_J,
-                    is_fake_2d = is_fake_2d, ndim = grid.ndim
-                )
-            end
+        if sim.solver_cfg.smooth_E && sim.solver_cfg.n_smooth_E > 0
+            apply_ec_smooth!(
+                sim.node_J_hat[lev + 1], sim.smooth_scratch3[lev + 1],
+                grid, lev, sim.solver_cfg.n_smooth_E, sim.solver_cfg.coef_smooth_E
+            )
         end
 
         AMReX.sum_boundary!(sim.node_mm[lev + 1], geom)
@@ -469,16 +486,20 @@ end
     apply_maxwell_matvec!(sim::ImplicitPICSimulation, dt::Float64)
 
 Evaluate the matrix-free implicit Maxwell operator on `sim.node_matvec_in` into `sim.node_matvec_out`:
-`A(E) = E + (θ*dt)^2 * curl(curl(E)) + 4π * θ * dt * (M ⋅ E)` with `θ = 0.5`.
+`A(E) = E + (θ*dt)^2 * curl(curl(E)) + 4π * θ * dt * (S ⋅ M ⋅ S ⋅ E)` with `θ = 0.5`,
+where `S` is the symmetric binomial smoothing operator (Lapenta 2023) when `smooth_E` is enabled,
+or the identity `I` otherwise.
 """
 function apply_maxwell_matvec!(sim::ImplicitPICSimulation, dt::Float64)
     grid = sim.grid
+    cfg = sim.solver_cfg
     nlev = n_levels(grid)
     is_fake_2d = grid.is_fake_2d
-    theta = sim.solver_cfg.theta
+    theta = cfg.theta
     th_dt = theta * dt
     c_curl2 = th_dt * th_dt
     c_mm = fourPI * th_dt
+    do_smooth = cfg.smooth_E && cfg.n_smooth_E > 0
     k_range = is_fake_2d ? (0:0) : (-1:1)
 
     for lev in 0:(nlev - 1)
@@ -492,44 +513,94 @@ function apply_maxwell_matvec!(sim::ImplicitPICSimulation, dt::Float64)
 
         apply_node_E_bc!(grid, lev, E_in, sim.field_bc)
 
-        # 1. curl(curl(E))
+        # 1. curl(curl(E_in)) on unsmoothed E_in
         curl_node_to_center!(E_in, cCurlE, inv_dx; is_fake_2d = is_fake_2d)
         AMReX.fill_boundary!(cCurlE, geom)
         apply_fake2d_k_clamp!(cCurlE, is_fake_2d)
         curl_center_to_node!(cCurlE, nCC_E, inv_dx; is_fake_2d = is_fake_2d)
 
-        # 2. Combine E + (θ*dt)^2 * curl(curl(E)) + 4π * θ * dt * (M ⋅ E)
-        AMReX.each_fab(E_out) do mfi, vbx, out_arr
-            in_arr = AMReX.array4(E_in, mfi)
-            cc_arr = AMReX.array4(nCC_E, mfi)
-            m_arr = AMReX.array4(M_mf, mfi)
-            rx, ry, rz = AMReX.bounds(vbx)
+        # 2. Mass-matrix action: M ⋅ E_in (or S ⋅ M ⋅ S ⋅ E_in for Lapenta 2023 energy-conserving smoothing)
+        if do_smooth
+            E_sm = sim.node_smooth_E[lev + 1]
+            AMReX.copy!(E_sm, E_in, 0, 0, 3, Int(AMReX.n_grow(E_in)))
+            apply_ec_smooth!(E_sm, sim.smooth_scratch3[lev + 1], grid, lev, cfg.n_smooth_E, cfg.coef_smooth_E)
+            apply_node_E_bc!(grid, lev, E_sm, sim.field_bc)
 
-            @inbounds for k in rz, j in ry, i in rx
-                mx = 0.0
-                my = 0.0
-                mz = 0.0
-                for dk in k_range, dj in -1:1, di in -1:1
-                    s_idx = stencil_offset_to_idx(di, dj, dk, is_fake_2d)
-                    base = s_idx * 9
-                    ex_n = in_arr[i + di, j + dj, k + dk, 1]
-                    ey_n = in_arr[i + di, j + dj, k + dk, 2]
-                    ez_n = in_arr[i + di, j + dj, k + dk, 3]
+            AMReX.each_fab(E_out) do mfi, vbx, out_arr
+                sm_arr = AMReX.array4(E_sm, mfi)
+                m_arr = AMReX.array4(M_mf, mfi)
+                rx, ry, rz = AMReX.bounds(vbx)
 
-                    mx += m_arr[i, j, k, base + 1] * ex_n +
-                        m_arr[i, j, k, base + 4] * ey_n +
-                        m_arr[i, j, k, base + 7] * ez_n
-                    my += m_arr[i, j, k, base + 2] * ex_n +
-                        m_arr[i, j, k, base + 5] * ey_n +
-                        m_arr[i, j, k, base + 8] * ez_n
-                    mz += m_arr[i, j, k, base + 3] * ex_n +
-                        m_arr[i, j, k, base + 6] * ey_n +
-                        m_arr[i, j, k, base + 9] * ez_n
+                @inbounds for k in rz, j in ry, i in rx
+                    mx = 0.0
+                    my = 0.0
+                    mz = 0.0
+                    for dk in k_range, dj in -1:1, di in -1:1
+                        s_idx = stencil_offset_to_idx(di, dj, dk, is_fake_2d)
+                        base = s_idx * 9
+                        ex_n = sm_arr[i + di, j + dj, k + dk, 1]
+                        ey_n = sm_arr[i + di, j + dj, k + dk, 2]
+                        ez_n = sm_arr[i + di, j + dj, k + dk, 3]
+
+                        mx += m_arr[i, j, k, base + 1] * ex_n +
+                            m_arr[i, j, k, base + 4] * ey_n +
+                            m_arr[i, j, k, base + 7] * ez_n
+                        my += m_arr[i, j, k, base + 2] * ex_n +
+                            m_arr[i, j, k, base + 5] * ey_n +
+                            m_arr[i, j, k, base + 8] * ez_n
+                        mz += m_arr[i, j, k, base + 3] * ex_n +
+                            m_arr[i, j, k, base + 6] * ey_n +
+                            m_arr[i, j, k, base + 9] * ez_n
+                    end
+                    out_arr[i, j, k, 1] = mx
+                    out_arr[i, j, k, 2] = my
+                    out_arr[i, j, k, 3] = mz
                 end
+            end
 
-                out_arr[i, j, k, 1] = in_arr[i, j, k, 1] + c_curl2 * cc_arr[i, j, k, 1] + c_mm * mx
-                out_arr[i, j, k, 2] = in_arr[i, j, k, 2] + c_curl2 * cc_arr[i, j, k, 2] + c_mm * my
-                out_arr[i, j, k, 3] = in_arr[i, j, k, 3] + c_curl2 * cc_arr[i, j, k, 3] + c_mm * mz
+            apply_ec_smooth!(E_out, sim.smooth_scratch3[lev + 1], grid, lev, cfg.n_smooth_E, cfg.coef_smooth_E)
+
+            AMReX.each_fab(E_out) do mfi, vbx, out_arr
+                in_arr = AMReX.array4(E_in, mfi)
+                cc_arr = AMReX.array4(nCC_E, mfi)
+                rx, ry, rz = AMReX.bounds(vbx)
+                @inbounds for c in 1:3, k in rz, j in ry, i in rx
+                    out_arr[i, j, k, c] = in_arr[i, j, k, c] + c_curl2 * cc_arr[i, j, k, c] + c_mm * out_arr[i, j, k, c]
+                end
+            end
+        else
+            AMReX.each_fab(E_out) do mfi, vbx, out_arr
+                in_arr = AMReX.array4(E_in, mfi)
+                cc_arr = AMReX.array4(nCC_E, mfi)
+                m_arr = AMReX.array4(M_mf, mfi)
+                rx, ry, rz = AMReX.bounds(vbx)
+
+                @inbounds for k in rz, j in ry, i in rx
+                    mx = 0.0
+                    my = 0.0
+                    mz = 0.0
+                    for dk in k_range, dj in -1:1, di in -1:1
+                        s_idx = stencil_offset_to_idx(di, dj, dk, is_fake_2d)
+                        base = s_idx * 9
+                        ex_n = in_arr[i + di, j + dj, k + dk, 1]
+                        ey_n = in_arr[i + di, j + dj, k + dk, 2]
+                        ez_n = in_arr[i + di, j + dj, k + dk, 3]
+
+                        mx += m_arr[i, j, k, base + 1] * ex_n +
+                            m_arr[i, j, k, base + 4] * ey_n +
+                            m_arr[i, j, k, base + 7] * ez_n
+                        my += m_arr[i, j, k, base + 2] * ex_n +
+                            m_arr[i, j, k, base + 5] * ey_n +
+                            m_arr[i, j, k, base + 8] * ez_n
+                        mz += m_arr[i, j, k, base + 3] * ex_n +
+                            m_arr[i, j, k, base + 6] * ey_n +
+                            m_arr[i, j, k, base + 9] * ez_n
+                    end
+
+                    out_arr[i, j, k, 1] = in_arr[i, j, k, 1] + c_curl2 * cc_arr[i, j, k, 1] + c_mm * mx
+                    out_arr[i, j, k, 2] = in_arr[i, j, k, 2] + c_curl2 * cc_arr[i, j, k, 2] + c_mm * my
+                    out_arr[i, j, k, 3] = in_arr[i, j, k, 3] + c_curl2 * cc_arr[i, j, k, 3] + c_mm * mz
+                end
             end
         end
 
@@ -735,22 +806,9 @@ function solve_implicit_E!(sim::ImplicitPICSimulation, dt::Float64)
         stats = ws.stats
     end
 
-    sim.last_krylov_iters = length(stats.residuals) - 1
+    sim.last_krylov_iters = stats.niter
     sim.last_krylov_rnorm = isempty(stats.residuals) ? 0.0 : last(stats.residuals)
     unpack_vec_to_node_mf!(sim.node_E_theta, sol, grid, sim.field_bc)
-
-    if cfg.smooth_E && cfg.n_smooth_E > 0
-        for lev in 0:(n_levels(grid) - 1)
-            geom = geometry(grid, lev)
-            for _ in 1:cfg.n_smooth_E
-                smooth_multifab!(
-                    sim.node_E_theta[lev + 1], sim.smooth_scratch3[lev + 1], geom;
-                    di = 1, coef = 0.5, is_fake_2d = grid.is_fake_2d, ndim = grid.ndim
-                )
-            end
-            apply_node_E_bc!(grid, lev, sim.node_E_theta[lev + 1], sim.field_bc)
-        end
-    end
     return nothing
 end
 
@@ -1102,11 +1160,27 @@ function step_implicit_pic!(sim::ImplicitPICSimulation, dt::Float64)
             solve_implicit_E!(sim, dt)
         end
 
-        # 3. Implicit midpoint particle mover
+        # 3. Implicit midpoint particle mover (with S(E^{1/2}) when energy-conserving smoothing is active)
+        E_push = sim.node_E_theta
+        if cfg.smooth_E && cfg.n_smooth_E > 0
+            for lev in 0:(n_levels(grid) - 1)
+                AMReX.copy!(
+                    sim.node_smooth_E[lev + 1], sim.node_E_theta[lev + 1],
+                    0, 0, 3, Int(AMReX.n_grow(sim.node_E_theta[lev + 1]))
+                )
+                apply_ec_smooth!(
+                    sim.node_smooth_E[lev + 1], sim.smooth_scratch3[lev + 1],
+                    grid, lev, cfg.n_smooth_E, cfg.coef_smooth_E
+                )
+                apply_node_E_bc!(grid, lev, sim.node_smooth_E[lev + 1], sim.field_bc)
+            end
+            E_push = sim.node_smooth_E
+        end
+
         @timeit sim.timer "push_particles_implicit_pc!" begin
             for sp in sim.species
                 push_particles_implicit_pc!(
-                    sp, grid, sim.node_E_theta, lorentz_node_B(sim), dt;
+                    sp, grid, E_push, lorentz_node_B(sim), dt;
                     n_pc_iter = 1, pbc = sim.part_bc, current_mf = sim.node_J_tot
                 )
             end

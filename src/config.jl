@@ -208,11 +208,9 @@ Base.@kwdef struct ImplicitSolverConfig
     use_curl_upwind_B::Bool = false
     limiter_theta_B::Float64 = 1.0
     fixed_upwind_vel::Float64 = 0.0
-    smooth_J::Bool = false
-    n_smooth_J::Int = 1
-    coef_smooth_J::Float64 = 0.5
     smooth_E::Bool = false
     n_smooth_E::Int = 1
+    coef_smooth_E::Float64 = 0.5
 
     function ImplicitSolverConfig(
             theta::Real, rho_theta::Real, tol::Real, max_iter::Integer,
@@ -221,8 +219,7 @@ Base.@kwdef struct ImplicitSolverConfig
             correct_divE::Bool, n_divE_iter::Integer, divE_tol::Real, divE_max_iter::Integer,
             use_hyperbolic_divB_cleaning::Bool, hyp_decay::Real,
             use_upwind_B::Bool, use_curl_upwind_B::Bool, limiter_theta_B::Real, fixed_upwind_vel::Real,
-            smooth_J::Bool, n_smooth_J::Integer, coef_smooth_J::Real,
-            smooth_E::Bool, n_smooth_E::Integer
+            smooth_E::Bool, n_smooth_E::Integer, coef_smooth_E::Real
         )
         th = Float64(theta)
         th == 0.5 || throw(ArgumentError(
@@ -235,8 +232,7 @@ Base.@kwdef struct ImplicitSolverConfig
             correct_divE, Int(n_divE_iter), Float64(divE_tol), Int(divE_max_iter),
             use_hyperbolic_divB_cleaning, Float64(hyp_decay),
             use_upwind_B, use_curl_upwind_B, Float64(limiter_theta_B), Float64(fixed_upwind_vel),
-            smooth_J, Int(n_smooth_J), Float64(coef_smooth_J),
-            smooth_E, Int(n_smooth_E)
+            smooth_E, Int(n_smooth_E), Float64(coef_smooth_E)
         )
     end
 end
