@@ -34,7 +34,6 @@ Provides:
 module FLEKS
 
 using AMReX
-using Bumper: @no_escape, @alloc
 using OffsetArrays
 using StaticArrays
 using LinearAlgebra

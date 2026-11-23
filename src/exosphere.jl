@@ -436,54 +436,48 @@ function build_neutral_average(grid::FLEKSGrid, exo::ExosphereModel)
     out = [allocate_node_mf(grid, l, 3nC + 1) for l in 0:(n_levels(grid) - 1)]
     rcut = max(exo.inner_radius, exo.Rp)
     rprod = max(rcut, exo.photochem_radius)
-    @no_escape begin
-        sumN = @alloc(Float64, nC)
-        sumNA = @alloc(Float64, nC)
-        prodN = @alloc(Float64, nC)
-        prodNA = @alloc(Float64, nC)
-        dN = @alloc(Float64, nC)
-        dNA = @alloc(Float64, nC)
-        for lev in 0:(n_levels(grid) - 1)
-            plo = prob_lo(grid, lev)
-            dx = cell_size(grid, lev)
-            ndimf = grid.is_fake_2d ? 2 : 3
-            hbox = SVector{3, Float64}(ntuple(d -> d <= ndimf ? dx[d] : 0.0, 3))
-            vbox = prod(hbox[1:ndimf])
-            dom = AMReX.domain(geometry(grid, lev))
-            rxd, ryd, rzd = AMReX.bounds(dom)
-            nhi = (last(rxd) + 1, last(ryd) + 1, last(rzd) + 1)
-            AMReX.each_fab(out[lev + 1]) do mfi, vbx, arr
-                rx, ry, rz = AMReX.bounds(vbx)
-                for k in rz, j in ry, i in rx
-                    idx = (i, j, k)
-                    idx = ntuple(d -> (grid.config.is_periodic[d] && idx[d] == nhi[d]) ? 0 : idx[d], 3)
-                    cvec = SVector{3, Float64}(ntuple(d -> d <= ndimf ? plo[d] + idx[d] * dx[d] - exo.center[d] : 0.0, 3))
-                    fill!(sumN, 0.0); fill!(sumNA, 0.0)
-                    vout = _integrate_cube!(sumN, sumNA, exo, cvec, hbox, 0, rcut)
-                    vpl = vout
-                    if exo.inner_radius <= 0
-                        vpl = vbox
-                    elseif rcut > exo.inner_radius
-                        fill!(dN, 0.0); fill!(dNA, 0.0)
-                        vpl = _integrate_cube!(dN, dNA, exo, cvec, hbox, 0, exo.inner_radius)
-                    end
-                    if rprod > rcut
-                        fill!(prodN, 0.0); fill!(prodNA, 0.0)
-                        _integrate_cube!(prodN, prodNA, exo, cvec, hbox, 0, rprod)
-                    else
-                        prodN .= sumN
-                        prodNA .= sumNA
-                    end
-                    for c in 1:nC
-                        arr[i, j, k, c] = sumN[c] / vbox
-                        arr[i, j, k, nC + c] = prodNA[c] / vbox
-                        arr[i, j, k, 2nC + c] = prodN[c] / vbox
-                    end
-                    arr[i, j, k, 3nC + 1] = vpl / vbox
+    sumN = zeros(nC); sumNA = zeros(nC); prodN = zeros(nC); prodNA = zeros(nC)
+    dN = zeros(nC); dNA = zeros(nC)
+    for lev in 0:(n_levels(grid) - 1)
+        plo = prob_lo(grid, lev)
+        dx = cell_size(grid, lev)
+        ndimf = grid.is_fake_2d ? 2 : 3
+        hbox = SVector{3, Float64}(ntuple(d -> d <= ndimf ? dx[d] : 0.0, 3))
+        vbox = prod(hbox[1:ndimf])
+        dom = AMReX.domain(geometry(grid, lev))
+        rxd, ryd, rzd = AMReX.bounds(dom)
+        nhi = (last(rxd) + 1, last(ryd) + 1, last(rzd) + 1)
+        AMReX.each_fab(out[lev + 1]) do mfi, vbx, arr
+            rx, ry, rz = AMReX.bounds(vbx)
+            for k in rz, j in ry, i in rx
+                idx = (i, j, k)
+                idx = ntuple(d -> (grid.config.is_periodic[d] && idx[d] == nhi[d]) ? 0 : idx[d], 3)
+                cvec = SVector{3, Float64}(ntuple(d -> d <= ndimf ? plo[d] + idx[d] * dx[d] - exo.center[d] : 0.0, 3))
+                fill!(sumN, 0.0); fill!(sumNA, 0.0)
+                vout = _integrate_cube!(sumN, sumNA, exo, cvec, hbox, 0, rcut)
+                vpl = vout
+                if exo.inner_radius <= 0
+                    vpl = vbox
+                elseif rcut > exo.inner_radius
+                    fill!(dN, 0.0); fill!(dNA, 0.0)
+                    vpl = _integrate_cube!(dN, dNA, exo, cvec, hbox, 0, exo.inner_radius)
                 end
+                if rprod > rcut
+                    fill!(prodN, 0.0); fill!(prodNA, 0.0)
+                    _integrate_cube!(prodN, prodNA, exo, cvec, hbox, 0, rprod)
+                else
+                    prodN .= sumN
+                    prodNA .= sumNA
+                end
+                for c in 1:nC
+                    arr[i, j, k, c] = sumN[c] / vbox
+                    arr[i, j, k, nC + c] = prodNA[c] / vbox
+                    arr[i, j, k, 2nC + c] = prodN[c] / vbox
+                end
+                arr[i, j, k, 3nC + 1] = vpl / vbox
             end
-            AMReX.fill_boundary!(out[lev + 1], geometry(grid, lev))
         end
+        AMReX.fill_boundary!(out[lev + 1], geometry(grid, lev))
     end
     return out
 end

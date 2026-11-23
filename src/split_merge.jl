@@ -47,98 +47,107 @@ function split_particles!(
 
             # Bin active particle indices by cell (i, j, k) using a flat cell-linked-list
             rx, ry, rz = AMReX.bounds(vbx)
-            new_idcpu = UInt64[]
-            new_px = Float64[]
-            new_py = Float64[]
-            new_pz = Float64[]
-            new_qp = Float64[]
-            new_up = Float64[]
-            new_vp = Float64[]
-            new_wp = Float64[]
-            new_sup = Int32[]
+            sc = sp.sm_scratch
+            ncells = length(rx) * length(ry) * length(rz)
+            length(sc.cell_head_buf) < ncells && resize!(sc.cell_head_buf, ncells)
+            cell_head_raw = reshape(view(sc.cell_head_buf, 1:ncells), length(rx), length(ry), length(rz))
+            fill!(cell_head_raw, 0)
+            cell_head = OffsetArray(cell_head_raw, rx, ry, rz)
+            p_next = sc.p_next
+            length(p_next) < np && resize!(p_next, np)
+            fill!(view(p_next, 1:np), 0)
+            @inbounds for p in 1:np
+                if !AMReX.is_valid_idcpu(idv[p])
+                    continue
+                end
+                ci = clamp(unsafe_trunc(Int, floor((pxv[p] - plo[1]) * inv_dx[1])), first(rx), last(rx))
+                cj = clamp(unsafe_trunc(Int, floor((pyv[p] - plo[2]) * inv_dx[2])), first(ry), last(ry))
+                ck = is_fake_2d ? 0 : clamp(unsafe_trunc(Int, floor((pzv[p] - plo[3]) * inv_dx[3])), first(rz), last(rz))
+                p_next[p] = cell_head[ci, cj, ck]
+                cell_head[ci, cj, ck] = p
+            end
 
-            @no_escape begin
-                cell_head_raw = @alloc(Int, length(rx), length(ry), length(rz))
-                fill!(cell_head_raw, 0)
-                cell_head = OffsetArray(cell_head_raw, rx, ry, rz)
-                p_next = @alloc(Int, np)
-                fill!(p_next, 0)
-                @inbounds for p in 1:np
-                    if !AMReX.is_valid_idcpu(idv[p])
-                        continue
-                    end
-                    ci = clamp(unsafe_trunc(Int, floor((pxv[p] - plo[1]) * inv_dx[1])), first(rx), last(rx))
-                    cj = clamp(unsafe_trunc(Int, floor((pyv[p] - plo[2]) * inv_dx[2])), first(ry), last(ry))
-                    ck = is_fake_2d ? 0 : clamp(unsafe_trunc(Int, floor((pzv[p] - plo[3]) * inv_dx[3])), first(rz), last(rz))
-                    p_next[p] = cell_head[ci, cj, ck]
-                    cell_head[ci, cj, ck] = p
+            p_indices = sc.p_indices
+            length(p_indices) < np && resize!(p_indices, np)
+            new_idcpu = empty!(sc.new_idcpu)
+            new_px = empty!(sc.new_px)
+            new_py = empty!(sc.new_py)
+            new_pz = empty!(sc.new_pz)
+            new_qp = empty!(sc.new_qp)
+            new_up = empty!(sc.new_up)
+            new_vp = empty!(sc.new_vp)
+            new_wp = empty!(sc.new_wp)
+            new_sup = empty!(sc.new_sup)
+
+            for ck in rz, cj in ry, ci in rx
+                head = cell_head[ci, cj, ck]
+                if head == 0
+                    continue
+                end
+                ncell = 0
+                curr = head
+                @inbounds while curr != 0
+                    ncell += 1
+                    p_indices[ncell] = curr
+                    curr = p_next[curr]
+                end
+                cell_p = @view p_indices[1:ncell]
+                total_abs_q = 0.0
+                max_abs_q = 0.0
+                @inbounds for idx in 1:ncell
+                    aq = abs(qpv[cell_p[idx]])
+                    total_abs_q += aq
+                    aq > max_abs_q && (max_abs_q = aq)
+                end
+                target_q = total_abs_q / max(1, ppc_target)
+                q_thresh = cfg.split_limit * target_q
+                if max_abs_q < q_thresh && ncell >= ppc_target
+                    continue
                 end
 
-                p_indices = @alloc(Int, np)
-                for ck in rz, cj in ry, ci in rx
-                    head = cell_head[ci, cj, ck]
-                    if head == 0
-                        continue
-                    end
-                    ncell = 0
-                    curr = head
-                    @inbounds while curr != 0
-                        ncell += 1
-                        p_indices[ncell] = curr
-                        curr = p_next[curr]
-                    end
-                    cell_p = @view p_indices[1:ncell]
-                    total_abs_q = 0.0
-                    @inbounds for idx in 1:ncell
-                        total_abs_q += abs(qpv[cell_p[idx]])
-                    end
-                    target_q = total_abs_q / max(1, ppc_target)
-                    q_thresh = cfg.split_limit * target_q
+                # Sort descending by |qp| so heaviest particles are split first
+                sort!(cell_p; by = p -> abs(qpv[p]), rev = true, alg = InsertionSort)
 
-                    # Sort descending by |qp| so heaviest particles are split first
-                    sort!(cell_p; by = p -> abs(qpv[p]), rev = true, alg = QuickSort)
+                cell_xlo = plo[1] + (ci + 0.05) * dx[1]
+                cell_xhi = plo[1] + (ci + 0.95) * dx[1]
+                cell_ylo = plo[2] + (cj + 0.05) * dx[2]
+                cell_yhi = plo[2] + (cj + 0.95) * dx[2]
+                cell_zlo = is_fake_2d ? 0.0 : (plo[3] + (ck + 0.05) * dx[3])
+                cell_zhi = is_fake_2d ? 0.0 : (plo[3] + (ck + 0.95) * dx[3])
 
-                    cell_xlo = plo[1] + (ci + 0.05) * dx[1]
-                    cell_xhi = plo[1] + (ci + 0.95) * dx[1]
-                    cell_ylo = plo[2] + (cj + 0.05) * dx[2]
-                    cell_yhi = plo[2] + (cj + 0.95) * dx[2]
-                    cell_zlo = is_fake_2d ? 0.0 : (plo[3] + (ck + 0.05) * dx[3])
-                    cell_zhi = is_fake_2d ? 0.0 : (plo[3] + (ck + 0.95) * dx[3])
+                for p in cell_p
+                    if abs(qpv[p]) >= q_thresh || ncell < ppc_target
+                        half_q = 0.5 * qpv[p]
+                        qpv[p] = half_q
 
-                    for p in cell_p
-                        if abs(qpv[p]) >= q_thresh || ncell < ppc_target
-                            half_q = 0.5 * qpv[p]
-                            qpv[p] = half_q
+                        xp = pxv[p]
+                        yp = pyv[p]
+                        zp = pzv[p]
 
-                            xp = pxv[p]
-                            yp = pyv[p]
-                            zp = pzv[p]
+                        # Small symmetric spatial displacement within the cell
+                        jx = 0.1 * (rand(rng) - 0.5) * dx[1]
+                        jy = 0.1 * (rand(rng) - 0.5) * dx[2]
+                        jz = is_fake_2d ? 0.0 : (0.1 * (rand(rng) - 0.5) * dx[3])
 
-                            # Small symmetric spatial displacement within the cell
-                            jx = 0.1 * (rand(rng) - 0.5) * dx[1]
-                            jy = 0.1 * (rand(rng) - 0.5) * dx[2]
-                            jz = is_fake_2d ? 0.0 : (0.1 * (rand(rng) - 0.5) * dx[3])
-
-                            pxv[p] = clamp(xp - jx, cell_xlo, cell_xhi)
-                            pyv[p] = clamp(yp - jy, cell_ylo, cell_yhi)
-                            if !is_fake_2d
-                                pzv[p] = clamp(zp - jz, cell_zlo, cell_zhi)
-                            end
-
-                            push!(new_idcpu, AMReX.pack_idcpu(sp.next_id, my_rank))
-                            sp.next_id += 1
-                            push!(new_px, clamp(xp + jx, cell_xlo, cell_xhi))
-                            push!(new_py, clamp(yp + jy, cell_ylo, cell_yhi))
-                            push!(new_pz, is_fake_2d ? 0.0 : clamp(zp + jz, cell_zlo, cell_zhi))
-                            push!(new_qp, half_q)
-                            push!(new_up, upv[p])
-                            push!(new_vp, vpv[p])
-                            push!(new_wp, wpv[p])
-                            push!(new_sup, supv[p])
-
-                            ncell += 1
-                            n_split_total += 1
+                        pxv[p] = clamp(xp - jx, cell_xlo, cell_xhi)
+                        pyv[p] = clamp(yp - jy, cell_ylo, cell_yhi)
+                        if !is_fake_2d
+                            pzv[p] = clamp(zp - jz, cell_zlo, cell_zhi)
                         end
+
+                        push!(new_idcpu, AMReX.pack_idcpu(sp.next_id, my_rank))
+                        sp.next_id += 1
+                        push!(new_px, clamp(xp + jx, cell_xlo, cell_xhi))
+                        push!(new_py, clamp(yp + jy, cell_ylo, cell_yhi))
+                        push!(new_pz, is_fake_2d ? 0.0 : clamp(zp + jz, cell_zlo, cell_zhi))
+                        push!(new_qp, half_q)
+                        push!(new_up, upv[p])
+                        push!(new_vp, vpv[p])
+                        push!(new_wp, wpv[p])
+                        push!(new_sup, supv[p])
+
+                        ncell += 1
+                        n_split_total += 1
                     end
                 end
             end
@@ -328,54 +337,57 @@ function merge_particles!(
             wpv = AMReX.tile_real_vec(sp.pc, lev, gidx, tidx, iwp_)
 
             rx, ry, rz = AMReX.bounds(vbx)
-            @no_escape begin
-                cell_head_raw = @alloc(Int, length(rx), length(ry), length(rz))
-                fill!(cell_head_raw, 0)
-                cell_head = OffsetArray(cell_head_raw, rx, ry, rz)
-                p_next = @alloc(Int, np)
-                fill!(p_next, 0)
-                @inbounds for p in 1:np
-                    if !AMReX.is_valid_idcpu(idv[p])
-                        continue
-                    end
-                    ci = clamp(unsafe_trunc(Int, floor((pxv[p] - plo[1]) * inv_dx[1])), first(rx), last(rx))
-                    cj = clamp(unsafe_trunc(Int, floor((pyv[p] - plo[2]) * inv_dx[2])), first(ry), last(ry))
-                    ck = is_fake_2d ? 0 : clamp(unsafe_trunc(Int, floor((pzv[p] - plo[3]) * inv_dx[3])), first(rz), last(rz))
-                    p_next[p] = cell_head[ci, cj, ck]
-                    cell_head[ci, cj, ck] = p
+            sc = sp.sm_scratch
+            ncells = length(rx) * length(ry) * length(rz)
+            length(sc.cell_head_buf) < ncells && resize!(sc.cell_head_buf, ncells)
+            cell_head_raw = reshape(view(sc.cell_head_buf, 1:ncells), length(rx), length(ry), length(rz))
+            fill!(cell_head_raw, 0)
+            cell_head = OffsetArray(cell_head_raw, rx, ry, rz)
+            p_next = sc.p_next
+            length(p_next) < np && resize!(p_next, np)
+            fill!(view(p_next, 1:np), 0)
+            @inbounds for p in 1:np
+                if !AMReX.is_valid_idcpu(idv[p])
+                    continue
                 end
+                ci = clamp(unsafe_trunc(Int, floor((pxv[p] - plo[1]) * inv_dx[1])), first(rx), last(rx))
+                cj = clamp(unsafe_trunc(Int, floor((pyv[p] - plo[2]) * inv_dx[2])), first(ry), last(ry))
+                ck = is_fake_2d ? 0 : clamp(unsafe_trunc(Int, floor((pzv[p] - plo[3]) * inv_dx[3])), first(rz), last(rz))
+                p_next[p] = cell_head[ci, cj, ck]
+                cell_head[ci, cj, ck] = p
+            end
 
-                p_indices = @alloc(Int, np)
-                for ck in rz, cj in ry, ci in rx
-                    head = cell_head[ci, cj, ck]
-                    if head == 0
-                        continue
-                    end
-                    ncell = 0
-                    curr = head
-                    @inbounds while curr != 0
-                        ncell += 1
-                        p_indices[ncell] = curr
-                        curr = p_next[curr]
-                    end
-                    if ncell <= max_cell_p
-                        continue
-                    end
-                    cell_p = @view p_indices[1:ncell]
-                    # Sort by ascending |qp| and velocity proximity so lightest/closest particles merge first
-                    sort!(cell_p; by = p -> (abs(qpv[p]), upv[p] + vpv[p] + wpv[p]), alg = QuickSort)
+            p_indices = sc.p_indices
+            length(p_indices) < np && resize!(p_indices, np)
+            for ck in rz, cj in ry, ci in rx
+                head = cell_head[ci, cj, ck]
+                if head == 0
+                    continue
+                end
+                ncell = 0
+                curr = head
+                @inbounds while curr != 0
+                    ncell += 1
+                    p_indices[ncell] = curr
+                    curr = p_next[curr]
+                end
+                if ncell <= max_cell_p
+                    continue
+                end
+                cell_p = @view p_indices[1:ncell]
+                # Sort by ascending |qp| and velocity proximity so lightest/closest particles merge first
+                sort!(cell_p; by = p -> (abs(qpv[p]), upv[p] + vpv[p] + wpv[p]), alg = QuickSort)
 
-                    idx_start = 1
-                    n_cur = ncell
-                    while n_cur > max_cell_p && (idx_start + k_elem - 1) <= ncell
-                        cluster = @view cell_p[idx_start:(idx_start + k_elem - 1)]
-                        removed = merge_cluster_exact!(
-                            cluster, pxv, pyv, pzv, qpv, upv, vpv, wpv, idv, is_fake_2d, rng
-                        )
-                        n_removed_total += removed
-                        n_cur -= removed
-                        idx_start += k_elem
-                    end
+                idx_start = 1
+                n_cur = ncell
+                while n_cur > max_cell_p && (idx_start + k_elem - 1) <= ncell
+                    cluster = @view cell_p[idx_start:(idx_start + k_elem - 1)]
+                    removed = merge_cluster_exact!(
+                        cluster, pxv, pyv, pzv, qpv, upv, vpv, wpv, idv, is_fake_2d, rng
+                    )
+                    n_removed_total += removed
+                    n_cur -= removed
+                    idx_start += k_elem
                 end
             end
         end

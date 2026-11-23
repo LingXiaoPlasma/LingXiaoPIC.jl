@@ -39,6 +39,27 @@ struct ParticleTileBackup
     wp::Vector{Float64}
 end
 
+struct SplitMergeScratch
+    cell_head_buf::Vector{Int}
+    p_next::Vector{Int}
+    p_indices::Vector{Int}
+    new_idcpu::Vector{UInt64}
+    new_px::Vector{Float64}
+    new_py::Vector{Float64}
+    new_pz::Vector{Float64}
+    new_qp::Vector{Float64}
+    new_up::Vector{Float64}
+    new_vp::Vector{Float64}
+    new_wp::Vector{Float64}
+    new_sup::Vector{Int32}
+end
+
+SplitMergeScratch() = SplitMergeScratch(
+    Int[], Int[], Int[],
+    UInt64[], Float64[], Float64[], Float64[], Float64[],
+    Float64[], Float64[], Float64[], Int32[]
+)
+
 """
     PicParticles(grid::FLEKSGrid, cfg::SpeciesConfig, species_id::Int=1)
 
@@ -56,6 +77,8 @@ mutable struct PicParticles
     pc::AMReX.JlParticleContainerAllocated
     next_id::Int64
     backups::Dict{Tuple{Int, Int, Int}, ParticleTileBackup}
+    tile_energies::Vector{Float64}
+    sm_scratch::SplitMergeScratch
 end
 
 function PicParticles(grid::FLEKSGrid, cfg::SpeciesConfig, species_id::Int = 1)
@@ -64,7 +87,8 @@ function PicParticles(grid::FLEKSGrid, cfg::SpeciesConfig, species_id::Int = 1)
     qom_sign = qom >= 0.0 ? 1.0 : -1.0
     return PicParticles(
         cfg, species_id, cfg.charge, cfg.mass, qom, qom_sign,
-        pc, Int64(1), Dict{Tuple{Int, Int, Int}, ParticleTileBackup}()
+        pc, Int64(1), Dict{Tuple{Int, Int, Int}, ParticleTileBackup}(),
+        Float64[], SplitMergeScratch()
     )
 end
 
@@ -1225,14 +1249,19 @@ and return the total species kinetic energy.
 end
 
 function _sum_moments_tiles_threaded!(energies, tiles, plo, inv_dx, inv_vol, m_over_abs_q, is_fake_2d)
-    Threads.@threads :static for t in eachindex(tiles)
+    ntiles = length(tiles)
+    Threads.@threads :static for t in 1:ntiles
         mom_arr, B_arr, idv, pxv, pyv, pzv, qpv, upv, vpv, wpv, np = tiles[t]
         energies[t] = _sum_moments_tile!(
             mom_arr, B_arr, idv, pxv, pyv, pzv, qpv, upv, vpv, wpv, np,
             plo, inv_dx, inv_vol, m_over_abs_q, is_fake_2d
         )
     end
-    return sum(energies)
+    s = 0.0
+    @inbounds for t in 1:ntiles
+        s += energies[t]
+    end
+    return s
 end
 
 function sum_moments!(
@@ -1298,11 +1327,11 @@ function sum_moments!(
             end
             ntiles = length(tiles)
             if ntiles > 0
-                total_energy_ref[] += @no_escape begin
-                    energies = @alloc(Float64, ntiles)
-                    fill!(energies, 0.0)
-                    _sum_moments_tiles_threaded!(energies, tiles, plo, inv_dx, inv_vol, m_over_abs_q, is_fake_2d)
-                end
+                energies = sp.tile_energies
+                length(energies) < ntiles && resize!(energies, ntiles)
+                total_energy_ref[] += _sum_moments_tiles_threaded!(
+                    energies, tiles, plo, inv_dx, inv_vol, m_over_abs_q, is_fake_2d
+                )
             end
         end
 

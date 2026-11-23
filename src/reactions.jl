@@ -159,6 +159,21 @@ Code-unit reaction/source configuration attached to a simulation's grid and spec
 The electron species is the first negatively charged kinetic species (full PIC); in hybrid
 runs the electrons are a quasi-neutral fluid with the solver electron temperature.
 """
+struct ReactionSourceScratch
+    T0::Vector{Float64}
+    mass::Vector{Float64}
+    Z::Vector{Float64}
+    nuL::Vector{Float64}
+    nuR::Vector{Float64}
+    stf::Vector{Float64}
+    Sn::Vector{Float64}
+    Su::Matrix{Float64}
+    ST::Vector{Float64}
+    nsp::Vector{Float64}
+    usp::Matrix{Float64}
+    Tsp::Vector{Float64}
+end
+
 mutable struct ReactionSet
     exo::Union{Nothing, ExosphereModel}
     comp_species::Vector{Int}
@@ -178,6 +193,7 @@ mutable struct ReactionSet
     step::Int
     inject_count::Vector{Int}
     inject_mass::Vector{Float64}
+    scratch::ReactionSourceScratch
 end
 
 _species_of(sim) = sim.species
@@ -234,10 +250,19 @@ function ReactionSet(
     neu = exosphere === nothing ? AMReX.JlMultiFabAllocated[] : build_neutral_average(grid, exosphere)
     src = [[allocate_node_mf(grid, l, 5) for l in 0:(nlev - 1)] for _ in 1:nS]
     loss = [[allocate_node_mf(grid, l, 1) for l in 0:(nlev - 1)] for _ in 1:nS]
+    T0 = nC == 0 ? Float64[] : Float64[c.T0 for c in exosphere.comps]
+    mass = Float64[sp.mass for sp in species]
+    Z = Float64[sp.charge for sp in species]
+    scratch = ReactionSourceScratch(
+        T0, mass, Z,
+        zeros(nS), zeros(nS), ones(nS),
+        zeros(nS), zeros(3, nS), zeros(nS),
+        zeros(nS), zeros(3, nS), zeros(nS)
+    )
     return ReactionSet(
         exosphere, csp, photo, impact, cx, collect(Recombination, recombination),
         collect(ChemistryReaction, chemistry), source_particles, emission, eidx,
-        _hybrid_Te(sim), nref, neu, src, loss, 0, zeros(Int, nS), zeros(nS)
+        _hybrid_Te(sim), nref, neu, src, loss, 0, zeros(Int, nS), zeros(nS), scratch
     )
 end
 
@@ -279,180 +304,170 @@ function set_source!(rs::ReactionSet, sim, dt::Float64)
     nS = length(species)
     nC = rs.exo === nothing ? 0 : n_components(rs.exo)
     eS = rs.electron_species
-    @no_escape begin
-        T0 = @alloc(Float64, nC)
-        if nC > 0
-            @inbounds for c in 1:nC
-                T0[c] = rs.exo.comps[c].T0
-            end
+    sc = rs.scratch
+    T0 = sc.T0
+    mass = sc.mass
+    Z = sc.Z
+    nuL = sc.nuL
+    nuR = sc.nuR
+    stf = sc.stf
+    Sn = sc.Sn
+    Su = sc.Su
+    ST = sc.ST
+    nsp = sc.nsp
+    usp = sc.usp
+    Tsp = sc.Tsp
+    for lev in 0:(n_levels(grid) - 1)
+        for s in 1:nS
+            AMReX.set_val!(rs.node_source[s][lev + 1], 0.0)
+            AMReX.set_val!(rs.node_loss[s][lev + 1], 0.0)
         end
-        mass = @alloc(Float64, nS)
-        Z = @alloc(Float64, nS)
-        @inbounds for s in 1:nS
-            mass[s] = species[s].mass
-            Z[s] = species[s].charge
-        end
-        nuL = @alloc(Float64, nS)
-        nuR = @alloc(Float64, nS)
-        stf = @alloc(Float64, nS)
-        Sn = @alloc(Float64, nS)
-        Su = @alloc(Float64, 3, nS)
-        ST = @alloc(Float64, nS)
-        nsp = @alloc(Float64, nS)
-        usp = @alloc(Float64, 3, nS)
-        Tsp = @alloc(Float64, nS)
-        for lev in 0:(n_levels(grid) - 1)
-            for s in 1:nS
-                AMReX.set_val!(rs.node_source[s][lev + 1], 0.0)
-                AMReX.set_val!(rs.node_loss[s][lev + 1], 0.0)
-            end
-            AMReX.each_fab(rs.node_source[1][lev + 1]) do mfi, vbx, _
-                mom = [AMReX.array4(sim.node_plasma[s][lev + 1], mfi) for s in 1:nS]
-                src = [AMReX.array4(rs.node_source[s][lev + 1], mfi) for s in 1:nS]
-                lss = [AMReX.array4(rs.node_loss[s][lev + 1], mfi) for s in 1:nS]
-                neu = nC > 0 ? AMReX.array4(rs.neu[lev + 1], mfi) : nothing
-                rx, ry, rz = AMReX.bounds(vbx)
-                for k in rz, j in ry, i in rx
-                    # plasma state of the node
-                    for s in 1:nS
-                        ρ = mom[s][i, j, k, iRho_]
-                        if ρ > 0
-                            nsp[s] = ρ / mass[s]
-                            for d in 1:3
-                                usp[d, s] = mom[s][i, j, k, iMx_ + d - 1] / ρ
-                            end
-                            p = (mom[s][i, j, k, iPxx_] + mom[s][i, j, k, iPyy_] + mom[s][i, j, k, iPzz_]) / 3
-                            Tsp[s] = max(p, 0.0) / nsp[s]
-                        else
-                            nsp[s] = 0.0; Tsp[s] = 0.0
-                            usp[1, s] = usp[2, s] = usp[3, s] = 0.0
+        AMReX.each_fab(rs.node_source[1][lev + 1]) do mfi, vbx, _
+            mom = [AMReX.array4(sim.node_plasma[s][lev + 1], mfi) for s in 1:nS]
+            src = [AMReX.array4(rs.node_source[s][lev + 1], mfi) for s in 1:nS]
+            lss = [AMReX.array4(rs.node_loss[s][lev + 1], mfi) for s in 1:nS]
+            neu = nC > 0 ? AMReX.array4(rs.neu[lev + 1], mfi) : nothing
+            rx, ry, rz = AMReX.bounds(vbx)
+            for k in rz, j in ry, i in rx
+                # plasma state of the node
+                for s in 1:nS
+                    ρ = mom[s][i, j, k, iRho_]
+                    if ρ > 0
+                        nsp[s] = ρ / mass[s]
+                        for d in 1:3
+                            usp[d, s] = mom[s][i, j, k, iMx_ + d - 1] / ρ
                         end
-                    end
-                    if eS > 0
-                        ne = nsp[eS]; Te = Tsp[eS]
+                        p = (mom[s][i, j, k, iPxx_] + mom[s][i, j, k, iPyy_] + mom[s][i, j, k, iPzz_]) / 3
+                        Tsp[s] = max(p, 0.0) / nsp[s]
                     else
-                        ne = 0.0
-                        @inbounds for s in 1:nS
-                            Z[s] > 0 && (ne += Z[s] * nsp[s])
-                        end
-                        Te = rs.hybrid_Te
+                        nsp[s] = 0.0; Tsp[s] = 0.0
+                        usp[1, s] = usp[2, s] = usp[3, s] = 0.0
                     end
-                    frac = nC > 0 ? neu[i, j, k, 3nC + 1] : 1.0
+                end
+                if eS > 0
+                    ne = nsp[eS]; Te = Tsp[eS]
+                else
+                    ne = 0.0
+                    @inbounds for s in 1:nS
+                        Z[s] > 0 && (ne += Z[s] * nsp[s])
+                    end
+                    Te = rs.hybrid_Te
+                end
+                frac = nC > 0 ? neu[i, j, k, 3nC + 1] : 1.0
 
-                    fill!(nuL, 0.0); fill!(nuR, 0.0); fill!(Sn, 0.0); fill!(Su, 0.0); fill!(ST, 0.0)
-                    # ---- loss frequencies ----
-                    if !isempty(rs.cx)
-                        for c in 1:nC
-                            nn = frac > 0 ? neu[i, j, k, c] / frac : 0.0
-                            nn <= 0 && continue
-                            for s in 1:nS
-                                Z[s] > 0 || continue
-                                nuL[s] += nn * rs.cx[c, s] * sqrt(usp[1, s]^2 + usp[2, s]^2 + usp[3, s]^2)
-                            end
+                fill!(nuL, 0.0); fill!(nuR, 0.0); fill!(Sn, 0.0); fill!(Su, 0.0); fill!(ST, 0.0)
+                # ---- loss frequencies ----
+                if !isempty(rs.cx)
+                    for c in 1:nC
+                        nn = frac > 0 ? neu[i, j, k, c] / frac : 0.0
+                        nn <= 0 && continue
+                        for s in 1:nS
+                            Z[s] > 0 || continue
+                            nuL[s] += nn * rs.cx[c, s] * sqrt(usp[1, s]^2 + usp[2, s]^2 + usp[3, s]^2)
                         end
                     end
-                    for r in rs.recomb
-                        ν = _recomb_k(r, Te) * ne
-                        nuL[r.species] += ν
-                        nuR[r.species] += ν
+                end
+                for r in rs.recomb
+                    ν = _recomb_k(r, Te) * ne
+                    nuL[r.species] += ν
+                    nuR[r.species] += ν
+                end
+                for rx_item in rs.chem
+                    rx_item.reactant > 0 || continue
+                    c = rx_item.neutral
+                    ν = if rx_item.is_photo
+                        ep = neu[i, j, k, 2nC + c]
+                        rx_item.rate * (ep > 0 ? neu[i, j, k, nC + c] / ep : 0.0)
+                    else
+                        _chem_k(rx_item, Te) * (c > 0 ? (frac > 0 ? neu[i, j, k, c] / frac : 0.0) : ne)
                     end
-                    for rx_item in rs.chem
-                        rx_item.reactant > 0 || continue
-                        c = rx_item.neutral
+                    ν <= 0 && continue
+                    nuL[rx_item.reactant] += ν
+                    rx_item.product == 0 && (nuR[rx_item.reactant] += ν)
+                end
+                for s in 1:nS
+                    stf[s] = stiff_factor(nuL[s] * dt)
+                end
+                # ---- ionization and charge-exchange products ----
+                for c in 1:nC
+                    isempty(rs.comp_species) && break
+                    p = rs.comp_species[c]
+                    dens = neu[i, j, k, c]
+                    dens <= 0 && continue
+                    Sion = 0.0
+                    isempty(rs.photo) || (Sion += rs.photo[c] * neu[i, j, k, nC + c])
+                    isempty(rs.impact) || (Sion += _impact_rate(rs.impact[c], ne, Te) * neu[i, j, k, 2nC + c])
+                    Scx = 0.0
+                    if !isempty(rs.cx)
+                        for s in 1:nS
+                            (Z[s] > 0 && nsp[s] > 0) || continue
+                            Scx += dens * nsp[s] * stf[s] * rs.cx[c, s] * sqrt(usp[1, s]^2 + usp[2, s]^2 + usp[3, s]^2)
+                        end
+                    end
+                    S = Sion + Scx
+                    Sn[p] += S
+                    ST[p] += S * T0[c]
+                    if Sion > 0 && eS > 0
+                        Sn[eS] += Sion
+                        ST[eS] += Sion * T0[c]
+                    end
+                end
+                # ---- chemistry products ----
+                for rx_item in rs.chem
+                    c = rx_item.neutral
+                    sR = 0.0
+                    if rx_item.reactant > 0
                         ν = if rx_item.is_photo
                             ep = neu[i, j, k, 2nC + c]
                             rx_item.rate * (ep > 0 ? neu[i, j, k, nC + c] / ep : 0.0)
                         else
                             _chem_k(rx_item, Te) * (c > 0 ? (frac > 0 ? neu[i, j, k, c] / frac : 0.0) : ne)
                         end
-                        ν <= 0 && continue
-                        nuL[rx_item.reactant] += ν
-                        rx_item.product == 0 && (nuR[rx_item.reactant] += ν)
+                        sR = ν * stf[rx_item.reactant] * nsp[rx_item.reactant] * frac
+                    elseif c > 0
+                        sR = rx_item.is_photo ? rx_item.rate * neu[i, j, k, nC + c] : _chem_k(rx_item, Te) * ne * neu[i, j, k, 2nC + c]
                     end
-                    for s in 1:nS
-                        stf[s] = stiff_factor(nuL[s] * dt)
-                    end
-                    # ---- ionization and charge-exchange products ----
-                    for c in 1:nC
-                        isempty(rs.comp_species) && break
-                        p = rs.comp_species[c]
-                        dens = neu[i, j, k, c]
-                        dens <= 0 && continue
-                        Sion = 0.0
-                        isempty(rs.photo) || (Sion += rs.photo[c] * neu[i, j, k, nC + c])
-                        isempty(rs.impact) || (Sion += _impact_rate(rs.impact[c], ne, Te) * neu[i, j, k, 2nC + c])
-                        Scx = 0.0
-                        if !isempty(rs.cx)
-                            for s in 1:nS
-                                (Z[s] > 0 && nsp[s] > 0) || continue
-                                Scx += dens * nsp[s] * stf[s] * rs.cx[c, s] * sqrt(usp[1, s]^2 + usp[2, s]^2 + usp[3, s]^2)
-                            end
+                    (rx_item.product <= 0 || sR <= 0) && continue
+                    p = rx_item.product
+                    Sn[p] += sR
+                    if rx_item.reactant > 0
+                        r = rx_item.reactant
+                        for d in 1:3
+                            Su[d, p] += sR * usp[d, r]
                         end
-                        S = Sion + Scx
-                        Sn[p] += S
-                        ST[p] += S * T0[c]
-                        if Sion > 0 && eS > 0
-                            Sn[eS] += Sion
-                            ST[eS] += Sion * T0[c]
+                        ST[p] += sR * Tsp[r]
+                    else
+                        kT = c > 0 ? T0[c] : 0.0
+                        ST[p] += sR * kT
+                        if eS > 0
+                            Sn[eS] += sR
+                            ST[eS] += sR * kT
                         end
-                    end
-                    # ---- chemistry products ----
-                    for rx_item in rs.chem
-                        c = rx_item.neutral
-                        sR = 0.0
-                        if rx_item.reactant > 0
-                            ν = if rx_item.is_photo
-                                ep = neu[i, j, k, 2nC + c]
-                                rx_item.rate * (ep > 0 ? neu[i, j, k, nC + c] / ep : 0.0)
-                            else
-                                _chem_k(rx_item, Te) * (c > 0 ? (frac > 0 ? neu[i, j, k, c] / frac : 0.0) : ne)
-                            end
-                            sR = ν * stf[rx_item.reactant] * nsp[rx_item.reactant] * frac
-                        elseif c > 0
-                            sR = rx_item.is_photo ? rx_item.rate * neu[i, j, k, nC + c] : _chem_k(rx_item, Te) * ne * neu[i, j, k, 2nC + c]
-                        end
-                        (rx_item.product <= 0 || sR <= 0) && continue
-                        p = rx_item.product
-                        Sn[p] += sR
-                        if rx_item.reactant > 0
-                            r = rx_item.reactant
-                            for d in 1:3
-                                Su[d, p] += sR * usp[d, r]
-                            end
-                            ST[p] += sR * Tsp[r]
-                        else
-                            kT = c > 0 ? T0[c] : 0.0
-                            ST[p] += sR * kT
-                            if eS > 0
-                                Sn[eS] += sR
-                                ST[eS] += sR * kT
-                            end
-                        end
-                    end
-                    # ---- electron loss by recombination ----
-                    if eS > 0
-                        recomb = 0.0
-                        for s in 1:nS
-                            nuR[s] > 0 && (recomb += nsp[s] * nuR[s] * stf[s])
-                        end
-                        if recomb > 0 && ne > 0
-                            nuL[eS] = dt > 0 ? -log1p(-min(recomb * dt / ne, 1 - 1.0e-12)) / dt : recomb / ne
-                        end
-                    end
-                    for s in 1:nS
-                        src[s][i, j, k, 1] = Sn[s]
-                        src[s][i, j, k, 2] = Su[1, s]
-                        src[s][i, j, k, 3] = Su[2, s]
-                        src[s][i, j, k, 4] = Su[3, s]
-                        src[s][i, j, k, 5] = ST[s]
-                        lss[s][i, j, k, 1] = nuL[s]
                     end
                 end
+                # ---- electron loss by recombination ----
+                if eS > 0
+                    recomb = 0.0
+                    for s in 1:nS
+                        nuR[s] > 0 && (recomb += nsp[s] * nuR[s] * stf[s])
+                    end
+                    if recomb > 0 && ne > 0
+                        nuL[eS] = dt > 0 ? -log1p(-min(recomb * dt / ne, 1 - 1.0e-12)) / dt : recomb / ne
+                    end
+                end
+                for s in 1:nS
+                    src[s][i, j, k, 1] = Sn[s]
+                    src[s][i, j, k, 2] = Su[1, s]
+                    src[s][i, j, k, 3] = Su[2, s]
+                    src[s][i, j, k, 4] = Su[3, s]
+                    src[s][i, j, k, 5] = ST[s]
+                    lss[s][i, j, k, 1] = nuL[s]
+                end
             end
-            for s in 1:nS
-                AMReX.fill_boundary!(rs.node_source[s][lev + 1], geometry(grid, lev))
-                AMReX.fill_boundary!(rs.node_loss[s][lev + 1], geometry(grid, lev))
-            end
+        end
+        for s in 1:nS
+            AMReX.fill_boundary!(rs.node_source[s][lev + 1], geometry(grid, lev))
+            AMReX.fill_boundary!(rs.node_loss[s][lev + 1], geometry(grid, lev))
         end
     end
     return nothing
