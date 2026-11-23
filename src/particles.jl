@@ -1103,7 +1103,8 @@ function sum_moments!(
         convert_to_fluid::Bool = true
     )::Float64
     nlev = n_levels(grid)
-    total_energy = 0.0
+    is_fake_2d = grid.is_fake_2d
+    total_energy_ref = Ref(0.0)
     m_over_abs_q = sp.config.is_neutral ? sp.mass : (sp.mass / abs(sp.charge))
 
     for lev in 0:(nlev - 1)
@@ -1130,26 +1131,27 @@ function sum_moments!(
             vpv = AMReX.tile_real_vec(sp.pc, lev, gidx, tidx, ivp_)
             wpv = AMReX.tile_real_vec(sp.pc, lev, gidx, tidx, iwp_)
 
+            tile_energy = 0.0
             @inbounds for p in 1:np
                 if !AMReX.is_valid_idcpu(idv[p])
                     continue
                 end
                 xp = pxv[p]
                 yp = pyv[p]
-                zp = grid.is_fake_2d ? 0.0 : pzv[p]
+                zp = is_fake_2d ? 0.0 : pzv[p]
                 qp = qpv[p]
                 up = upv[p]
                 vp = vpv[p]
                 wp = wpv[p]
 
                 v2 = up * up + vp * vp + wp * wp
-                total_energy += 0.5 * abs(qp) * m_over_abs_q * v2
+                tile_energy += 0.5 * abs(qp) * m_over_abs_q * v2
 
                 (i0, j0, k0), _, weights = find_node_interpolation_cic(
-                    xp, yp, zp, plo, inv_dx, grid.is_fake_2d
+                    xp, yp, zp, plo, inv_dx, is_fake_2d
                 )
 
-                bx, by, bz = interpolate_node_vector_cic(B_arr, i0, j0, k0, weights, grid.is_fake_2d)
+                bx, by, bz = interpolate_node_vector_cic(B_arr, i0, j0, k0, weights, is_fake_2d)
                 b2 = bx * bx + by * by + bz * bz
                 u_par2 = b2 > 1.0e-30 ? ((up * bx + vp * by + wp * bz)^2 / b2) : 0.0
                 u_perp2 = max(0.0, v2 - u_par2)
@@ -1181,7 +1183,7 @@ function sum_moments!(
                     mom_arr[i0, j0 + 1, k0, c] += w010 * vc
                     mom_arr[i0 + 1, j0 + 1, k0, c] += w110 * vc
                 end
-                if !grid.is_fake_2d
+                if !is_fake_2d
                     w001, w101, w011, w111 = w_hi
                     k1 = k0 + 1
                     for c in 1:nMoments
@@ -1193,22 +1195,23 @@ function sum_moments!(
                     end
                 end
             end
+            total_energy_ref[] += tile_energy
         end
 
         geom = geometry(grid, lev)
         fold_wall_ghost_nodes!(grid, lev, mom_mf, pbc)
         AMReX.sum_boundary!(mom_mf, geom)
         AMReX.fill_boundary!(mom_mf, geom)
-        apply_fake2d_k_clamp!(mom_mf, grid.is_fake_2d)
+        apply_fake2d_k_clamp!(mom_mf, is_fake_2d)
 
         if convert_to_fluid
             convert_to_fluid_moments!(sp, mom_mf)
             AMReX.fill_boundary!(mom_mf, geom)
-            apply_fake2d_k_clamp!(mom_mf, grid.is_fake_2d)
+            apply_fake2d_k_clamp!(mom_mf, is_fake_2d)
         end
     end
 
-    return AMReX.parallel_reduce_sum(total_energy)
+    return AMReX.parallel_reduce_sum(total_energy_ref[])
 end
 
 """

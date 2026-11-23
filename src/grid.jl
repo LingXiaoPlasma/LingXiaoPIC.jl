@@ -247,6 +247,11 @@ function update_node_status!(g::FLEKSGrid, lev::Int)
 
     AMReX.fill_boundary!(ns, geom)
 
+    nx_dom = dhi[1] - dlo[1]
+    ny_dom = dhi[2] - dlo[2]
+    nz_dom = dhi[3] - dlo[3]
+    claimed = Set{NTuple{3, Int}}()
+
     AMReX.each_fab(ns) do mfi, vbx, arr
         rx, ry, rz = AMReX.bounds(vbx)
         vlo = (first(rx), first(ry), first(rz))
@@ -263,6 +268,17 @@ function update_node_status!(g::FLEKSGrid, lev::Int)
                 !(is_per[2] && j == dhi[2]) &&
                 !(g.is_fake_2d && k > dlo[3]) &&
                 !(!g.is_fake_2d && is_per[3] && k == dhi[3])
+            if is_unique_owner
+                iw = is_per[1] ? (mod(i - dlo[1], nx_dom) + dlo[1]) : i
+                jw = is_per[2] ? (mod(j - dlo[2], ny_dom) + dlo[2]) : j
+                kw = (!g.is_fake_2d && is_per[3]) ? (mod(k - dlo[3], nz_dom) + dlo[3]) : k
+                key = (iw, jw, kw)
+                if key in claimed
+                    is_unique_owner = false
+                else
+                    push!(claimed, key)
+                end
+            end
             if !is_unique_owner
                 st = Bit.remove_owner(st)
             end

@@ -290,6 +290,22 @@ const _MM_CORNERS = (
     (0, 0, 1), (1, 0, 1), (0, 1, 1), (1, 1, 1),
 )
 
+const _MM_BASE_2D = ntuple(16) do idx
+    g = ((idx - 1) >> 2) + 1
+    h = ((idx - 1) & 3) + 1
+    agx, agy, agz = _MM_CORNERS[g]
+    ahx, ahy, ahz = _MM_CORNERS[h]
+    stencil_offset_to_idx(ahx - agx, ahy - agy, ahz - agz, true) * 9
+end
+
+const _MM_BASE_3D = ntuple(64) do idx
+    g = ((idx - 1) >> 3) + 1
+    h = ((idx - 1) & 7) + 1
+    agx, agy, agz = _MM_CORNERS[g]
+    ahx, ahy, ahz = _MM_CORNERS[h]
+    stencil_offset_to_idx(ahx - agx, ahy - agy, ahz - agz, false) * 9
+end
+
 @inline function apply_ec_smooth!(
         mf::AMReX.JlMultiFab, scratch::AMReX.JlMultiFab,
         grid::FLEKSGrid, lev::Int, n_passes::Int, coef::Float64
@@ -326,6 +342,7 @@ function calc_mass_matrix!(sim::ImplicitPICSimulation, dt::Float64)
 
     ncorners = is_fake_2d ? 4 : 8
     node_B_lorentz = lorentz_node_B(sim)
+    has_particles_lev = fill(false, nlev)
 
     for sp in sim.species
         if sp.config.is_neutral
@@ -341,16 +358,27 @@ function calc_mass_matrix!(sim::ImplicitPICSimulation, dt::Float64)
             B_mf = node_B_lorentz[lev + 1]
             J_mf = sim.node_J_hat[lev + 1]
             M_mf = sim.node_mm[lev + 1]
+            lev_has_p = Ref(false)
 
             AMReX.each_fab(J_mf) do mfi, vbx, j_arr
-                B_arr = AMReX.array4(B_mf, mfi)
-                m_arr = AMReX.array4(M_mf, mfi)
                 gidx = Int(AMReX.grid_index(mfi))
                 tidx = Int(AMReX.local_tile_index(mfi))
                 np = Int(AMReX.tile_num_particles(sp.pc, Int32(lev), Int32(gidx), Int32(tidx)))
                 if np == 0
                     return
                 end
+                lev_has_p[] = true
+
+                B_arr = AMReX.array4(B_mf, mfi)
+                m_arr = AMReX.array4(M_mf, mfi)
+                m_raw = parent(m_arr)
+                m_ax = axes(m_arr)
+                m_ox = first(m_ax[1])
+                m_oy = first(m_ax[2])
+                m_oz = first(m_ax[3])
+                m_sy = size(m_raw, 1)
+                m_sz = m_sy * size(m_raw, 2)
+                m_sc = m_sz * size(m_raw, 3)
 
                 idv = AMReX.tile_idcpu_vec(sp.pc, lev, gidx, tidx)
                 pxv, pyv, pzv = AMReX.tile_pos_vecs(sp.pc, lev, gidx, tidx)
@@ -377,58 +405,111 @@ function calc_mass_matrix!(sim::ImplicitPICSimulation, dt::Float64)
                     bx, by, bz = interpolate_node_vector_cic(B_arr, i0, j0, k0, weights, is_fake_2d)
 
                     R = rotation_tensor(qdto2mc * bx, qdto2mc * by, qdto2mc * bz)
-                    u_rot_x = R[1, 1] * up + R[1, 2] * vp + R[1, 3] * wp
-                    u_rot_y = R[2, 1] * up + R[2, 2] * vp + R[2, 3] * wp
-                    u_rot_z = R[3, 1] * up + R[3, 2] * vp + R[3, 3] * wp
+                    r1 = R[1]; r2 = R[2]; r3 = R[3]
+                    r4 = R[4]; r5 = R[5]; r6 = R[6]
+                    r7 = R[7]; r8 = R[8]; r9 = R[9]
+                    u_rot_x = r1 * up + r4 * vp + r7 * wp
+                    u_rot_y = r2 * up + r5 * vp + r8 * wp
+                    u_rot_z = r3 * up + r6 * vp + r9 * wp
 
                     q_dens = q_factor * qpv[p] * inv_vol
                     mm_scale = q_dens * qdto2mc
 
                     w_lo, w_hi = weights
-                    w_tuple = (
-                        w_lo[1], w_lo[2], w_lo[3], w_lo[4],
-                        w_hi[1], w_hi[2], w_hi[3], w_hi[4],
-                    )
-
-                    for g in 1:ncorners
-                        wg = w_tuple[g]
-                        if wg == 0.0
-                            continue
-                        end
-                        agx, agy, agz = _MM_CORNERS[g]
-                        ig = i0 + agx
-                        jg = j0 + agy
-                        kg = k0 + agz
-
-                        jg_w = q_dens * wg
-                        j_arr[ig, jg, kg, 1] += jg_w * u_rot_x
-                        j_arr[ig, jg, kg, 2] += jg_w * u_rot_y
-                        j_arr[ig, jg, kg, 3] += jg_w * u_rot_z
-
-                        for h in 1:ncorners
-                            wh = w_tuple[h]
-                            if wh == 0.0
+                    if is_fake_2d
+                        w_tuple4 = w_lo
+                        for g in 1:4
+                            wg = w_tuple4[g]
+                            if wg == 0.0
                                 continue
                             end
-                            ahx, ahy, ahz = _MM_CORNERS[h]
-                            di = ahx - agx
-                            dj = ahy - agy
-                            dk = ahz - agz
-                            s_idx = stencil_offset_to_idx(di, dj, dk, is_fake_2d)
-                            base_comp = s_idx * 9
-                            w_gh = mm_scale * wg * wh
-                            # Store 3x3 tensor R * w_gh in column-major order (1..9)
-                            for m in 1:9
-                                m_arr[ig, jg, kg, base_comp + m] += w_gh * R[m]
+                            agx, agy, agz = _MM_CORNERS[g]
+                            ig = i0 + agx
+                            jg = j0 + agy
+                            kg = k0 + agz
+
+                            jg_w = q_dens * wg
+                            j_arr[ig, jg, kg, 1] += jg_w * u_rot_x
+                            j_arr[ig, jg, kg, 2] += jg_w * u_rot_y
+                            j_arr[ig, jg, kg, 3] += jg_w * u_rot_z
+
+                            lin_g = 1 + (ig - m_ox) + m_sy * (jg - m_oy) + m_sz * (kg - m_oz)
+                            row_off = (g - 1) << 2
+                            mm_wg = mm_scale * wg
+                            for h in 1:4
+                                wh = w_tuple4[h]
+                                if wh == 0.0
+                                    continue
+                                end
+                                base_comp = _MM_BASE_2D[row_off + h]
+                                w_gh = mm_wg * wh
+                                idx0 = lin_g + base_comp * m_sc
+                                m_raw[idx0] += w_gh * r1
+                                m_raw[idx0 + m_sc] += w_gh * r2
+                                m_raw[idx0 + 2 * m_sc] += w_gh * r3
+                                m_raw[idx0 + 3 * m_sc] += w_gh * r4
+                                m_raw[idx0 + 4 * m_sc] += w_gh * r5
+                                m_raw[idx0 + 5 * m_sc] += w_gh * r6
+                                m_raw[idx0 + 6 * m_sc] += w_gh * r7
+                                m_raw[idx0 + 7 * m_sc] += w_gh * r8
+                                m_raw[idx0 + 8 * m_sc] += w_gh * r9
+                            end
+                        end
+                    else
+                        w_tuple = (
+                            w_lo[1], w_lo[2], w_lo[3], w_lo[4],
+                            w_hi[1], w_hi[2], w_hi[3], w_hi[4],
+                        )
+                        for g in 1:8
+                            wg = w_tuple[g]
+                            if wg == 0.0
+                                continue
+                            end
+                            agx, agy, agz = _MM_CORNERS[g]
+                            ig = i0 + agx
+                            jg = j0 + agy
+                            kg = k0 + agz
+
+                            jg_w = q_dens * wg
+                            j_arr[ig, jg, kg, 1] += jg_w * u_rot_x
+                            j_arr[ig, jg, kg, 2] += jg_w * u_rot_y
+                            j_arr[ig, jg, kg, 3] += jg_w * u_rot_z
+
+                            lin_g = 1 + (ig - m_ox) + m_sy * (jg - m_oy) + m_sz * (kg - m_oz)
+                            row_off = (g - 1) << 3
+                            mm_wg = mm_scale * wg
+                            for h in 1:8
+                                wh = w_tuple[h]
+                                if wh == 0.0
+                                    continue
+                                end
+                                base_comp = _MM_BASE_3D[row_off + h]
+                                w_gh = mm_wg * wh
+                                idx0 = lin_g + base_comp * m_sc
+                                m_raw[idx0] += w_gh * r1
+                                m_raw[idx0 + m_sc] += w_gh * r2
+                                m_raw[idx0 + 2 * m_sc] += w_gh * r3
+                                m_raw[idx0 + 3 * m_sc] += w_gh * r4
+                                m_raw[idx0 + 4 * m_sc] += w_gh * r5
+                                m_raw[idx0 + 5 * m_sc] += w_gh * r6
+                                m_raw[idx0 + 6 * m_sc] += w_gh * r7
+                                m_raw[idx0 + 7 * m_sc] += w_gh * r8
+                                m_raw[idx0 + 8 * m_sc] += w_gh * r9
                             end
                         end
                     end
                 end
             end
+            if lev_has_p[]
+                has_particles_lev[lev + 1] = true
+            end
         end
     end
 
     for lev in 0:(nlev - 1)
+        if !has_particles_lev[lev + 1]
+            continue
+        end
         geom = geometry(grid, lev)
         fold_wall_ghost_nodes!(grid, lev, sim.node_J_hat[lev + 1], sim.part_bc)
         AMReX.sum_boundary!(sim.node_J_hat[lev + 1], geom)
@@ -443,7 +524,6 @@ function calc_mass_matrix!(sim::ImplicitPICSimulation, dt::Float64)
         end
 
         AMReX.sum_boundary!(sim.node_mm[lev + 1], geom)
-        AMReX.fill_boundary!(sim.node_mm[lev + 1], geom)
         apply_fake2d_k_clamp!(sim.node_mm[lev + 1], is_fake_2d)
     end
     return nothing
@@ -688,29 +768,34 @@ end
 
 function pack_node_mf_to_vec!(vec::Vector{Float64}, mf_vec::AbstractVector{<:AMReX.JlMultiFab}, grid::FLEKSGrid)
     nlev = n_levels(grid)
-    idx = 1
+    idx_ref = Ref(1)
     for lev in 0:(nlev - 1)
         mf = mf_vec[lev + 1]
         ns = grid.node_status[lev + 1]
         AMReX.each_fab(mf) do mfi, vbx, arr
             ns_arr = AMReX.iarray4(ns, mfi)
             rx, ry, rz = AMReX.bounds(vbx)
+            k_idx = idx_ref[]
             @inbounds for k in rz, j in ry, i in rx
                 if Bit.is_owner(ns_arr[i, j, k, 1])
-                    vec[idx] = arr[i, j, k, 1]
-                    vec[idx + 1] = arr[i, j, k, 2]
-                    vec[idx + 2] = arr[i, j, k, 3]
-                    idx += 3
+                    vec[k_idx] = arr[i, j, k, 1]
+                    vec[k_idx + 1] = arr[i, j, k, 2]
+                    vec[k_idx + 2] = arr[i, j, k, 3]
+                    k_idx += 3
                 end
             end
+            idx_ref[] = k_idx
         end
     end
     return vec
 end
 
-function unpack_vec_to_node_mf!(mf_vec::AbstractVector{<:AMReX.JlMultiFab}, vec::AbstractVector{Float64}, grid::FLEKSGrid, field_bc::FieldBCConfig)
+function unpack_vec_to_node_mf!(
+        mf_vec::AbstractVector{<:AMReX.JlMultiFab}, vec::AbstractVector{Float64},
+        grid::FLEKSGrid, field_bc::FieldBCConfig; apply_bc::Bool = true
+    )
     nlev = n_levels(grid)
-    idx = 1
+    idx_ref = Ref(1)
     for lev in 0:(nlev - 1)
         mf = mf_vec[lev + 1]
         ns = grid.node_status[lev + 1]
@@ -719,17 +804,21 @@ function unpack_vec_to_node_mf!(mf_vec::AbstractVector{<:AMReX.JlMultiFab}, vec:
         AMReX.each_fab(mf) do mfi, vbx, arr
             ns_arr = AMReX.iarray4(ns, mfi)
             rx, ry, rz = AMReX.bounds(vbx)
+            k_idx = idx_ref[]
             @inbounds for k in rz, j in ry, i in rx
                 if Bit.is_owner(ns_arr[i, j, k, 1])
-                    arr[i, j, k, 1] = vec[idx]
-                    arr[i, j, k, 2] = vec[idx + 1]
-                    arr[i, j, k, 3] = vec[idx + 2]
-                    idx += 3
+                    arr[i, j, k, 1] = vec[k_idx]
+                    arr[i, j, k, 2] = vec[k_idx + 1]
+                    arr[i, j, k, 3] = vec[k_idx + 2]
+                    k_idx += 3
                 end
             end
+            idx_ref[] = k_idx
         end
         AMReX.sum_boundary!(mf, geom)
-        apply_node_E_bc!(grid, lev, mf, field_bc)
+        if apply_bc
+            apply_node_E_bc!(grid, lev, mf, field_bc)
+        end
     end
     return nothing
 end
@@ -762,7 +851,7 @@ function solve_implicit_E!(sim::ImplicitPICSimulation, dt::Float64)
 
     function matvec!(y::AbstractVector{Float64}, x::AbstractVector{Float64})
         @timeit sim.timer "apply_maxwell_matvec!" begin
-            unpack_vec_to_node_mf!(sim.node_matvec_in, x, grid, sim.field_bc)
+            unpack_vec_to_node_mf!(sim.node_matvec_in, x, grid, sim.field_bc; apply_bc = false)
             apply_maxwell_matvec!(sim, dt)
             pack_node_mf_to_vec!(y, sim.node_matvec_out, grid)
         end
@@ -1059,19 +1148,21 @@ function divE_cleaning!(sim::ImplicitPICSimulation, dt::Float64 = 0.0)
         if length(b_vec) != ncells
             resize!(b_vec, ncells)
         end
-        idx = 1
+        idx_ref = Ref(1)
         for lev in 0:(nlev - 1)
             cRhs = sim.center_divE_rhs[lev + 1]
             cs = grid.cell_status[lev + 1]
             AMReX.each_fab(cRhs) do mfi, vbx, r_arr
                 st_arr = AMReX.iarray4(cs, mfi)
                 rx, ry, rz = AMReX.bounds(vbx)
+                k_idx = idx_ref[]
                 @inbounds for k in rz, j in ry, i in rx
                     if Bit.is_owner(st_arr[i, j, k, 1]) && !Bit.is_refined(st_arr[i, j, k, 1])
-                        b_vec[idx] = r_arr[i, j, k, 1]
-                        idx += 1
+                        b_vec[k_idx] = r_arr[i, j, k, 1]
+                        k_idx += 1
                     end
                 end
+                idx_ref[] = k_idx
             end
         end
         # Subtract mean in fully periodic domain so Poisson problem is consistent
@@ -1081,7 +1172,7 @@ function divE_cleaning!(sim::ImplicitPICSimulation, dt::Float64 = 0.0)
         end
 
         function divE_matvec!(y::AbstractVector{Float64}, x::AbstractVector{Float64})
-            k_idx = 1
+            k_ref = Ref(1)
             for lev in 0:(nlev - 1)
                 phi_mf = sim.center_divE_in[lev + 1]
                 cs = grid.cell_status[lev + 1]
@@ -1089,12 +1180,14 @@ function divE_cleaning!(sim::ImplicitPICSimulation, dt::Float64 = 0.0)
                 AMReX.each_fab(phi_mf) do mfi, vbx, p_arr
                     st_arr = AMReX.iarray4(cs, mfi)
                     rx, ry, rz = AMReX.bounds(vbx)
+                    k_idx = k_ref[]
                     @inbounds for k in rz, j in ry, i in rx
                         if Bit.is_owner(st_arr[i, j, k, 1]) && !Bit.is_refined(st_arr[i, j, k, 1])
                             p_arr[i, j, k, 1] = x[k_idx]
                             k_idx += 1
                         end
                     end
+                    k_ref[] = k_idx
                 end
                 apply_pe_zero_gradient_bc!(grid, lev, phi_mf)
                 inv_dx = inv_cell_size(grid, lev)
@@ -1104,19 +1197,21 @@ function divE_cleaning!(sim::ImplicitPICSimulation, dt::Float64 = 0.0)
                 div_node_to_center!(sim.node_grad_phi[lev + 1], sim.center_divE_out[lev + 1], inv_dx; is_fake_2d = is_fake_2d)
             end
 
-            k_idx = 1
+            k_ref[] = 1
             for lev in 0:(nlev - 1)
                 out_mf = sim.center_divE_out[lev + 1]
                 cs = grid.cell_status[lev + 1]
                 AMReX.each_fab(out_mf) do mfi, vbx, o_arr
                     st_arr = AMReX.iarray4(cs, mfi)
                     rx, ry, rz = AMReX.bounds(vbx)
+                    k_idx = k_ref[]
                     @inbounds for k in rz, j in ry, i in rx
                         if Bit.is_owner(st_arr[i, j, k, 1]) && !Bit.is_refined(st_arr[i, j, k, 1])
                             y[k_idx] = -o_arr[i, j, k, 1]
                             k_idx += 1
                         end
                     end
+                    k_ref[] = k_idx
                 end
             end
             return y
@@ -1132,19 +1227,21 @@ function divE_cleaning!(sim::ImplicitPICSimulation, dt::Float64 = 0.0)
         phi_sol = ws_div.x
 
         # Unpack phi_sol and update E <- E - grad(phi)
-        k_idx = 1
+        k_ref2 = Ref(1)
         for lev in 0:(nlev - 1)
             phi_mf = sim.center_phi[lev + 1]
             cs = grid.cell_status[lev + 1]
             AMReX.each_fab(phi_mf) do mfi, vbx, p_arr
                 st_arr = AMReX.iarray4(cs, mfi)
                 rx, ry, rz = AMReX.bounds(vbx)
+                k_idx = k_ref2[]
                 @inbounds for k in rz, j in ry, i in rx
                     if Bit.is_owner(st_arr[i, j, k, 1]) && !Bit.is_refined(st_arr[i, j, k, 1])
                         p_arr[i, j, k, 1] = phi_sol[k_idx]
                         k_idx += 1
                     end
                 end
+                k_ref2[] = k_idx
             end
             apply_pe_zero_gradient_bc!(grid, lev, phi_mf)
             inv_dx = inv_cell_size(grid, lev)
@@ -1419,7 +1516,7 @@ function _solve_ecsim_linear_rhs!(
 
     function matvec!(y::AbstractVector{Float64}, x::AbstractVector{Float64})
         @timeit sim.timer "apply_maxwell_matvec!" begin
-            unpack_vec_to_node_mf!(sim.node_matvec_in, x, grid, sim.field_bc)
+            unpack_vec_to_node_mf!(sim.node_matvec_in, x, grid, sim.field_bc; apply_bc = false)
             apply_maxwell_matvec!(sim, dt)
             pack_node_mf_to_vec!(y, sim.node_matvec_out, grid)
         end
