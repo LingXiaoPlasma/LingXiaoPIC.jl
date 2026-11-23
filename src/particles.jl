@@ -676,13 +676,32 @@ each sub-segment lies within a single cell.
     sy0 = (x0[2] - plo[2]) * inv_dx[2]
     sz0 = is_fake_2d ? 0.0 : (x0[3] - plo[3]) * inv_dx[3]
 
-    dsx = (x1[1] - x0[1]) * inv_dx[1]
-    dsy = (x1[2] - x0[2]) * inv_dx[2]
-    dsz = is_fake_2d ? 0.0 : (x1[3] - x0[3]) * inv_dx[3]
+    sx1 = (x1[1] - plo[1]) * inv_dx[1]
+    sy1 = (x1[2] - plo[2]) * inv_dx[2]
+    sz1 = is_fake_2d ? 0.0 : (x1[3] - plo[3]) * inv_dx[3]
 
     ix = unsafe_trunc(Int, floor(sx0))
     iy = unsafe_trunc(Int, floor(sy0))
     iz = is_fake_2d ? 0 : unsafe_trunc(Int, floor(sz0))
+
+    ix1 = unsafe_trunc(Int, floor(sx1))
+    iy1 = unsafe_trunc(Int, floor(sy1))
+    iz1 = is_fake_2d ? 0 : unsafe_trunc(Int, floor(sz1))
+
+    # Fast path: single-cell segment (avoids ray-marching loop for most substeps)
+    if ix == ix1 && iy == iy1 && iz == iz1
+        return _gather_esirkepov_single_cell(
+            E_arr, ix, iy, iz,
+            sx0 - ix, sx1 - ix,
+            sy0 - iy, sy1 - iy,
+            is_fake_2d ? 0.0 : (sz0 - iz), is_fake_2d ? 0.0 : (sz1 - iz),
+            is_fake_2d
+        )
+    end
+
+    dsx = sx1 - sx0
+    dsy = sy1 - sy0
+    dsz = is_fake_2d ? 0.0 : (sz1 - sz0)
 
     # Handle exact boundary start moving in negative direction
     if dsx < 0.0 && sx0 == ix
@@ -760,13 +779,33 @@ cell crossings.
     sy0 = (x0[2] - plo[2]) * inv_dx[2]
     sz0 = is_fake_2d ? 0.0 : (x0[3] - plo[3]) * inv_dx[3]
 
-    dsx = (x1[1] - x0[1]) * inv_dx[1]
-    dsy = (x1[2] - x0[2]) * inv_dx[2]
-    dsz = is_fake_2d ? 0.0 : (x1[3] - x0[3]) * inv_dx[3]
+    sx1 = (x1[1] - plo[1]) * inv_dx[1]
+    sy1 = (x1[2] - plo[2]) * inv_dx[2]
+    sz1 = is_fake_2d ? 0.0 : (x1[3] - plo[3]) * inv_dx[3]
 
     ix = unsafe_trunc(Int, floor(sx0))
     iy = unsafe_trunc(Int, floor(sy0))
     iz = is_fake_2d ? 0 : unsafe_trunc(Int, floor(sz0))
+
+    ix1 = unsafe_trunc(Int, floor(sx1))
+    iy1 = unsafe_trunc(Int, floor(sy1))
+    iz1 = is_fake_2d ? 0 : unsafe_trunc(Int, floor(sz1))
+
+    # Fast path: single-cell segment
+    if ix == ix1 && iy == iy1 && iz == iz1
+        _deposit_esirkepov_single_cell!(
+            j_arr, ix, iy, iz,
+            sx0 - ix, sx1 - ix,
+            sy0 - iy, sy1 - iy,
+            is_fake_2d ? 0.0 : (sz0 - iz), is_fake_2d ? 0.0 : (sz1 - iz),
+            q, vx, vy, vz, dt_frac, inv_vol, is_fake_2d
+        )
+        return nothing
+    end
+
+    dsx = sx1 - sx0
+    dsy = sy1 - sy0
+    dsz = is_fake_2d ? 0.0 : (sz1 - sz0)
 
     if dsx < 0.0 && sx0 == ix
         ix -= 1

@@ -1407,9 +1407,10 @@ function _push_particles_esirkepov_subcycled!(
 end
 
 function _solve_ecsim_linear_rhs!(
-        sol_out::Vector{Float64}, sim::ImplicitPICSimulation,
-        rhs_in::Vector{Float64}, dt::Float64;
-        tol::Float64 = sim.solver_cfg.tol
+        sol_out::AbstractVector{Float64}, sim::ImplicitPICSimulation,
+        rhs_in::AbstractVector{Float64}, dt::Float64;
+        tol::Float64 = sim.solver_cfg.tol,
+        max_iter::Int = sim.solver_cfg.max_iter
     )
     grid = sim.grid
     cfg = sim.solver_cfg
@@ -1448,7 +1449,7 @@ function _solve_ecsim_linear_rhs!(
             ws = Krylov.BicgstabWorkspace(ndof, ndof, Vector{Float64})
             sim.bicgstab_ws = ws
         end
-        Krylov.bicgstab!(ws, A_op, rhs_in; M = P_op, ldiv = false, atol = tol, rtol = tol, itmax = cfg.max_iter)
+        Krylov.bicgstab!(ws, A_op, rhs_in; M = P_op, ldiv = false, atol = tol, rtol = tol, itmax = max_iter)
         copyto!(sol_out, ws.x)
     else
         ws = sim.gmres_ws
@@ -1456,7 +1457,7 @@ function _solve_ecsim_linear_rhs!(
             ws = Krylov.GmresWorkspace(ndof, ndof, Vector{Float64})
             sim.gmres_ws = ws
         end
-        Krylov.gmres!(ws, A_op, rhs_in; M = P_op, ldiv = false, atol = tol, rtol = tol, itmax = cfg.max_iter)
+        Krylov.gmres!(ws, A_op, rhs_in; M = P_op, ldiv = false, atol = tol, rtol = tol, itmax = max_iter)
         copyto!(sol_out, ws.x)
     end
     return sol_out
@@ -1513,7 +1514,10 @@ function _step_implicit_pic_cc!(sim::ImplicitPICSimulation, dt::Float64)
     x_curr = Vector{Float64}(undef, ndof)
     pack_node_mf_to_vec!(x_curr, sim.node_E_theta, grid)
 
-    function eval_cc_residual!(res_vec::Vector{Float64}, x_vec::AbstractVector{Float64}; commit::Bool = false)
+    function eval_cc_residual!(
+            res_vec::Vector{Float64}, x_vec::AbstractVector{Float64};
+            commit::Bool = false, picard_tol::Float64 = 1.0e-13
+        )
         unpack_vec_to_node_mf!(sim.node_E_theta, x_vec, grid, sim.field_bc)
 
         for lev in 0:(nlev - 1)
@@ -1562,7 +1566,8 @@ function _step_implicit_pic_cc!(sim::ImplicitPICSimulation, dt::Float64)
             _push_particles_esirkepov_subcycled!(
                 sp, grid, E_push, sim.node_B_half, sim.node_J_tot, dt;
                 commit = commit, pbc = sim.part_bc,
-                cfl_max = cfg.subcycle_cfl, wc_dt_max = cfg.subcycle_wc_dt
+                cfl_max = cfg.subcycle_cfl, wc_dt_max = cfg.subcycle_wc_dt,
+                picard_tol = picard_tol
             )
         end
 
@@ -1608,16 +1613,16 @@ function _step_implicit_pic_cc!(sim::ImplicitPICSimulation, dt::Float64)
     res = Vector{Float64}(undef, ndof)
     neg_res = Vector{Float64}(undef, ndof)
     delta = Vector{Float64}(undef, ndof)
-    lin_tol = min(cfg.tol, max(1.0e-12, 0.1 * cfg.nl_tol))
 
-    eval_cc_residual!(res, x_curr)
+    eval_cc_residual!(res, x_curr; picard_tol = 1.0e-13)
     rnorm = norm(res)
     rnorm_best = rnorm
     x_best = copy(x_curr)
     nl_iter = 0
     need_jfnk = cfg.use_jfnk
 
-    # 2a. ECsim-preconditioned Anderson-accelerated quasi-Newton
+    # 2a. ECsim-preconditioned Anderson-accelerated quasi-Newton (with inexact preconditioning
+    #     and adaptive inner Picard tolerance)
     if !need_jfnk && rnorm > abs_tol
         m_aa = max(cfg.anderson_m, 0)
         dF_hist = Vector{Vector{Float64}}()
@@ -1626,11 +1631,12 @@ function _step_implicit_pic_cc!(sim::ImplicitPICSimulation, dt::Float64)
         g_prev = Vector{Float64}()
         rnorm_hist = Float64[rnorm]
 
-        aa_max = min(cfg.nl_max_iter, 10)
+        aa_max = min(cfg.nl_max_iter, 6)
+        aa_lin_tol = min(cfg.tol, max(1.0e-11, 0.01 * cfg.nl_tol))
         for k in 1:aa_max
             nl_iter = k
             @. neg_res = -res
-            _solve_ecsim_linear_rhs!(delta, sim, neg_res, dt; tol = lin_tol)
+            _solve_ecsim_linear_rhs!(delta, sim, neg_res, dt; tol = aa_lin_tol, max_iter = cfg.max_iter)
             g_curr = x_curr .+ delta
 
             if m_aa > 0 && !isempty(f_prev)
@@ -1666,7 +1672,7 @@ function _step_implicit_pic_cc!(sim::ImplicitPICSimulation, dt::Float64)
             g_prev = g_curr
             x_curr = x_next
 
-            eval_cc_residual!(res, x_curr)
+            eval_cc_residual!(res, x_curr; picard_tol = 1.0e-13)
             rnorm = norm(res)
             push!(rnorm_hist, rnorm)
             if rnorm < rnorm_best
@@ -1676,45 +1682,44 @@ function _step_implicit_pic_cc!(sim::ImplicitPICSimulation, dt::Float64)
             if rnorm <= abs_tol
                 break
             end
-            # Detect slow convergence / stagnation (e.g., very large dt) and trigger JFNK fallback
-            if (k >= 6 && rnorm > 0.25 * rnorm_hist[end - 3]) || k == aa_max
+            # Fast handoff to FGMRES-JFNK when 2-step AA contraction is slow (e.g., large dt)
+            if (k >= 4 && rnorm > 0.5 * rnorm_hist[end - 2]) || k == aa_max
                 need_jfnk = true
                 copyto!(x_curr, x_best)
-                eval_cc_residual!(res, x_curr)
+                eval_cc_residual!(res, x_curr; picard_tol = 1.0e-13)
                 rnorm = norm(res)
                 break
             end
         end
     end
 
-    # 2b. Right-preconditioned JFNK (explicitly requested or automatic fallback on AA stagnation)
+    # 2b. Flexible right-preconditioned JFNK (FGMRES with loose ECsim preconditioner)
     if need_jfnk && rnorm > abs_tol
-        v_tmp = Vector{Float64}(undef, ndof)
         x_pert = Vector{Float64}(undef, ndof)
         res_pert = Vector{Float64}(undef, ndof)
-        jfnk_ws = Krylov.GmresWorkspace(ndof, ndof, Vector{Float64})
+        jfnk_ws = Krylov.FgmresWorkspace(ndof, ndof, Vector{Float64})
         rnorm0 = rnorm
+
+        function n_precond!(y::AbstractVector{Float64}, z::AbstractVector{Float64})
+            _solve_ecsim_linear_rhs!(y, sim, z, dt; tol = 1.0e-2, max_iter = 6)
+            return y
+        end
+        N_op = LinearOperator(Float64, ndof, ndof, false, false, n_precond!)
 
         for _ in 1:cfg.nl_max_iter
             nl_iter += 1
             x_norm = norm(x_curr)
             res0 = copy(res)
 
-            function jfnk_matvec!(y::AbstractVector{Float64}, z::AbstractVector{Float64})
-                z_norm = norm(z)
-                if z_norm == 0.0
-                    fill!(y, 0.0)
-                    return y
-                end
-                _solve_ecsim_linear_rhs!(v_tmp, sim, Vector{Float64}(z), dt; tol = lin_tol)
-                v_norm = norm(v_tmp)
+            function jfnk_matvec!(y::AbstractVector{Float64}, v::AbstractVector{Float64})
+                v_norm = norm(v)
                 if v_norm == 0.0
                     fill!(y, 0.0)
                     return y
                 end
                 eps_fd = cfg.jfnk_eps * (x_norm + 1.0) / v_norm
-                @. x_pert = x_curr + eps_fd * v_tmp
-                eval_cc_residual!(res_pert, x_pert)
+                @. x_pert = x_curr + eps_fd * v
+                eval_cc_residual!(res_pert, x_pert; picard_tol = 1.0e-13)
                 inv_eps = 1.0 / eps_fd
                 @inbounds for i in 1:ndof
                     y[i] = (res_pert[i] - res0[i]) * inv_eps
@@ -1725,15 +1730,15 @@ function _step_implicit_pic_cc!(sim::ImplicitPICSimulation, dt::Float64)
             J_op = LinearOperator(Float64, ndof, ndof, false, false, jfnk_matvec!)
             @. neg_res = -res0
             eta = clamp(0.05 * (rnorm / max(rnorm0, 1.0e-30)), max(1.0e-12, 0.1 * cfg.nl_tol), 0.1)
-            Krylov.gmres!(jfnk_ws, J_op, neg_res; atol = eta * rnorm, rtol = eta, itmax = 20)
-            _solve_ecsim_linear_rhs!(delta, sim, jfnk_ws.x, dt; tol = lin_tol)
+            Krylov.fgmres!(jfnk_ws, J_op, neg_res; N = N_op, ldiv = false, atol = eta * rnorm, rtol = eta, itmax = 20)
+            copyto!(delta, jfnk_ws.x)
 
             # Backtracking line search
             alpha = 1.0
             accepted = false
             for _ in 1:6
                 @. x_pert = x_curr + alpha * delta
-                eval_cc_residual!(res_pert, x_pert)
+                eval_cc_residual!(res_pert, x_pert; picard_tol = 1.0e-13)
                 rn_try = norm(res_pert)
                 if rn_try < (1.0 - 1.0e-4 * alpha) * rnorm || rn_try <= abs_tol
                     copyto!(x_curr, x_pert)
@@ -1763,7 +1768,7 @@ function _step_implicit_pic_cc!(sim::ImplicitPICSimulation, dt::Float64)
     sim.last_nl_rnorm = rnorm
 
     # 3. Commit particle positions/velocities using converged E^{n+1/2} and B^{n+1/2}
-    eval_cc_residual!(res, x_best; commit = true)
+    eval_cc_residual!(res, x_best; commit = true, picard_tol = 1.0e-13)
 
     # 4. Advance B^{n+1} and E^{n+1}
     @timeit sim.timer "update_fields_from_E_theta!" begin
