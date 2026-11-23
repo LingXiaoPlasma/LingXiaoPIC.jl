@@ -185,9 +185,12 @@ end
     ImplicitSolverConfig(; theta=0.5, tol=1e-8, max_iter=200, krylov_type=SOLVER_GMRES, precond_type=PRECOND_BLOCK_JACOBI, ...)
 
 Numerical parameters for the energy-conserving semi-implicit ($\theta = 0.5$ ECsim) full-PIC
-`ImplicitPICSimulation` solver, including `Krylov.jl` tolerances, preconditioner choice, and
-$\nabla\cdot\mathbf{E}$ cleaning. Only `theta == 0.5` is permitted so that the discrete Maxwell-particle
-coupling preserves exact energy conservation and second-order temporal accuracy.
+`ImplicitPICSimulation` solver, including `Krylov.jl` tolerances, preconditioner choice,
+Lapenta (2023) symmetric smoothing (`smooth_E`), optional exact energy- and charge-conserving
+nonlinear mode (`charge_conserving = true` with Anderson-accelerated ECsim-preconditioned
+quasi-Newton / JFNK and adaptive orbit sub-cycling), and $\nabla\cdot\mathbf{E}$ projection.
+Only `theta == 0.5` is permitted so that exact discrete energy conservation and second-order
+temporal accuracy are preserved.
 """
 Base.@kwdef struct ImplicitSolverConfig
     theta::Float64 = 0.5
@@ -196,6 +199,12 @@ Base.@kwdef struct ImplicitSolverConfig
     max_iter::Int = 200
     krylov_type::KrylovSolverType = SOLVER_GMRES
     precond_type::PrecondType = PRECOND_BLOCK_JACOBI
+    charge_conserving::Bool = false
+    nl_tol::Float64 = 1.0e-10
+    nl_max_iter::Int = 20
+    anderson_m::Int = 4
+    subcycle_cfl::Float64 = 0.5
+    subcycle_wc_dt::Float64 = 0.25
     use_jfnk::Bool = false
     jfnk_eps::Float64 = 1.0e-7
     correct_divE::Bool = false
@@ -215,6 +224,8 @@ Base.@kwdef struct ImplicitSolverConfig
     function ImplicitSolverConfig(
             theta::Real, rho_theta::Real, tol::Real, max_iter::Integer,
             krylov_type::KrylovSolverType, precond_type::PrecondType,
+            charge_conserving::Bool, nl_tol::Real, nl_max_iter::Integer,
+            anderson_m::Integer, subcycle_cfl::Real, subcycle_wc_dt::Real,
             use_jfnk::Bool, jfnk_eps::Real,
             correct_divE::Bool, n_divE_iter::Integer, divE_tol::Real, divE_max_iter::Integer,
             use_hyperbolic_divB_cleaning::Bool, hyp_decay::Real,
@@ -228,6 +239,8 @@ Base.@kwdef struct ImplicitSolverConfig
         return new(
             th, Float64(rho_theta), Float64(tol), Int(max_iter),
             krylov_type, precond_type,
+            charge_conserving, Float64(nl_tol), Int(nl_max_iter),
+            Int(anderson_m), Float64(subcycle_cfl), Float64(subcycle_wc_dt),
             use_jfnk, Float64(jfnk_eps),
             correct_divE, Int(n_divE_iter), Float64(divE_tol), Int(divE_max_iter),
             use_hyperbolic_divB_cleaning, Float64(hyp_decay),

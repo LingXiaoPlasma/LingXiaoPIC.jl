@@ -43,7 +43,17 @@ When `smooth_E = true` (`n_smooth_E`, `coef_smooth_E`), `FLEKS.jl` applies a sym
 
 Because $\langle \bar{\mathbf{J}}, \mathbb{S}\mathbf{E}^{n+1/2} \rangle = \langle \mathbb{S}\bar{\mathbf{J}}, \mathbf{E}^{n+1/2} \rangle$, short-wavelength grid-scale noise is suppressed while **exact discrete energy conservation** is preserved to Krylov solver tolerance.
 
-### Esirkepov Charge Conservation & $\nabla\cdot\mathbf{E}$ Cleaning
+### Two Solver Modes: Linear ECsim vs. Exact Energy- & Charge-Conserving PIC
 
-During the particle predictor-corrector iteration ([`push_particles_implicit_pc!`](@ref)), particles can deposit current via **Esirkepov's exact charge-conserving W-method** ([`deposit_esirkepov!`](@ref)). In addition, [`divE_cleaning!`](@ref) provides an elliptic Poisson/mass-matrix-modified potential correction $\mathbf{E} \leftarrow \mathbf{E} - (I + \mathbb{M}_c)\nabla\phi$ to enforce Gauss's law $\nabla\cdot\mathbf{E} = 4\pi\rho_q$ to high precision.
+`ImplicitPICSimulation` supports two clean operating modes controlled by `ImplicitSolverConfig(charge_conserving = ...)`:
+
+1. **Mode 1 — Linear ECsim (`charge_conserving = false`, default)**:
+   - One linear Krylov solve per timestep using the nodal mass matrix `node_mm`.
+   - Preserves **exact discrete energy conservation** to Krylov tolerance (both unsmoothed and with Lapenta 2023 symmetric smoothing `smooth_E = true`).
+   - [`divE_cleaning!`](@ref) solves the cell-centered Poisson equation $-\nabla_h\cdot(\nabla_h\phi) = 4\pi \bar{\rho}_c - \nabla_h\cdot\mathbf{E}$ (using $4\pi\mathbb{S}\bar{\rho}_c$ when `smooth_E = true`) and projects $\mathbf{E} \leftarrow \mathbf{E} - \nabla_h\phi$. It is intended primarily for one-time $t = 0$ initialization of charge-consistent fields; running it per step (`correct_divE = true`) breaks exact energy conservation.
+
+2. **Mode 2 — Exact Energy- & Charge-Conserving Implicit PIC (`charge_conserving = true`)**:
+   - Pairs segment-split nodal Esirkepov current deposition (`deposit_esirkepov_split!`) with its **exact discrete adjoint electric-field gather** (`gather_esirkepov_adjoint`) in both Fake-2D and 3D, with adaptive particle orbit sub-cycling (`subcycle_cfl`, `subcycle_wc_dt`) and 2nd-order time-centered $\mathbf{B}^{n+1/2}$.
+   - Uses the linear ECsim operator $A_{\text{ECsim}}^{-1}$ as a physics-based preconditioner for Anderson-accelerated quasi-Newton (`anderson_m`, `nl_tol`, `nl_max_iter`), with automatic fallback to right-preconditioned JFNK (`use_jfnk`, `jfnk_eps`) at large $\Delta t$.
+   - Simultaneously preserves **exact discrete energy conservation** ($\Delta E_{\text{tot}}/E_0 \sim 10^{-15}$) and **exact discrete Gauss's law** ($\nabla_h\cdot\mathbf{E}^{n+1} = 4\pi A_{n\to c}\rho^{n+1}$, or $4\pi\mathbb{S}A_{n\to c}\rho^{n+1}$ when `smooth_E = true`) on periodic uniform grids.
 

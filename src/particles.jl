@@ -487,6 +487,336 @@ Charge-conserving Esirkepov current deposition matching `ParticlesMover.cpp` (ze
     return true
 end
 
+# ---------------------------------------------------------------------------
+# Segment-Split Nodal Esirkepov Deposition & Exact Adjoint Electric-Field Gather
+# ---------------------------------------------------------------------------
+
+@inline function _single_cell_transverse_weights(f0::Float64, f1::Float64, g0::Float64, g1::Float64)
+    # 2x2 Esirkepov transverse integral weights W_{a,b} for a,b in {0,1} inside a single cell:
+    # W_{a,b} = S0_e[a]*S0_f[b] + 0.5*dS_e[a]*S0_f[b] + 0.5*S0_e[a]*dS_f[b] + dS_e[a]*dS_f[b]/3
+    s0e0 = 1.0 - f0
+    s0e1 = f0
+    dse0 = f0 - f1
+    dse1 = -dse0
+
+    s0f0 = 1.0 - g0
+    s0f1 = g0
+    dsf0 = g0 - g1
+    dsf1 = -dsf0
+
+    w00 = s0e0 * s0f0 + 0.5 * (dse0 * s0f0 + s0e0 * dsf0) + (dse0 * dsf0) / 3.0
+    w10 = s0e1 * s0f0 + 0.5 * (dse1 * s0f0 + s0e1 * dsf0) + (dse1 * dsf0) / 3.0
+    w01 = s0e0 * s0f1 + 0.5 * (dse0 * s0f1 + s0e0 * dsf1) + (dse0 * dsf1) / 3.0
+    w11 = s0e1 * s0f1 + 0.5 * (dse1 * s0f1 + s0e1 * dsf1) + (dse1 * dsf1) / 3.0
+    return (w00, w10, w01, w11)
+end
+
+@inline function _gather_esirkepov_single_cell(
+        E_arr, i0::Int, j0::Int, k0::Int,
+        f0x::Float64, f1x::Float64,
+        f0y::Float64, f1y::Float64,
+        f0z::Float64, f1z::Float64,
+        is_fake_2d::Bool
+    )::NTuple{3, Float64}
+    @inbounds if is_fake_2d
+        # Along x: 0.5 on x-nodes, midpoint linear weight on y-nodes
+        fmy = 0.5 * (f0y + f1y)
+        wy0 = 1.0 - fmy
+        wy1 = fmy
+        ex = 0.5 * (
+            wy0 * (E_arr[i0, j0, 0, 1] + E_arr[i0 + 1, j0, 0, 1]) +
+                wy1 * (E_arr[i0, j0 + 1, 0, 1] + E_arr[i0 + 1, j0 + 1, 0, 1])
+        )
+        # Along y: 0.5 on y-nodes, midpoint linear weight on x-nodes
+        fmx = 0.5 * (f0x + f1x)
+        wx0 = 1.0 - fmx
+        wx1 = fmx
+        ey = 0.5 * (
+            wx0 * (E_arr[i0, j0, 0, 2] + E_arr[i0, j0 + 1, 0, 2]) +
+                wx1 * (E_arr[i0 + 1, j0, 0, 2] + E_arr[i0 + 1, j0 + 1, 0, 2])
+        )
+        # Out-of-plane z: exact 2D Esirkepov transverse weight W_{a,b}^{(1,2)} (no 0.5 factor)
+        w00, w10, w01, w11 = _single_cell_transverse_weights(f0x, f1x, f0y, f1y)
+        ez = w00 * E_arr[i0, j0, 0, 3] +
+            w10 * E_arr[i0 + 1, j0, 0, 3] +
+            w01 * E_arr[i0, j0 + 1, 0, 3] +
+            w11 * E_arr[i0 + 1, j0 + 1, 0, 3]
+        return (ex, ey, ez)
+    else
+        # 3D: for each d, 0.5 along d and W^{(e,f)} transversely
+        wyz00, wyz10, wyz01, wyz11 = _single_cell_transverse_weights(f0y, f1y, f0z, f1z)
+        ex = 0.5 * (
+            wyz00 * (E_arr[i0, j0, k0, 1] + E_arr[i0 + 1, j0, k0, 1]) +
+                wyz10 * (E_arr[i0, j0 + 1, k0, 1] + E_arr[i0 + 1, j0 + 1, k0, 1]) +
+                wyz01 * (E_arr[i0, j0, k0 + 1, 1] + E_arr[i0 + 1, j0, k0 + 1, 1]) +
+                wyz11 * (E_arr[i0, j0 + 1, k0 + 1, 1] + E_arr[i0 + 1, j0 + 1, k0 + 1, 1])
+        )
+        wzx00, wzx10, wzx01, wzx11 = _single_cell_transverse_weights(f0z, f1z, f0x, f1x)
+        ey = 0.5 * (
+            wzx00 * (E_arr[i0, j0, k0, 2] + E_arr[i0, j0 + 1, k0, 2]) +
+                wzx10 * (E_arr[i0, j0, k0 + 1, 2] + E_arr[i0, j0 + 1, k0 + 1, 2]) +
+                wzx01 * (E_arr[i0 + 1, j0, k0, 2] + E_arr[i0 + 1, j0 + 1, k0, 2]) +
+                wzx11 * (E_arr[i0 + 1, j0, k0 + 1, 2] + E_arr[i0 + 1, j0 + 1, k0 + 1, 2])
+        )
+        wxy00, wxy10, wxy01, wxy11 = _single_cell_transverse_weights(f0x, f1x, f0y, f1y)
+        ez = 0.5 * (
+            wxy00 * (E_arr[i0, j0, k0, 3] + E_arr[i0, j0, k0 + 1, 3]) +
+                wxy10 * (E_arr[i0 + 1, j0, k0, 3] + E_arr[i0 + 1, j0, k0 + 1, 3]) +
+                wxy01 * (E_arr[i0, j0 + 1, k0, 3] + E_arr[i0, j0 + 1, k0 + 1, 3]) +
+                wxy11 * (E_arr[i0 + 1, j0 + 1, k0, 3] + E_arr[i0 + 1, j0 + 1, k0 + 1, 3])
+        )
+        return (ex, ey, ez)
+    end
+end
+
+@inline function _deposit_esirkepov_single_cell!(
+        j_arr, i0::Int, j0::Int, k0::Int,
+        f0x::Float64, f1x::Float64,
+        f0y::Float64, f1y::Float64,
+        f0z::Float64, f1z::Float64,
+        q::Float64, vx::Float64, vy::Float64, vz::Float64,
+        seg_weight::Float64, inv_vol::Float64, is_fake_2d::Bool
+    )
+    # Exact nodal Esirkepov current for a single-cell straight segment covering fraction `seg_weight`
+    # of the full timestep: j_node_d = 0.5 * q * v_d * seg_weight * inv_vol * W_transverse.
+    # Note: (f1d - f0d) * dx_d / dt = v_d * seg_weight identically!
+    c_base = q * seg_weight * inv_vol
+    @inbounds if is_fake_2d
+        cx = 0.5 * c_base * vx
+        if cx != 0.0
+            fmy = 0.5 * (f0y + f1y)
+            wy0 = cx * (1.0 - fmy)
+            wy1 = cx * fmy
+            j_arr[i0, j0, 0, 1] += wy0
+            j_arr[i0 + 1, j0, 0, 1] += wy0
+            j_arr[i0, j0 + 1, 0, 1] += wy1
+            j_arr[i0 + 1, j0 + 1, 0, 1] += wy1
+        end
+        cy = 0.5 * c_base * vy
+        if cy != 0.0
+            fmx = 0.5 * (f0x + f1x)
+            wx0 = cy * (1.0 - fmx)
+            wx1 = cy * fmx
+            j_arr[i0, j0, 0, 2] += wx0
+            j_arr[i0, j0 + 1, 0, 2] += wx0
+            j_arr[i0 + 1, j0, 0, 2] += wx1
+            j_arr[i0 + 1, j0 + 1, 0, 2] += wx1
+        end
+        cz = c_base * vz
+        if cz != 0.0
+            w00, w10, w01, w11 = _single_cell_transverse_weights(f0x, f1x, f0y, f1y)
+            j_arr[i0, j0, 0, 3] += cz * w00
+            j_arr[i0 + 1, j0, 0, 3] += cz * w10
+            j_arr[i0, j0 + 1, 0, 3] += cz * w01
+            j_arr[i0 + 1, j0 + 1, 0, 3] += cz * w11
+        end
+    else
+        cx = 0.5 * c_base * vx
+        if cx != 0.0
+            wyz00, wyz10, wyz01, wyz11 = _single_cell_transverse_weights(f0y, f1y, f0z, f1z)
+            j_arr[i0, j0, k0, 1] += cx * wyz00
+            j_arr[i0 + 1, j0, k0, 1] += cx * wyz00
+            j_arr[i0, j0 + 1, k0, 1] += cx * wyz10
+            j_arr[i0 + 1, j0 + 1, k0, 1] += cx * wyz10
+            j_arr[i0, j0, k0 + 1, 1] += cx * wyz01
+            j_arr[i0 + 1, j0, k0 + 1, 1] += cx * wyz01
+            j_arr[i0, j0 + 1, k0 + 1, 1] += cx * wyz11
+            j_arr[i0 + 1, j0 + 1, k0 + 1, 1] += cx * wyz11
+        end
+        cy = 0.5 * c_base * vy
+        if cy != 0.0
+            wzx00, wzx10, wzx01, wzx11 = _single_cell_transverse_weights(f0z, f1z, f0x, f1x)
+            j_arr[i0, j0, k0, 2] += cy * wzx00
+            j_arr[i0, j0 + 1, k0, 2] += cy * wzx00
+            j_arr[i0, j0, k0 + 1, 2] += cy * wzx10
+            j_arr[i0, j0 + 1, k0 + 1, 2] += cy * wzx10
+            j_arr[i0 + 1, j0, k0, 2] += cy * wzx01
+            j_arr[i0 + 1, j0 + 1, k0, 2] += cy * wzx01
+            j_arr[i0 + 1, j0, k0 + 1, 2] += cy * wzx11
+            j_arr[i0 + 1, j0 + 1, k0 + 1, 2] += cy * wzx11
+        end
+        cz = 0.5 * c_base * vz
+        if cz != 0.0
+            wxy00, wxy10, wxy01, wxy11 = _single_cell_transverse_weights(f0x, f1x, f0y, f1y)
+            j_arr[i0, j0, k0, 3] += cz * wxy00
+            j_arr[i0, j0, k0 + 1, 3] += cz * wxy00
+            j_arr[i0 + 1, j0, k0, 3] += cz * wxy10
+            j_arr[i0 + 1, j0, k0 + 1, 3] += cz * wxy10
+            j_arr[i0, j0 + 1, k0, 3] += cz * wxy01
+            j_arr[i0, j0 + 1, k0 + 1, 3] += cz * wxy01
+            j_arr[i0 + 1, j0 + 1, k0, 3] += cz * wxy11
+            j_arr[i0 + 1, j0 + 1, k0 + 1, 3] += cz * wxy11
+        end
+    end
+    return nothing
+end
+
+@inline function _next_cell_crossing_tau(s0::Float64, ds::Float64, ic::Int)::Float64
+    if ds > 1.0e-15
+        return (ic + 1.0 - s0) / ds
+    elseif ds < -1.0e-15
+        return (ic - s0) / ds
+    else
+        return 2.0
+    end
+end
+
+"""
+    gather_esirkepov_adjoint(E_arr, x0, x1, plo, inv_dx, is_fake_2d) -> NTuple{3, Float64}
+
+Compute the exact discrete adjoint of segment-split nodal Esirkepov current deposition
+along the straight particle segment `x0 -> x1`. Splits at every cell-face crossing so that
+each sub-segment lies within a single cell.
+"""
+@inline function gather_esirkepov_adjoint(
+        E_arr, x0::NTuple{3, Float64}, x1::NTuple{3, Float64},
+        plo::NTuple{3, Float64}, inv_dx::NTuple{3, Float64}, is_fake_2d::Bool
+    )::NTuple{3, Float64}
+    sx0 = (x0[1] - plo[1]) * inv_dx[1]
+    sy0 = (x0[2] - plo[2]) * inv_dx[2]
+    sz0 = is_fake_2d ? 0.0 : (x0[3] - plo[3]) * inv_dx[3]
+
+    dsx = (x1[1] - x0[1]) * inv_dx[1]
+    dsy = (x1[2] - x0[2]) * inv_dx[2]
+    dsz = is_fake_2d ? 0.0 : (x1[3] - x0[3]) * inv_dx[3]
+
+    ix = unsafe_trunc(Int, floor(sx0))
+    iy = unsafe_trunc(Int, floor(sy0))
+    iz = is_fake_2d ? 0 : unsafe_trunc(Int, floor(sz0))
+
+    # Handle exact boundary start moving in negative direction
+    if dsx < 0.0 && sx0 == ix
+        ix -= 1
+    end
+    if dsy < 0.0 && sy0 == iy
+        iy -= 1
+    end
+    if !is_fake_2d && dsz < 0.0 && sz0 == iz
+        iz -= 1
+    end
+
+    ex_acc = 0.0
+    ey_acc = 0.0
+    ez_acc = 0.0
+    tau = 0.0
+
+    for _ in 1:64
+        tx = _next_cell_crossing_tau(sx0, dsx, ix)
+        ty = _next_cell_crossing_tau(sy0, dsy, iy)
+        tz = is_fake_2d ? 2.0 : _next_cell_crossing_tau(sz0, dsz, iz)
+
+        t_next = min(1.0, min(tx, min(ty, tz)))
+        dtau = t_next - tau
+        if dtau > 0.0
+            f0x = clamp(sx0 + tau * dsx - ix, 0.0, 1.0)
+            f1x = clamp(sx0 + t_next * dsx - ix, 0.0, 1.0)
+            f0y = clamp(sy0 + tau * dsy - iy, 0.0, 1.0)
+            f1y = clamp(sy0 + t_next * dsy - iy, 0.0, 1.0)
+            f0z = is_fake_2d ? 0.0 : clamp(sz0 + tau * dsz - iz, 0.0, 1.0)
+            f1z = is_fake_2d ? 0.0 : clamp(sz0 + t_next * dsz - iz, 0.0, 1.0)
+
+            ex_s, ey_s, ez_s = _gather_esirkepov_single_cell(
+                E_arr, ix, iy, iz, f0x, f1x, f0y, f1y, f0z, f1z, is_fake_2d
+            )
+            ex_acc += dtau * ex_s
+            ey_acc += dtau * ey_s
+            ez_acc += dtau * ez_s
+        end
+
+        if t_next >= 1.0 - 1.0e-15
+            break
+        end
+        tau = t_next
+        if tx <= t_next + 1.0e-14
+            ix += dsx > 0.0 ? 1 : -1
+        end
+        if ty <= t_next + 1.0e-14
+            iy += dsy > 0.0 ? 1 : -1
+        end
+        if !is_fake_2d && tz <= t_next + 1.0e-14
+            iz += dsz > 0.0 ? 1 : -1
+        end
+    end
+
+    return (ex_acc, ey_acc, ez_acc)
+end
+
+"""
+    deposit_esirkepov_split!(j_arr, x0, x1, q, vx, vy, vz, dt_frac, plo, inv_dx, inv_vol, is_fake_2d)
+
+Segment-split nodal Esirkepov current deposition along the straight particle segment `x0 -> x1`
+covering fraction `dt_frac = dt_sub / dt` of the full timestep. Exact discrete adjoint of
+[`gather_esirkepov_adjoint`](@ref) and satisfies exact nodal discrete continuity for arbitrary
+cell crossings.
+"""
+@inline function deposit_esirkepov_split!(
+        j_arr, x0::NTuple{3, Float64}, x1::NTuple{3, Float64},
+        q::Float64, vx::Float64, vy::Float64, vz::Float64,
+        dt_frac::Float64,
+        plo::NTuple{3, Float64}, inv_dx::NTuple{3, Float64},
+        inv_vol::Float64, is_fake_2d::Bool
+    )
+    sx0 = (x0[1] - plo[1]) * inv_dx[1]
+    sy0 = (x0[2] - plo[2]) * inv_dx[2]
+    sz0 = is_fake_2d ? 0.0 : (x0[3] - plo[3]) * inv_dx[3]
+
+    dsx = (x1[1] - x0[1]) * inv_dx[1]
+    dsy = (x1[2] - x0[2]) * inv_dx[2]
+    dsz = is_fake_2d ? 0.0 : (x1[3] - x0[3]) * inv_dx[3]
+
+    ix = unsafe_trunc(Int, floor(sx0))
+    iy = unsafe_trunc(Int, floor(sy0))
+    iz = is_fake_2d ? 0 : unsafe_trunc(Int, floor(sz0))
+
+    if dsx < 0.0 && sx0 == ix
+        ix -= 1
+    end
+    if dsy < 0.0 && sy0 == iy
+        iy -= 1
+    end
+    if !is_fake_2d && dsz < 0.0 && sz0 == iz
+        iz -= 1
+    end
+
+    tau = 0.0
+    for _ in 1:64
+        tx = _next_cell_crossing_tau(sx0, dsx, ix)
+        ty = _next_cell_crossing_tau(sy0, dsy, iy)
+        tz = is_fake_2d ? 2.0 : _next_cell_crossing_tau(sz0, dsz, iz)
+
+        t_next = min(1.0, min(tx, min(ty, tz)))
+        dtau = t_next - tau
+        if dtau > 0.0
+            f0x = clamp(sx0 + tau * dsx - ix, 0.0, 1.0)
+            f1x = clamp(sx0 + t_next * dsx - ix, 0.0, 1.0)
+            f0y = clamp(sy0 + tau * dsy - iy, 0.0, 1.0)
+            f1y = clamp(sy0 + t_next * dsy - iy, 0.0, 1.0)
+            f0z = is_fake_2d ? 0.0 : clamp(sz0 + tau * dsz - iz, 0.0, 1.0)
+            f1z = is_fake_2d ? 0.0 : clamp(sz0 + t_next * dsz - iz, 0.0, 1.0)
+
+            _deposit_esirkepov_single_cell!(
+                j_arr, ix, iy, iz, f0x, f1x, f0y, f1y, f0z, f1z,
+                q, vx, vy, vz, dt_frac * dtau, inv_vol, is_fake_2d
+            )
+        end
+
+        if t_next >= 1.0 - 1.0e-15
+            break
+        end
+        tau = t_next
+        if tx <= t_next + 1.0e-14
+            ix += dsx > 0.0 ? 1 : -1
+        end
+        if ty <= t_next + 1.0e-14
+            iy += dsy > 0.0 ? 1 : -1
+        end
+        if !is_fake_2d && tz <= t_next + 1.0e-14
+            iz += dsz > 0.0 ? 1 : -1
+        end
+    end
+    return nothing
+end
+
 """
     push_particles!(sp::PicParticles, grid::FLEKSGrid,
                     node_E::Vector{AMReX.JlMultiFab}, node_B::Vector{AMReX.JlMultiFab},

@@ -65,7 +65,7 @@ icfg = ImplicitSolverConfig(
     precond_type = PRECOND_BLOCK_JACOBI,
     tol = 1.0e-8,
     max_iter = 50,
-    correct_divE = true,
+    correct_divE = false,
 )
 
 sim_ts = ImplicitPICSimulation(grid_ts, [sp_b1, sp_b2, sp_ion]; solver_cfg = icfg)

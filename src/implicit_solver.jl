@@ -73,10 +73,12 @@ mutable struct ImplicitPICSimulation
     center_divE_rhs::Vector{AMReX.JlMultiFabAllocated}
     center_divE_in::Vector{AMReX.JlMultiFabAllocated}
     center_divE_out::Vector{AMReX.JlMultiFabAllocated}
-    center_mm::Vector{AMReX.JlMultiFabAllocated}
     node_grad_phi::Vector{AMReX.JlMultiFabAllocated}
-    node_flux_phi::Vector{AMReX.JlMultiFabAllocated}
     node_net_charge::Vector{AMReX.JlMultiFabAllocated}
+
+    # Mode 2 (charge-conserving) time-centered B^{n+1/2} scratch MultiFabs per level
+    center_B_half::Vector{AMReX.JlMultiFabAllocated}
+    node_B_half::Vector{AMReX.JlMultiFabAllocated}
 
     # Hyperbolic div(B) cleaning scalar phi_B per level
     center_hyp_phi::Vector{AMReX.JlMultiFabAllocated}
@@ -97,9 +99,11 @@ mutable struct ImplicitPICSimulation
     bicgstab_ws::Union{Nothing, Krylov.BicgstabWorkspace{Float64, Float64, Vector{Float64}}}
     divE_gmres_ws::Union{Nothing, Krylov.GmresWorkspace{Float64, Float64, Vector{Float64}}}
 
-    # Diagnostics from most recent linear solve
+    # Diagnostics from most recent linear / nonlinear solve
     last_krylov_iters::Int
     last_krylov_rnorm::Float64
+    last_nl_iters::Int
+    last_nl_rnorm::Float64
     time::Float64
     step::Int
     timer::TimerOutput
@@ -141,10 +145,11 @@ function ImplicitPICSimulation(
     center_divE_rhs = [allocate_cell_mf(grid, l, 1) for l in 0:(nlev - 1)]
     center_divE_in = [allocate_cell_mf(grid, l, 1) for l in 0:(nlev - 1)]
     center_divE_out = [allocate_cell_mf(grid, l, 1) for l in 0:(nlev - 1)]
-    center_mm = [allocate_cell_mf(grid, l, 9) for l in 0:(nlev - 1)]
     node_grad_phi = [allocate_node_mf(grid, l, 3) for l in 0:(nlev - 1)]
-    node_flux_phi = [allocate_node_mf(grid, l, 3) for l in 0:(nlev - 1)]
     node_net_charge = [allocate_node_mf(grid, l, 1) for l in 0:(nlev - 1)]
+
+    center_B_half = [allocate_cell_mf(grid, l, 3) for l in 0:(nlev - 1)]
+    node_B_half = [allocate_node_mf(grid, l, 3) for l in 0:(nlev - 1)]
 
     center_hyp_phi = [allocate_cell_mf(grid, l, 1) for l in 0:(nlev - 1)]
     node_div_B = [allocate_node_mf(grid, l, 1) for l in 0:(nlev - 1)]
@@ -161,14 +166,15 @@ function ImplicitPICSimulation(
         node_rhs, node_matvec_in, node_matvec_out,
         center_curl_E, node_curl_curl_E, center_div_E, node_curl_B, node_smooth_E, smooth_scratch3,
         center_phi, center_divE_rhs, center_divE_in, center_divE_out,
-        center_mm, node_grad_phi, node_flux_phi, node_net_charge,
+        node_grad_phi, node_net_charge,
+        center_B_half, node_B_half,
         center_hyp_phi, node_div_B,
         node_plasma, zeros(Float64, nspec), 0.0,
         Tuple{Int, Int, Int, Int, SMatrix{3, 3, Float64, 9}}[],
         NTuple{4, Int}[],
         Float64[], Float64[], Float64[],
         nothing, nothing, nothing,
-        0, 0.0, 0.0, 0,
+        0, 0.0, 0, 0.0, 0.0, 0,
         TimerOutput("FLEKS Implicit-PIC")
     )
 end
@@ -990,21 +996,27 @@ end
 # ---------------------------------------------------------------------------
 
 """
-    divE_cleaning!(sim::ImplicitPICSimulation, dt::Float64)
+    divE_cleaning!(sim::ImplicitPICSimulation, dt::Float64 = 0.0)
 
-Enforce Gauss's Law `div(E) = 4π ρ_q` by solving the cell-centered modified Poisson equation
-for `φ`, correcting `node_E += grad(φ)`, and shifting particle positions matching `PicDivE.cpp`.
+Enforce Gauss's Law `div(E) = 4π ρ_q` (or `4π S(ρ_q)` when `smooth_E = true`) by solving
+the cell-centered Poisson equation `-div(grad(φ)) = 4π ρ_c - div(E)` and projecting
+`node_E <- node_E - grad(φ)`.
+
+Intended primarily for one-time `t = 0` initialization of charge-consistent fields. Per-step
+elliptic projection breaks exact discrete energy conservation; for simultaneous exact energy
+and Gauss's-law conservation during time stepping, enable `charge_conserving = true`.
 """
-function divE_cleaning!(sim::ImplicitPICSimulation, dt::Float64)
+function divE_cleaning!(sim::ImplicitPICSimulation, dt::Float64 = 0.0)
     grid = sim.grid
     cfg = sim.solver_cfg
     nlev = n_levels(grid)
     is_fake_2d = grid.is_fake_2d
+    do_smooth = cfg.smooth_E && cfg.n_smooth_E > 0
 
     for _ in 1:cfg.n_divE_iter
         sum_implicit_species_moments!(sim)
 
-        # 1. Assemble cell-centered RHS = 4π * average_node_to_center(rho_q) - div_node_to_center(E)
+        # 1. Assemble cell-centered RHS = 4π * average_node_to_center(S(rho_q)) - div_node_to_center(E)
         owned_cells = sim.owned_cells
         empty!(owned_cells)
         for lev in 0:(nlev - 1)
@@ -1012,7 +1024,17 @@ function divE_cleaning!(sim::ImplicitPICSimulation, dt::Float64)
             cDivE = sim.center_div_E[lev + 1]
             cRhs = sim.center_divE_rhs[lev + 1]
             div_node_to_center!(sim.node_E[lev + 1], cDivE, inv_dx; is_fake_2d = is_fake_2d)
-            average_node_to_center!(sim.node_net_charge[lev + 1], cRhs; is_fake_2d = is_fake_2d)
+
+            if do_smooth
+                # Smooth nodal charge density consistently with Lapenta (2023) S operator
+                n_sm = sim.node_smooth_E[lev + 1]
+                AMReX.set_val!(n_sm, 0.0)
+                AMReX.copy!(n_sm, sim.node_net_charge[lev + 1], 0, 0, 1, Int(AMReX.n_grow(n_sm)))
+                apply_ec_smooth!(n_sm, sim.smooth_scratch3[lev + 1], grid, lev, cfg.n_smooth_E, cfg.coef_smooth_E)
+                average_node_to_center!(n_sm, cRhs; is_fake_2d = is_fake_2d)
+            else
+                average_node_to_center!(sim.node_net_charge[lev + 1], cRhs; is_fake_2d = is_fake_2d)
+            end
 
             cs = grid.cell_status[lev + 1]
             AMReX.each_fab(cRhs) do mfi, vbx, r_arr
@@ -1135,27 +1157,656 @@ function divE_cleaning!(sim::ImplicitPICSimulation, dt::Float64)
     return nothing
 end
 
+# ---------------------------------------------------------------------------
+# Mode 2: Exact Energy- & Charge-Conserving Nonlinear Implicit PIC
+# (Segment-Split Esirkepov + Exact Adjoint Gather + Adaptive Orbit Sub-Cycling
+#  + ECsim-Preconditioned Anderson-Accelerated Quasi-Newton / JFNK Fallback)
+# ---------------------------------------------------------------------------
+
+function _push_particles_esirkepov_subcycled!(
+        sp::PicParticles, grid::FLEKSGrid,
+        node_E_push::AbstractVector{<:AMReX.JlMultiFab},
+        node_B_half::AbstractVector{<:AMReX.JlMultiFab},
+        current_mf::AbstractVector{<:AMReX.JlMultiFab},
+        dt::Float64;
+        commit::Bool = false,
+        pbc::ParticleBCConfig = ParticleBCConfig(),
+        cfl_max::Float64 = 0.5,
+        wc_dt_max::Float64 = 0.25,
+        picard_tol::Float64 = 1.0e-13,
+        picard_max_iter::Int = 16,
+        max_substeps::Int = 64
+    )
+    nlev = n_levels(grid)
+    is_fake_2d = grid.is_fake_2d
+    qom = sp.qom
+    q_factor = sp.charge * sp.qom_sign
+    is_per = grid.config.is_periodic
+    use_body = grid.config.use_body
+    bcenter = grid.config.body_center
+    brad2 = grid.config.body_radius^2
+
+    for lev in 0:(nlev - 1)
+        plo = prob_lo(grid, lev)
+        phi = prob_hi(grid, lev)
+        L = (phi[1] - plo[1], phi[2] - plo[2], phi[3] - plo[3])
+        inv_dx = inv_cell_size(grid, lev)
+        inv_vol = inv_cell_volume(grid, lev)
+        E_mf = node_E_push[lev + 1]
+        B_mf = node_B_half[lev + 1]
+        J_mf = current_mf[lev + 1]
+        ng = Int(AMReX.n_grow(E_mf))
+
+        AMReX.each_fab(E_mf) do mfi, vbx, E_arr
+            B_arr = AMReX.array4(B_mf, mfi)
+            j_arr = AMReX.array4(J_mf, mfi)
+            rx, ry, rz = AMReX.bounds(vbx)
+            # Safe periodic-wrap bounds inside this FAB's valid box (with 1-cell margin inside ghosts)
+            fab_xlo = plo[1] + (first(rx) - max(ng - 1, 0)) / inv_dx[1]
+            fab_xhi = plo[1] + (last(rx) + max(ng - 1, 0)) / inv_dx[1]
+            fab_ylo = plo[2] + (first(ry) - max(ng - 1, 0)) / inv_dx[2]
+            fab_yhi = plo[2] + (last(ry) + max(ng - 1, 0)) / inv_dx[2]
+            fab_zlo = plo[3] + (first(rz) - max(ng - 1, 0)) / inv_dx[3]
+            fab_zhi = plo[3] + (last(rz) + max(ng - 1, 0)) / inv_dx[3]
+
+            gidx = Int(AMReX.grid_index(mfi))
+            tidx = Int(AMReX.local_tile_index(mfi))
+            np = Int(AMReX.tile_num_particles(sp.pc, Int32(lev), Int32(gidx), Int32(tidx)))
+            if np == 0
+                return
+            end
+
+            idv = AMReX.tile_idcpu_vec(sp.pc, lev, gidx, tidx)
+            pxv, pyv, pzv = AMReX.tile_pos_vecs(sp.pc, lev, gidx, tidx)
+            qpv = AMReX.tile_real_vec(sp.pc, lev, gidx, tidx, iqp_)
+            upv = AMReX.tile_real_vec(sp.pc, lev, gidx, tidx, iup_)
+            vpv = AMReX.tile_real_vec(sp.pc, lev, gidx, tidx, ivp_)
+            wpv = AMReX.tile_real_vec(sp.pc, lev, gidx, tidx, iwp_)
+
+            @inbounds for p in 1:np
+                if !AMReX.is_valid_idcpu(idv[p])
+                    continue
+                end
+                x_cur = pxv[p]
+                y_cur = pyv[p]
+                z_cur = is_fake_2d ? 0.0 : pzv[p]
+                u_cur = upv[p]
+                v_cur = vpv[p]
+                w_cur = wpv[p]
+
+                if sp.config.is_neutral
+                    if commit
+                        pxv[p] = x_cur + u_cur * dt
+                        pyv[p] = y_cur + v_cur * dt
+                        if !is_fake_2d
+                            pzv[p] = z_cur + w_cur * dt
+                        end
+                        apply_particle_domain_bc!(
+                            pxv, pyv, pzv, upv, vpv, wpv, idv, p,
+                            plo, phi, is_per, pbc, is_fake_2d
+                        )
+                    end
+                    continue
+                end
+
+                q_p = q_factor * qpv[p]
+
+                # Estimate initial adaptive substep count from particle speed and local cyclotron frequency
+                (i0_b, j0_b, k0_b), _, w_b = find_node_interpolation_cic(
+                    x_cur, y_cur, z_cur, plo, inv_dx, is_fake_2d
+                )
+                bx0, by0, bz0 = interpolate_node_vector_cic(B_arr, i0_b, j0_b, k0_b, w_b, is_fake_2d)
+                bmag = sqrt(bx0 * bx0 + by0 * by0 + bz0 * bz0)
+                cfl_est = max(abs(u_cur) * inv_dx[1], abs(v_cur) * inv_dx[2]) * dt
+                if !is_fake_2d
+                    cfl_est = max(cfl_est, abs(w_cur) * inv_dx[3] * dt)
+                end
+                n_sub = max(
+                    1,
+                    ceil(Int, cfl_est / max(cfl_max, 0.1)),
+                    ceil(Int, abs(qom) * bmag * dt / max(wc_dt_max, 0.05))
+                )
+                n_sub = min(n_sub, max_substeps)
+
+                t_rem = dt
+                dt_sub = dt / n_sub
+                sub_count = 0
+
+                while t_rem > 1.0e-15 * dt && sub_count < max_substeps
+                    dt_try = min(dt_sub, t_rem)
+                    converged = false
+                    u_bar = u_cur
+                    v_bar = v_cur
+                    w_bar = w_cur
+                    u_new = u_cur
+                    v_new = v_cur
+                    w_new = w_cur
+                    x_next = x_cur
+                    y_next = y_cur
+                    z_next = z_cur
+
+                    while !converged
+                        qdto2m_sub = 0.5 * qom * dt_try
+                        u_bar = u_cur
+                        v_bar = v_cur
+                        w_bar = w_cur
+                        for _ in 1:picard_max_iter
+                            x_next = x_cur + u_bar * dt_try
+                            y_next = y_cur + v_bar * dt_try
+                            z_next = is_fake_2d ? 0.0 : (z_cur + w_bar * dt_try)
+
+                            ex, ey, ez = gather_esirkepov_adjoint(
+                                E_arr, (x_cur, y_cur, z_cur), (x_next, y_next, z_next),
+                                plo, inv_dx, is_fake_2d
+                            )
+                            xm = 0.5 * (x_cur + x_next)
+                            ym = 0.5 * (y_cur + y_next)
+                            zm = is_fake_2d ? 0.0 : 0.5 * (z_cur + z_next)
+                            (ib, jb, kb), _, wb = find_node_interpolation_cic(
+                                xm, ym, zm, plo, inv_dx, is_fake_2d
+                            )
+                            bx, by, bz = interpolate_node_vector_cic(B_arr, ib, jb, kb, wb, is_fake_2d)
+
+                            u_new, v_new, w_new = boris_push_nonrelativistic(
+                                u_cur, v_cur, w_cur, ex, ey, ez, bx, by, bz, qdto2m_sub
+                            )
+                            ub_n = 0.5 * (u_cur + u_new)
+                            vb_n = 0.5 * (v_cur + v_new)
+                            wb_n = 0.5 * (w_cur + w_new)
+
+                            du = max(abs(ub_n - u_bar), max(abs(vb_n - v_bar), abs(wb_n - w_bar)))
+                            u_bar = ub_n
+                            v_bar = vb_n
+                            w_bar = wb_n
+                            scale = 1.0 + max(abs(u_bar), max(abs(v_bar), abs(w_bar)))
+                            if du <= picard_tol * scale
+                                converged = true
+                                break
+                            end
+                        end
+
+                        if !converged && dt_try > dt / max_substeps
+                            dt_try *= 0.5
+                            dt_sub = dt_try
+                        else
+                            break
+                        end
+                    end
+
+                    x_next = x_cur + u_bar * dt_try
+                    y_next = y_cur + v_bar * dt_try
+                    z_next = is_fake_2d ? 0.0 : (z_cur + w_bar * dt_try)
+
+                    deposit_esirkepov_split!(
+                        j_arr, (x_cur, y_cur, z_cur), (x_next, y_next, z_next),
+                        q_p, u_bar, v_bar, w_bar, dt_try / dt,
+                        plo, inv_dx, inv_vol, is_fake_2d
+                    )
+
+                    x_cur = x_next
+                    y_cur = y_next
+                    z_cur = z_next
+                    u_cur = u_new
+                    v_cur = v_new
+                    w_cur = w_new
+                    t_rem -= dt_try
+                    sub_count += 1
+
+                    # Wrap periodic coordinates when they stay inside this FAB's safe ghost range
+                    if is_per[1]
+                        xw = x_cur < plo[1] ? x_cur + L[1] : (x_cur >= phi[1] ? x_cur - L[1] : x_cur)
+                        if xw != x_cur && fab_xlo <= xw <= fab_xhi
+                            x_cur = xw
+                        end
+                    end
+                    if is_per[2]
+                        yw = y_cur < plo[2] ? y_cur + L[2] : (y_cur >= phi[2] ? y_cur - L[2] : y_cur)
+                        if yw != y_cur && fab_ylo <= yw <= fab_yhi
+                            y_cur = yw
+                        end
+                    end
+                    if !is_fake_2d && is_per[3]
+                        zw = z_cur < plo[3] ? z_cur + L[3] : (z_cur >= phi[3] ? z_cur - L[3] : z_cur)
+                        if zw != z_cur && fab_zlo <= zw <= fab_zhi
+                            z_cur = zw
+                        end
+                    end
+                end
+
+                if commit
+                    upv[p] = u_cur
+                    vpv[p] = v_cur
+                    wpv[p] = w_cur
+                    pxv[p] = x_cur
+                    pyv[p] = y_cur
+                    if !is_fake_2d
+                        pzv[p] = z_cur
+                    end
+
+                    if use_body
+                        zb = is_fake_2d ? bcenter[3] : z_cur
+                        if (x_cur - bcenter[1])^2 + (y_cur - bcenter[2])^2 + (zb - bcenter[3])^2 < brad2
+                            idv[p] = AMReX.make_invalid_idcpu(idv[p])
+                            continue
+                        end
+                    end
+
+                    apply_particle_domain_bc!(
+                        pxv, pyv, pzv, upv, vpv, wpv, idv, p,
+                        plo, phi, is_per, pbc, is_fake_2d
+                    )
+                end
+            end
+        end
+    end
+
+    if commit
+        AMReX.redistribute!(sp.pc)
+    end
+    return nothing
+end
+
+function _solve_ecsim_linear_rhs!(
+        sol_out::Vector{Float64}, sim::ImplicitPICSimulation,
+        rhs_in::Vector{Float64}, dt::Float64;
+        tol::Float64 = sim.solver_cfg.tol
+    )
+    grid = sim.grid
+    cfg = sim.solver_cfg
+    dofs = sim.owned_dofs
+    ndof = length(rhs_in)
+
+    function matvec!(y::AbstractVector{Float64}, x::AbstractVector{Float64})
+        @timeit sim.timer "apply_maxwell_matvec!" begin
+            unpack_vec_to_node_mf!(sim.node_matvec_in, x, grid, sim.field_bc)
+            apply_maxwell_matvec!(sim, dt)
+            pack_node_mf_to_vec!(y, sim.node_matvec_out, grid)
+        end
+        return y
+    end
+
+    function precond!(y::AbstractVector{Float64}, x::AbstractVector{Float64})
+        @inbounds for n in eachindex(dofs)
+            inv_B = dofs[n][5]
+            base = 3 * (n - 1)
+            x1 = x[base + 1]
+            x2 = x[base + 2]
+            x3 = x[base + 3]
+            y[base + 1] = inv_B[1, 1] * x1 + inv_B[1, 2] * x2 + inv_B[1, 3] * x3
+            y[base + 2] = inv_B[2, 1] * x1 + inv_B[2, 2] * x2 + inv_B[2, 3] * x3
+            y[base + 3] = inv_B[3, 1] * x1 + inv_B[3, 2] * x2 + inv_B[3, 3] * x3
+        end
+        return y
+    end
+
+    A_op = LinearOperator(Float64, ndof, ndof, false, false, matvec!)
+    P_op = LinearOperator(Float64, ndof, ndof, false, false, precond!)
+
+    if cfg.krylov_type == SOLVER_BICGSTAB
+        ws = sim.bicgstab_ws
+        if ws === nothing || length(ws.x) != ndof
+            ws = Krylov.BicgstabWorkspace(ndof, ndof, Vector{Float64})
+            sim.bicgstab_ws = ws
+        end
+        Krylov.bicgstab!(ws, A_op, rhs_in; M = P_op, ldiv = false, atol = tol, rtol = tol, itmax = cfg.max_iter)
+        copyto!(sol_out, ws.x)
+    else
+        ws = sim.gmres_ws
+        if ws === nothing || length(ws.x) != ndof
+            ws = Krylov.GmresWorkspace(ndof, ndof, Vector{Float64})
+            sim.gmres_ws = ws
+        end
+        Krylov.gmres!(ws, A_op, rhs_in; M = P_op, ldiv = false, atol = tol, rtol = tol, itmax = cfg.max_iter)
+        copyto!(sol_out, ws.x)
+    end
+    return sol_out
+end
+
+function _step_implicit_pic_cc!(sim::ImplicitPICSimulation, dt::Float64)
+    grid = sim.grid
+    cfg = sim.solver_cfg
+    nlev = n_levels(grid)
+    is_fake_2d = grid.is_fake_2d
+    th_dt = 0.5 * dt
+    c_curl2 = th_dt * th_dt
+    c_j = fourPI * th_dt
+    do_smooth = cfg.smooth_E && cfg.n_smooth_E > 0
+
+    # 1. Assemble ECsim mass matrix & linear solve for initial guess + physics preconditioner
+    @timeit sim.timer "calc_mass_matrix!" begin
+        calc_mass_matrix!(sim, dt)
+    end
+    @timeit sim.timer "solve_implicit_E!" begin
+        solve_implicit_E!(sim, dt)
+    end
+
+    dofs = sim.owned_dofs
+    ndof = 3 * length(dofs)
+    if ndof == 0
+        update_fields_from_E_theta!(sim, dt)
+        sum_implicit_species_moments!(sim)
+        sim.time += dt
+        sim.step += 1
+        return nothing
+    end
+
+    # Pure field RHS: b_field = E^n + (dt/2) * curl(B^n)
+    # Note: node_curl_B was just computed by assemble_implicit_rhs! inside solve_implicit_E!
+    for lev in 0:(nlev - 1)
+        nE = sim.node_E[lev + 1]
+        nCurlB = sim.node_curl_B[lev + 1]
+        out = sim.node_matvec_out[lev + 1]
+        AMReX.each_fab(out) do mfi, vbx, o_arr
+            e_arr = AMReX.array4(nE, mfi)
+            cb_arr = AMReX.array4(nCurlB, mfi)
+            rx, ry, rz = AMReX.bounds(vbx)
+            @inbounds for c in 1:3, k in rz, j in ry, i in rx
+                o_arr[i, j, k, c] = e_arr[i, j, k, c] + th_dt * cb_arr[i, j, k, c]
+            end
+        end
+    end
+    b_field = Vector{Float64}(undef, ndof)
+    pack_node_mf_to_vec!(b_field, sim.node_matvec_out, grid)
+    b_norm = norm(b_field)
+    abs_tol = cfg.nl_tol * (1.0 + b_norm)
+
+    x_curr = Vector{Float64}(undef, ndof)
+    pack_node_mf_to_vec!(x_curr, sim.node_E_theta, grid)
+
+    function eval_cc_residual!(res_vec::Vector{Float64}, x_vec::AbstractVector{Float64}; commit::Bool = false)
+        unpack_vec_to_node_mf!(sim.node_E_theta, x_vec, grid, sim.field_bc)
+
+        for lev in 0:(nlev - 1)
+            geom = geometry(grid, lev)
+            inv_dx = inv_cell_size(grid, lev)
+            nEth = sim.node_E_theta[lev + 1]
+            cCurlE = sim.center_curl_E[lev + 1]
+            cBhalf = sim.center_B_half[lev + 1]
+            nBhalf = sim.node_B_half[lev + 1]
+
+            curl_node_to_center!(nEth, cCurlE, inv_dx; is_fake_2d = is_fake_2d)
+            AMReX.fill_boundary!(cCurlE, geom)
+            apply_fake2d_k_clamp!(cCurlE, is_fake_2d)
+            curl_center_to_node!(cCurlE, sim.node_curl_curl_E[lev + 1], inv_dx; is_fake_2d = is_fake_2d)
+
+            # B^{n+1/2} = B^n - (dt/2) * curl(E^{n+1/2})
+            AMReX.copy!(cBhalf, sim.center_B[lev + 1], 0, 0, 3, Int(AMReX.n_grow(cBhalf)))
+            AMReX.saxpy!(cBhalf, -th_dt, cCurlE, 0, 0, 3, 0)
+            apply_center_B_bc!(grid, lev, cBhalf, sim.field_bc)
+            average_center_to_node!(cBhalf, nBhalf; is_fake_2d = is_fake_2d)
+            apply_node_B_bc!(grid, lev, nBhalf, sim.field_bc; b0 = sim.b0)
+            if sim.b0 !== nothing
+                AMReX.plus!(nBhalf, sim.b0.node_B0[lev + 1], 0, 0, 3, Int(AMReX.n_grow(nBhalf)))
+            end
+
+            AMReX.set_val!(sim.node_J_tot[lev + 1], 0.0)
+        end
+
+        E_push = sim.node_E_theta
+        if do_smooth
+            for lev in 0:(nlev - 1)
+                AMReX.copy!(
+                    sim.node_smooth_E[lev + 1], sim.node_E_theta[lev + 1],
+                    0, 0, 3, Int(AMReX.n_grow(sim.node_E_theta[lev + 1]))
+                )
+                apply_ec_smooth!(
+                    sim.node_smooth_E[lev + 1], sim.smooth_scratch3[lev + 1],
+                    grid, lev, cfg.n_smooth_E, cfg.coef_smooth_E
+                )
+                apply_node_E_bc!(grid, lev, sim.node_smooth_E[lev + 1], sim.field_bc)
+            end
+            E_push = sim.node_smooth_E
+        end
+
+        for sp in sim.species
+            _push_particles_esirkepov_subcycled!(
+                sp, grid, E_push, sim.node_B_half, sim.node_J_tot, dt;
+                commit = commit, pbc = sim.part_bc,
+                cfl_max = cfg.subcycle_cfl, wc_dt_max = cfg.subcycle_wc_dt
+            )
+        end
+
+        if commit
+            return res_vec
+        end
+
+        for lev in 0:(nlev - 1)
+            geom = geometry(grid, lev)
+            fold_wall_ghost_nodes!(grid, lev, sim.node_J_tot[lev + 1], sim.part_bc)
+            AMReX.sum_boundary!(sim.node_J_tot[lev + 1], geom)
+            AMReX.fill_boundary!(sim.node_J_tot[lev + 1], geom)
+            apply_fake2d_k_clamp!(sim.node_J_tot[lev + 1], is_fake_2d)
+            if do_smooth
+                apply_ec_smooth!(
+                    sim.node_J_tot[lev + 1], sim.smooth_scratch3[lev + 1],
+                    grid, lev, cfg.n_smooth_E, cfg.coef_smooth_E
+                )
+            end
+
+            nEth = sim.node_E_theta[lev + 1]
+            nCC = sim.node_curl_curl_E[lev + 1]
+            nJ = sim.node_J_tot[lev + 1]
+            out = sim.node_matvec_out[lev + 1]
+            AMReX.each_fab(out) do mfi, vbx, o_arr
+                e_arr = AMReX.array4(nEth, mfi)
+                cc_arr = AMReX.array4(nCC, mfi)
+                j_arr = AMReX.array4(nJ, mfi)
+                rx, ry, rz = AMReX.bounds(vbx)
+                @inbounds for c in 1:3, k in rz, j in ry, i in rx
+                    o_arr[i, j, k, c] = e_arr[i, j, k, c] + c_curl2 * cc_arr[i, j, k, c] + c_j * j_arr[i, j, k, c]
+                end
+            end
+        end
+
+        pack_node_mf_to_vec!(res_vec, sim.node_matvec_out, grid)
+        @inbounds for i in 1:ndof
+            res_vec[i] -= b_field[i]
+        end
+        return res_vec
+    end
+
+    res = Vector{Float64}(undef, ndof)
+    neg_res = Vector{Float64}(undef, ndof)
+    delta = Vector{Float64}(undef, ndof)
+    lin_tol = min(cfg.tol, max(1.0e-12, 0.1 * cfg.nl_tol))
+
+    eval_cc_residual!(res, x_curr)
+    rnorm = norm(res)
+    rnorm_best = rnorm
+    x_best = copy(x_curr)
+    nl_iter = 0
+    need_jfnk = cfg.use_jfnk
+
+    # 2a. ECsim-preconditioned Anderson-accelerated quasi-Newton
+    if !need_jfnk && rnorm > abs_tol
+        m_aa = max(cfg.anderson_m, 0)
+        dF_hist = Vector{Vector{Float64}}()
+        dG_hist = Vector{Vector{Float64}}()
+        f_prev = Vector{Float64}()
+        g_prev = Vector{Float64}()
+        rnorm_hist = Float64[rnorm]
+
+        aa_max = min(cfg.nl_max_iter, 10)
+        for k in 1:aa_max
+            nl_iter = k
+            @. neg_res = -res
+            _solve_ecsim_linear_rhs!(delta, sim, neg_res, dt; tol = lin_tol)
+            g_curr = x_curr .+ delta
+
+            if m_aa > 0 && !isempty(f_prev)
+                push!(dF_hist, delta .- f_prev)
+                push!(dG_hist, g_curr .- g_prev)
+                if length(dF_hist) > m_aa
+                    popfirst!(dF_hist)
+                    popfirst!(dG_hist)
+                end
+                m_cur = length(dF_hist)
+                # Solve min_gamma || delta - dF * gamma ||_2
+                A_aa = Matrix{Float64}(undef, m_cur, m_cur)
+                b_aa = Vector{Float64}(undef, m_cur)
+                for j in 1:m_cur
+                    b_aa[j] = dot(dF_hist[j], delta)
+                    for i in 1:j
+                        val = dot(dF_hist[i], dF_hist[j])
+                        A_aa[i, j] = val
+                        A_aa[j, i] = val
+                    end
+                    A_aa[j, j] += 1.0e-14 * (A_aa[j, j] + 1.0)
+                end
+                gamma = A_aa \ b_aa
+                x_next = copy(g_curr)
+                for j in 1:m_cur
+                    @. x_next -= gamma[j] * dG_hist[j]
+                end
+            else
+                x_next = g_curr
+            end
+
+            f_prev = copy(delta)
+            g_prev = g_curr
+            x_curr = x_next
+
+            eval_cc_residual!(res, x_curr)
+            rnorm = norm(res)
+            push!(rnorm_hist, rnorm)
+            if rnorm < rnorm_best
+                rnorm_best = rnorm
+                copyto!(x_best, x_curr)
+            end
+            if rnorm <= abs_tol
+                break
+            end
+            # Detect slow convergence / stagnation (e.g., very large dt) and trigger JFNK fallback
+            if (k >= 6 && rnorm > 0.25 * rnorm_hist[end - 3]) || k == aa_max
+                need_jfnk = true
+                copyto!(x_curr, x_best)
+                eval_cc_residual!(res, x_curr)
+                rnorm = norm(res)
+                break
+            end
+        end
+    end
+
+    # 2b. Right-preconditioned JFNK (explicitly requested or automatic fallback on AA stagnation)
+    if need_jfnk && rnorm > abs_tol
+        v_tmp = Vector{Float64}(undef, ndof)
+        x_pert = Vector{Float64}(undef, ndof)
+        res_pert = Vector{Float64}(undef, ndof)
+        jfnk_ws = Krylov.GmresWorkspace(ndof, ndof, Vector{Float64})
+        rnorm0 = rnorm
+
+        for _ in 1:cfg.nl_max_iter
+            nl_iter += 1
+            x_norm = norm(x_curr)
+            res0 = copy(res)
+
+            function jfnk_matvec!(y::AbstractVector{Float64}, z::AbstractVector{Float64})
+                z_norm = norm(z)
+                if z_norm == 0.0
+                    fill!(y, 0.0)
+                    return y
+                end
+                _solve_ecsim_linear_rhs!(v_tmp, sim, Vector{Float64}(z), dt; tol = lin_tol)
+                v_norm = norm(v_tmp)
+                if v_norm == 0.0
+                    fill!(y, 0.0)
+                    return y
+                end
+                eps_fd = cfg.jfnk_eps * (x_norm + 1.0) / v_norm
+                @. x_pert = x_curr + eps_fd * v_tmp
+                eval_cc_residual!(res_pert, x_pert)
+                inv_eps = 1.0 / eps_fd
+                @inbounds for i in 1:ndof
+                    y[i] = (res_pert[i] - res0[i]) * inv_eps
+                end
+                return y
+            end
+
+            J_op = LinearOperator(Float64, ndof, ndof, false, false, jfnk_matvec!)
+            @. neg_res = -res0
+            eta = clamp(0.05 * (rnorm / max(rnorm0, 1.0e-30)), max(1.0e-12, 0.1 * cfg.nl_tol), 0.1)
+            Krylov.gmres!(jfnk_ws, J_op, neg_res; atol = eta * rnorm, rtol = eta, itmax = 20)
+            _solve_ecsim_linear_rhs!(delta, sim, jfnk_ws.x, dt; tol = lin_tol)
+
+            # Backtracking line search
+            alpha = 1.0
+            accepted = false
+            for _ in 1:6
+                @. x_pert = x_curr + alpha * delta
+                eval_cc_residual!(res_pert, x_pert)
+                rn_try = norm(res_pert)
+                if rn_try < (1.0 - 1.0e-4 * alpha) * rnorm || rn_try <= abs_tol
+                    copyto!(x_curr, x_pert)
+                    copyto!(res, res_pert)
+                    rnorm = rn_try
+                    accepted = true
+                    break
+                end
+                alpha *= 0.5
+            end
+            if !accepted
+                copyto!(x_curr, x_pert)
+                copyto!(res, res_pert)
+                rnorm = norm(res)
+            end
+            if rnorm < rnorm_best
+                rnorm_best = rnorm
+                copyto!(x_best, x_curr)
+            end
+            if rnorm <= abs_tol
+                break
+            end
+        end
+    end
+
+    sim.last_nl_iters = nl_iter
+    sim.last_nl_rnorm = rnorm
+
+    # 3. Commit particle positions/velocities using converged E^{n+1/2} and B^{n+1/2}
+    eval_cc_residual!(res, x_best; commit = true)
+
+    # 4. Advance B^{n+1} and E^{n+1}
+    @timeit sim.timer "update_fields_from_E_theta!" begin
+        update_fields_from_E_theta!(sim, dt)
+    end
+
+    # 5. Refresh moments and total kinetic energy at t^{n+1}
+    @timeit sim.timer "sum_implicit_species_moments!" begin
+        sum_implicit_species_moments!(sim)
+    end
+
+    sim.time += dt
+    sim.step += 1
+    return nothing
+end
+
 """
     step_implicit_pic!(sim::ImplicitPICSimulation, dt::Float64)
 
-Execute a complete Implicit-PIC timestep (`θ`-scheme):
-1. Deposit mass matrix `node_mm` and predicted current `node_J_hat` at trial half-step positions.
-2. Solve implicit Maxwell system for `node_E_theta` via `Krylov.jl`.
-3. Push particles with predictor-corrector midpoint iteration in `(node_E_theta, node_B)`.
-4. Advance `center_B`, `node_B`, and `node_E` to `t^{n+1}`.
-5. Optionally apply `divE_cleaning!` and recompute plasma moments.
+Execute a complete Implicit-PIC timestep (`θ = 0.5`):
+- **Mode 1 (`charge_conserving = false`, default)**: Linear energy-conserving ECsim
+  (mass matrix + single Krylov solve + implicit midpoint particle push + field update).
+- **Mode 2 (`charge_conserving = true`)**: Exact simultaneous energy- and charge-conserving
+  implicit PIC using segment-split nodal Esirkepov current, exact adjoint field gather,
+  adaptive particle orbit sub-cycling, and ECsim-preconditioned Anderson-accelerated
+  quasi-Newton with automatic JFNK fallback.
 """
 function step_implicit_pic!(sim::ImplicitPICSimulation, dt::Float64)
     @timeit sim.timer "step_implicit_pic!" begin
         grid = sim.grid
         cfg = sim.solver_cfg
 
+        if cfg.charge_conserving
+            _step_implicit_pic_cc!(sim, dt)
+            return nothing
+        end
+
         # 1. Mass matrix and J_hat
         @timeit sim.timer "calc_mass_matrix!" begin
             calc_mass_matrix!(sim, dt)
         end
 
-        # 2. Implicit Maxwell solve for E^θ
+        # 2. Implicit Maxwell solve for E^{1/2}
         @timeit sim.timer "solve_implicit_E!" begin
             solve_implicit_E!(sim, dt)
         end
@@ -1181,7 +1832,7 @@ function step_implicit_pic!(sim::ImplicitPICSimulation, dt::Float64)
             for sp in sim.species
                 push_particles_implicit_pc!(
                     sp, grid, E_push, lorentz_node_B(sim), dt;
-                    n_pc_iter = 1, pbc = sim.part_bc, current_mf = sim.node_J_tot
+                    n_pc_iter = 1, pbc = sim.part_bc, current_mf = nothing
                 )
             end
         end
@@ -1191,7 +1842,7 @@ function step_implicit_pic!(sim::ImplicitPICSimulation, dt::Float64)
             update_fields_from_E_theta!(sim, dt)
         end
 
-        # 5. Optional Gauss's law cleaning
+        # 5. Optional Gauss's law cleaning (breaks exact energy conservation if run per step)
         if cfg.correct_divE
             @timeit sim.timer "divE_cleaning!" begin
                 divE_cleaning!(sim, dt)
