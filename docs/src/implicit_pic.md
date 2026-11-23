@@ -57,3 +57,37 @@ Because $\langle \bar{\mathbf{J}}, \mathbb{S}\mathbf{E}^{n+1/2} \rangle = \langl
    - Uses the linear ECsim operator $A_{\text{ECsim}}^{-1}$ as a physics-based preconditioner for Anderson-accelerated quasi-Newton (`anderson_m`, `nl_tol`, `nl_max_iter`), with automatic fallback to right-preconditioned JFNK (`use_jfnk`, `jfnk_eps`) at large $\Delta t$.
    - Simultaneously preserves **exact discrete energy conservation** ($\Delta E_{\text{tot}}/E_0 \sim 10^{-15}$) and **exact discrete Gauss's law** ($\nabla_h\cdot\mathbf{E}^{n+1} = 4\pi A_{n\to c}\rho^{n+1}$, or $4\pi\mathbb{S}A_{n\to c}\rho^{n+1}$ when `smooth_E = true`) on periodic uniform grids.
 
+### Mode 1 vs. Mode 2 Comparison
+
+Representative head-to-head benchmarks (warm-started, periodic 2D magnetized two-stream instability and thermal plasma equilibrium) highlight the accuracy–cost trade-off:
+
+#### Physical Accuracy (Two-Stream Instability, $T = 10$, $32\times 4$, $B_x = 0.5$)
+
+| Config | $\gamma$ | $W_{E,\text{peak}}$ | $t_{\text{peak}}$ | $\max|\Delta E|/E_0$ | $\max\|\nabla\cdot\mathbf{E}-4\pi\rho\|$ | $|\Delta P_x|$ | Avg NL iters | `ms/step` |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| Ref: Mode 1 (`dt=0.05`) | `0.5496` | `6.60e-3` | `8.10` | `1.65e-13` | `2.59e+0` | `5.69e-3` | `0` | `3.63` |
+| Ref: Mode 2 (`dt=0.05`) | `0.6165` | `4.99e-3` | `9.25` | `1.29e-13` | `1.39e-10` | `1.26e-2` | `3.91` | `14.17` |
+| Mode 1 unsm (`dt=0.2`) | `0.5979` | `4.87e-3` | `9.20` | `4.20e-13` | `4.61e+0` | `9.96e-3` | `0` | `5.73` |
+| Mode 1 `sm=1` (`dt=0.2`) | `0.7120` | `1.65e-3` | `10.00` | `6.62e-13` | `1.03e+0` | `3.48e-4` | `0` | `6.79` |
+| Mode 2 `tol=1e-8` (`dt=0.2`) | `0.6129` | `5.16e-3` | `9.40` | `9.36e-10` | `2.92e-7` | `1.22e-2` | `4.12` | `21.94` |
+| Mode 2 `tol=1e-10` (`dt=0.2`) | `0.6129` | `5.16e-3` | `9.40` | `1.27e-11` | `5.53e-9` | `1.22e-2` | `5.12` | `29.75` |
+| Mode 2 `sm=1, tol=1e-10` | `0.6839` | `3.37e-3` | `10.00` | `5.02e-13` | `3.13e-10` | `1.61e-4` | `3.98` | `24.97` |
+
+#### Large-$\Delta t$ Stability & Performance Scaling (Magnetized Two-Stream, $16\times 4$)
+
+| $\Delta t$ | Mode | $\max|\Delta E|/E_0$ | $\max\|\nabla\cdot\mathbf{E}-4\pi\rho\|$ | Rel. Gauss err | Avg NL iters | `ms/step` | Cost Ratio (`M2/M1`) |
+| :---: | :--- | :---: | :---: | :---: | :---: | :---: | :---: |
+| `0.05` | Mode 1 | `4.28e-16` | `5.22e-2` | `2.75e+0` | `0` | `2.16` | — |
+| `0.05` | Mode 2 | `1.71e-15` | `1.21e-10` | `3.85e-7` | `2.90` | `5.10` | `2.4×` |
+| `0.20` | Mode 1 | `7.27e-15` | `4.71e-1` | `1.91e+0` | `0` | `2.47` | — |
+| `0.20` | Mode 2 | `2.02e-13` | `7.21e-10` | `3.33e-8` | `4.90` | `9.77` | `4.0×` |
+| `0.50` | Mode 1 | `1.15e-13` | `1.13e+0` | `1.74e+0` | `0` | `3.32` | — |
+| `0.50` | Mode 2 | `1.10e-13` | `8.81e-10` | `6.06e-9` | `9.40` | `31.79` | `9.6×` |
+| `1.00` | Mode 1 | `3.94e-13` | `3.40e+0` | `1.90e+0` | `0` | `4.68` | — |
+| `1.00` | Mode 2 | `1.58e-12` | `6.20e-10` | `4.30e-10` | `12.00` | `129.00` | `27.6×` |
+
+#### Practical Selection Guide
+
+- **Mode 1 (`charge_conserving = false`)**: Best for large-scale 3D, planetary, or magnetic reconnection runs at large $\omega_{pe}\Delta t$ where throughput is paramount. Pair with `smooth_E = true` to suppress grid-scale electrostatic noise while retaining exact energy conservation (`~10⁻¹³`) at 1 linear solve per step.
+- **Mode 2 (`charge_conserving = true`)**: Best for electrostatic instabilities, sheaths, charge-separation physics, and high-fidelity benchmarks requiring **both** exact energy conservation and exact Gauss's law (`~10⁻¹⁰`, 9–10 orders of magnitude tighter than Mode 1) with stronger temporal convergence. Setting `nl_tol = 1e-8`–`1e-10` is typically sufficient for physical convergence (`~2.4×–4×` Mode 1 cost at moderate $\Delta t$); enabling `smooth_E = true` on noisy, low-PPC thermal plasmas further accelerates nonlinear convergence by ~2×.
+
