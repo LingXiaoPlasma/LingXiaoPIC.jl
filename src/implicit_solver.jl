@@ -30,6 +30,33 @@ end
     return SMatrix{3, 3, Float64, 9}(r11, r21, r31, r12, r22, r32, r13, r23, r33)
 end
 
+# MPI-distributed vector wrapper for Krylov.jl (global inner products via AMReX.parallel_reduce_sum)
+struct MPIDistVector <: AbstractVector{Float64}
+    data::Vector{Float64}
+end
+MPIDistVector(::UndefInitializer, n::Integer) = MPIDistVector(Vector{Float64}(undef, n))
+Base.size(v::MPIDistVector) = size(v.data)
+Base.length(v::MPIDistVector) = length(v.data)
+Base.IndexStyle(::Type{MPIDistVector}) = IndexLinear()
+Base.@propagate_inbounds Base.getindex(v::MPIDistVector, i::Int) = v.data[i]
+Base.@propagate_inbounds Base.setindex!(v::MPIDistVector, x, i::Int) = (v.data[i] = x)
+Base.similar(v::MPIDistVector, ::Type{Float64}, dims::Dims{1}) = MPIDistVector(Vector{Float64}(undef, dims[1]))
+Base.copyto!(dst::MPIDistVector, src::MPIDistVector) = (copyto!(dst.data, src.data); dst)
+Base.fill!(v::MPIDistVector, x) = (fill!(v.data, x); v)
+@inline function _mpi_sum(x::Float64)::Float64
+    return AMReX.parallel_nprocs() > 1 ? AMReX.parallel_reduce_sum(x) : x
+end
+LinearAlgebra.dot(a::MPIDistVector, b::MPIDistVector) = _mpi_sum(dot(a.data, b.data))
+LinearAlgebra.norm(a::MPIDistVector) = sqrt(_mpi_sum(dot(a.data, a.data)))
+Krylov.kdot(n::Integer, x::MPIDistVector, y::MPIDistVector) = _mpi_sum(Krylov.kdot(n, x.data, y.data))
+Krylov.knorm(n::Integer, x::MPIDistVector) = sqrt(_mpi_sum(Krylov.kdot(n, x.data, x.data)))
+Krylov.kaxpy!(n::Integer, s::Float64, x::MPIDistVector, y::MPIDistVector) = (Krylov.kaxpy!(n, s, x.data, y.data); y)
+Krylov.kaxpby!(n::Integer, s::Float64, x::MPIDistVector, t::Float64, y::MPIDistVector) = (Krylov.kaxpby!(n, s, x.data, t, y.data); y)
+Krylov.kscal!(n::Integer, s::Float64, x::MPIDistVector) = (Krylov.kscal!(n, s, x.data); x)
+Krylov.kcopy!(n::Integer, y::MPIDistVector, x::MPIDistVector) = (Krylov.kcopy!(n, y.data, x.data); y)
+Krylov.kfill!(x::MPIDistVector, val::Float64) = (Krylov.kfill!(x.data, val); x)
+Krylov.kdiv!(n::Integer, x::MPIDistVector, s::Float64) = (Krylov.kdiv!(n, x.data, s); x)
+
 @doc raw"""
     ImplicitPICSimulation(grid::FLEKSGrid, species_cfgs::Vector{SpeciesConfig};
                           solver_cfg=ImplicitSolverConfig(), field_bc=FieldBCConfig(), part_bc=ParticleBCConfig())
@@ -95,9 +122,9 @@ mutable struct ImplicitPICSimulation
     rhs_vec::Vector{Float64}
     sol_vec::Vector{Float64}
     divE_rhs_vec::Vector{Float64}
-    gmres_ws::Union{Nothing, Krylov.GmresWorkspace{Float64, Float64, Vector{Float64}}}
-    bicgstab_ws::Union{Nothing, Krylov.BicgstabWorkspace{Float64, Float64, Vector{Float64}}}
-    divE_gmres_ws::Union{Nothing, Krylov.GmresWorkspace{Float64, Float64, Vector{Float64}}}
+    gmres_ws::Union{Nothing, Krylov.GmresWorkspace{Float64, Float64, MPIDistVector}}
+    bicgstab_ws::Union{Nothing, Krylov.BicgstabWorkspace{Float64, Float64, MPIDistVector}}
+    divE_gmres_ws::Union{Nothing, Krylov.GmresWorkspace{Float64, Float64, MPIDistVector}}
 
     # Diagnostics from most recent linear / nonlinear solve
     last_krylov_iters::Int
@@ -507,7 +534,10 @@ function calc_mass_matrix!(sim::ImplicitPICSimulation, dt::Float64)
     end
 
     for lev in 0:(nlev - 1)
-        if !has_particles_lev[lev + 1]
+        has_global_p = AMReX.parallel_nprocs() > 1 ?
+            (AMReX.parallel_reduce_sum_long(Int64(has_particles_lev[lev + 1])) > 0) :
+            has_particles_lev[lev + 1]
+        if !has_global_p
             continue
         end
         geom = geometry(grid, lev)
@@ -766,7 +796,7 @@ function collect_owned_node_dofs(sim::ImplicitPICSimulation, dt::Float64)
     return dofs
 end
 
-function pack_node_mf_to_vec!(vec::Vector{Float64}, mf_vec::AbstractVector{<:AMReX.JlMultiFab}, grid::FLEKSGrid)
+function pack_node_mf_to_vec!(vec::AbstractVector{Float64}, mf_vec::AbstractVector{<:AMReX.JlMultiFab}, grid::FLEKSGrid)
     nlev = n_levels(grid)
     idx_ref = Ref(1)
     for lev in 0:(nlev - 1)
@@ -836,7 +866,8 @@ function solve_implicit_E!(sim::ImplicitPICSimulation, dt::Float64)
     assemble_implicit_rhs!(sim, dt)
     dofs = collect_owned_node_dofs(sim, dt)
     ndof = 3 * length(dofs)
-    if ndof == 0
+    total_ndof = AMReX.parallel_nprocs() > 1 ? AMReX.parallel_reduce_sum_long(Int64(ndof)) : Int64(ndof)
+    if total_ndof == 0
         return nothing
     end
 
@@ -874,15 +905,17 @@ function solve_implicit_E!(sim::ImplicitPICSimulation, dt::Float64)
 
     A_op = LinearOperator(Float64, ndof, ndof, false, false, matvec!)
     P_op = LinearOperator(Float64, ndof, ndof, false, false, precond!)
+    b_dist = MPIDistVector(b_vec)
+    x0_dist = MPIDistVector(x0_vec)
 
     if cfg.krylov_type == SOLVER_BICGSTAB
         ws = sim.bicgstab_ws
         if ws === nothing || length(ws.x) != ndof
-            ws = Krylov.BicgstabWorkspace(ndof, ndof, Vector{Float64})
+            ws = Krylov.BicgstabWorkspace(ndof, ndof, MPIDistVector)
             sim.bicgstab_ws = ws
         end
         Krylov.bicgstab!(
-            ws, A_op, b_vec, x0_vec;
+            ws, A_op, b_dist, x0_dist;
             M = P_op, ldiv = false, atol = cfg.tol, rtol = cfg.tol, itmax = cfg.max_iter
         )
         sol = ws.x
@@ -890,11 +923,11 @@ function solve_implicit_E!(sim::ImplicitPICSimulation, dt::Float64)
     else
         ws = sim.gmres_ws
         if ws === nothing || length(ws.x) != ndof
-            ws = Krylov.GmresWorkspace(ndof, ndof, Vector{Float64})
+            ws = Krylov.GmresWorkspace(ndof, ndof, MPIDistVector)
             sim.gmres_ws = ws
         end
         Krylov.gmres!(
-            ws, A_op, b_vec, x0_vec;
+            ws, A_op, b_dist, x0_dist;
             M = P_op, ldiv = false, atol = cfg.tol, rtol = cfg.tol, itmax = cfg.max_iter
         )
         sol = ws.x
@@ -1140,7 +1173,8 @@ function divE_cleaning!(sim::ImplicitPICSimulation, dt::Float64 = 0.0)
         end
 
         ncells = length(owned_cells)
-        if ncells == 0
+        total_ncells = AMReX.parallel_nprocs() > 1 ? AMReX.parallel_reduce_sum_long(Int64(ncells)) : Int64(ncells)
+        if total_ncells == 0
             return nothing
         end
 
@@ -1167,7 +1201,7 @@ function divE_cleaning!(sim::ImplicitPICSimulation, dt::Float64 = 0.0)
         end
         # Subtract mean in fully periodic domain so Poisson problem is consistent
         if all(grid.config.is_periodic)
-            b_mean = sum(b_vec) / ncells
+            b_mean = _mpi_sum(sum(b_vec)) / total_ncells
             b_vec .-= b_mean
         end
 
@@ -1220,10 +1254,10 @@ function divE_cleaning!(sim::ImplicitPICSimulation, dt::Float64 = 0.0)
         A_div = LinearOperator(Float64, ncells, ncells, true, true, divE_matvec!)
         ws_div = sim.divE_gmres_ws
         if ws_div === nothing || length(ws_div.x) != ncells
-            ws_div = Krylov.GmresWorkspace(ncells, ncells, Vector{Float64})
+            ws_div = Krylov.GmresWorkspace(ncells, ncells, MPIDistVector)
             sim.divE_gmres_ws = ws_div
         end
-        Krylov.gmres!(ws_div, A_div, b_vec; atol = cfg.divE_tol, rtol = cfg.divE_tol, itmax = cfg.divE_max_iter)
+        Krylov.gmres!(ws_div, A_div, MPIDistVector(b_vec); atol = cfg.divE_tol, rtol = cfg.divE_tol, itmax = cfg.divE_max_iter)
         phi_sol = ws_div.x
 
         # Unpack phi_sol and update E <- E - grad(phi)
@@ -1540,22 +1574,23 @@ function _solve_ecsim_linear_rhs!(
     A_op = LinearOperator(Float64, ndof, ndof, false, false, matvec!)
     P_op = LinearOperator(Float64, ndof, ndof, false, false, precond!)
 
+    rhs_dist = MPIDistVector(rhs_in)
     if cfg.krylov_type == SOLVER_BICGSTAB
         ws = sim.bicgstab_ws
         if ws === nothing || length(ws.x) != ndof
-            ws = Krylov.BicgstabWorkspace(ndof, ndof, Vector{Float64})
+            ws = Krylov.BicgstabWorkspace(ndof, ndof, MPIDistVector)
             sim.bicgstab_ws = ws
         end
-        Krylov.bicgstab!(ws, A_op, rhs_in; M = P_op, ldiv = false, atol = tol, rtol = tol, itmax = max_iter)
-        copyto!(sol_out, ws.x)
+        Krylov.bicgstab!(ws, A_op, rhs_dist; M = P_op, ldiv = false, atol = tol, rtol = tol, itmax = max_iter)
+        copyto!(sol_out, ws.x.data)
     else
         ws = sim.gmres_ws
         if ws === nothing || length(ws.x) != ndof
-            ws = Krylov.GmresWorkspace(ndof, ndof, Vector{Float64})
+            ws = Krylov.GmresWorkspace(ndof, ndof, MPIDistVector)
             sim.gmres_ws = ws
         end
-        Krylov.gmres!(ws, A_op, rhs_in; M = P_op, ldiv = false, atol = tol, rtol = tol, itmax = max_iter)
-        copyto!(sol_out, ws.x)
+        Krylov.gmres!(ws, A_op, rhs_dist; M = P_op, ldiv = false, atol = tol, rtol = tol, itmax = max_iter)
+        copyto!(sol_out, ws.x.data)
     end
     return sol_out
 end

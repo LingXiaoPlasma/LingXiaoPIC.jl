@@ -247,11 +247,6 @@ function update_node_status!(g::FLEKSGrid, lev::Int)
 
     AMReX.fill_boundary!(ns, geom)
 
-    nx_dom = dhi[1] - dlo[1]
-    ny_dom = dhi[2] - dlo[2]
-    nz_dom = dhi[3] - dlo[3]
-    claimed = Set{NTuple{3, Int}}()
-
     AMReX.each_fab(ns) do mfi, vbx, arr
         rx, ry, rz = AMReX.bounds(vbx)
         vlo = (first(rx), first(ry), first(rz))
@@ -263,22 +258,17 @@ function update_node_status!(g::FLEKSGrid, lev::Int)
             in_valid = (i >= vlo[1] && i <= vhi[1]) &&
                 (j >= vlo[2] && j <= vhi[2]) &&
                 (k >= vlo[3] && k <= vhi[3])
-            is_unique_owner = in_valid &&
+            # Globally consistent MPI-rank-independent unique nodal ownership:
+            # a shared interior FAB face (coord == vhi[d]) is owned by the neighbor FAB
+            # starting at vlo_next[d] == vhi[d] whenever the +1 neighbor is not a level boundary.
+            owned_x = !in_valid ? false : ((i < vhi[1]) || (!is_per[1] && i == dhi[1]) || Bit.is_lev_boundary(arr[i + 1, j, k, 1]))
+            owned_y = !in_valid ? false : ((j < vhi[2]) || (!is_per[2] && j == dhi[2]) || Bit.is_lev_boundary(arr[i, j + 1, k, 1]))
+            owned_z = !in_valid ? false : (g.is_fake_2d ? (k == dlo[3]) : ((k < vhi[3]) || (!is_per[3] && k == dhi[3]) || Bit.is_lev_boundary(arr[i, j, k + 1, 1])))
+            is_unique_owner = in_valid && owned_x && owned_y && owned_z &&
                 !(is_per[1] && i == dhi[1]) &&
                 !(is_per[2] && j == dhi[2]) &&
                 !(g.is_fake_2d && k > dlo[3]) &&
                 !(!g.is_fake_2d && is_per[3] && k == dhi[3])
-            if is_unique_owner
-                iw = is_per[1] ? (mod(i - dlo[1], nx_dom) + dlo[1]) : i
-                jw = is_per[2] ? (mod(j - dlo[2], ny_dom) + dlo[2]) : j
-                kw = (!g.is_fake_2d && is_per[3]) ? (mod(k - dlo[3], nz_dom) + dlo[3]) : k
-                key = (iw, jw, kw)
-                if key in claimed
-                    is_unique_owner = false
-                else
-                    push!(claimed, key)
-                end
-            end
             if !is_unique_owner
                 st = Bit.remove_owner(st)
             end
