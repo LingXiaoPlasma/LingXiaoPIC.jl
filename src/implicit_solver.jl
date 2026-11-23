@@ -1738,269 +1738,299 @@ function _step_implicit_pic_cc!(sim::ImplicitPICSimulation, dt::Float64)
             end
         end
     end
-    b_field = Vector{Float64}(undef, ndof)
-    pack_node_mf_to_vec!(b_field, sim.node_matvec_out, grid)
-    b_norm = norm(b_field)
-    abs_tol = cfg.nl_tol * (1.0 + b_norm)
+    nl_iter, rnorm = @no_escape begin
+        b_field = @alloc(Float64, ndof)
+        pack_node_mf_to_vec!(b_field, sim.node_matvec_out, grid)
+        b_norm = norm(b_field)
+        abs_tol = cfg.nl_tol * (1.0 + b_norm)
 
-    x_curr = Vector{Float64}(undef, ndof)
-    pack_node_mf_to_vec!(x_curr, sim.node_E_theta, grid)
+        x_curr = @alloc(Float64, ndof)
+        pack_node_mf_to_vec!(x_curr, sim.node_E_theta, grid)
 
-    function eval_cc_residual!(
-            res_vec::Vector{Float64}, x_vec::AbstractVector{Float64};
-            commit::Bool = false, picard_tol::Float64 = 1.0e-13
-        )
-        unpack_vec_to_node_mf!(sim.node_E_theta, x_vec, grid, sim.field_bc)
-
-        for lev in 0:(nlev - 1)
-            geom = geometry(grid, lev)
-            inv_dx = inv_cell_size(grid, lev)
-            nEth = sim.node_E_theta[lev + 1]
-            cCurlE = sim.center_curl_E[lev + 1]
-            cBhalf = sim.center_B_half[lev + 1]
-            nBhalf = sim.node_B_half[lev + 1]
-
-            curl_node_to_center!(nEth, cCurlE, inv_dx; is_fake_2d = is_fake_2d)
-            AMReX.fill_boundary!(cCurlE, geom)
-            apply_fake2d_k_clamp!(cCurlE, is_fake_2d)
-            curl_center_to_node!(cCurlE, sim.node_curl_curl_E[lev + 1], inv_dx; is_fake_2d = is_fake_2d)
-
-            # B^{n+1/2} = B^n - (dt/2) * curl(E^{n+1/2})
-            AMReX.copy!(cBhalf, sim.center_B[lev + 1], 0, 0, 3, Int(AMReX.n_grow(cBhalf)))
-            AMReX.saxpy!(cBhalf, -th_dt, cCurlE, 0, 0, 3, 0)
-            apply_center_B_bc!(grid, lev, cBhalf, sim.field_bc)
-            average_center_to_node!(cBhalf, nBhalf; is_fake_2d = is_fake_2d)
-            apply_node_B_bc!(grid, lev, nBhalf, sim.field_bc; b0 = sim.b0)
-            if sim.b0 !== nothing
-                AMReX.plus!(nBhalf, sim.b0.node_B0[lev + 1], 0, 0, 3, Int(AMReX.n_grow(nBhalf)))
-            end
-
-            AMReX.set_val!(sim.node_J_tot[lev + 1], 0.0)
-        end
-
-        E_push = sim.node_E_theta
-        if do_smooth
-            for lev in 0:(nlev - 1)
-                AMReX.copy!(
-                    sim.node_smooth_E[lev + 1], sim.node_E_theta[lev + 1],
-                    0, 0, 3, Int(AMReX.n_grow(sim.node_E_theta[lev + 1]))
-                )
-                apply_ec_smooth!(
-                    sim.node_smooth_E[lev + 1], sim.smooth_scratch3[lev + 1],
-                    grid, lev, cfg.n_smooth_E, cfg.coef_smooth_E
-                )
-                apply_node_E_bc!(grid, lev, sim.node_smooth_E[lev + 1], sim.field_bc)
-            end
-            E_push = sim.node_smooth_E
-        end
-
-        for sp in sim.species
-            _push_particles_esirkepov_subcycled!(
-                sp, grid, E_push, sim.node_B_half, sim.node_J_tot, dt;
-                commit = commit, pbc = sim.part_bc,
-                cfl_max = cfg.subcycle_cfl, wc_dt_max = cfg.subcycle_wc_dt,
-                picard_tol = picard_tol
+        function eval_cc_residual!(
+                res_vec::AbstractVector{Float64}, x_vec::AbstractVector{Float64};
+                commit::Bool = false, picard_tol::Float64 = 1.0e-13
             )
-        end
+            unpack_vec_to_node_mf!(sim.node_E_theta, x_vec, grid, sim.field_bc)
 
-        if commit
-            return res_vec
-        end
+            for lev in 0:(nlev - 1)
+                geom = geometry(grid, lev)
+                inv_dx = inv_cell_size(grid, lev)
+                nEth = sim.node_E_theta[lev + 1]
+                cCurlE = sim.center_curl_E[lev + 1]
+                cBhalf = sim.center_B_half[lev + 1]
+                nBhalf = sim.node_B_half[lev + 1]
 
-        for lev in 0:(nlev - 1)
-            geom = geometry(grid, lev)
-            fold_wall_ghost_nodes!(grid, lev, sim.node_J_tot[lev + 1], sim.part_bc)
-            AMReX.sum_boundary!(sim.node_J_tot[lev + 1], geom)
-            AMReX.fill_boundary!(sim.node_J_tot[lev + 1], geom)
-            apply_fake2d_k_clamp!(sim.node_J_tot[lev + 1], is_fake_2d)
+                curl_node_to_center!(nEth, cCurlE, inv_dx; is_fake_2d = is_fake_2d)
+                AMReX.fill_boundary!(cCurlE, geom)
+                apply_fake2d_k_clamp!(cCurlE, is_fake_2d)
+                curl_center_to_node!(cCurlE, sim.node_curl_curl_E[lev + 1], inv_dx; is_fake_2d = is_fake_2d)
+
+                # B^{n+1/2} = B^n - (dt/2) * curl(E^{n+1/2})
+                AMReX.copy!(cBhalf, sim.center_B[lev + 1], 0, 0, 3, Int(AMReX.n_grow(cBhalf)))
+                AMReX.saxpy!(cBhalf, -th_dt, cCurlE, 0, 0, 3, 0)
+                apply_center_B_bc!(grid, lev, cBhalf, sim.field_bc)
+                average_center_to_node!(cBhalf, nBhalf; is_fake_2d = is_fake_2d)
+                apply_node_B_bc!(grid, lev, nBhalf, sim.field_bc; b0 = sim.b0)
+                if sim.b0 !== nothing
+                    AMReX.plus!(nBhalf, sim.b0.node_B0[lev + 1], 0, 0, 3, Int(AMReX.n_grow(nBhalf)))
+                end
+
+                AMReX.set_val!(sim.node_J_tot[lev + 1], 0.0)
+            end
+
+            E_push = sim.node_E_theta
             if do_smooth
-                apply_ec_smooth!(
-                    sim.node_J_tot[lev + 1], sim.smooth_scratch3[lev + 1],
-                    grid, lev, cfg.n_smooth_E, cfg.coef_smooth_E
+                for lev in 0:(nlev - 1)
+                    AMReX.copy!(
+                        sim.node_smooth_E[lev + 1], sim.node_E_theta[lev + 1],
+                        0, 0, 3, Int(AMReX.n_grow(sim.node_E_theta[lev + 1]))
+                    )
+                    apply_ec_smooth!(
+                        sim.node_smooth_E[lev + 1], sim.smooth_scratch3[lev + 1],
+                        grid, lev, cfg.n_smooth_E, cfg.coef_smooth_E
+                    )
+                    apply_node_E_bc!(grid, lev, sim.node_smooth_E[lev + 1], sim.field_bc)
+                end
+                E_push = sim.node_smooth_E
+            end
+
+            for sp in sim.species
+                _push_particles_esirkepov_subcycled!(
+                    sp, grid, E_push, sim.node_B_half, sim.node_J_tot, dt;
+                    commit = commit, pbc = sim.part_bc,
+                    cfl_max = cfg.subcycle_cfl, wc_dt_max = cfg.subcycle_wc_dt,
+                    picard_tol = picard_tol
                 )
             end
 
-            nEth = sim.node_E_theta[lev + 1]
-            nCC = sim.node_curl_curl_E[lev + 1]
-            nJ = sim.node_J_tot[lev + 1]
-            out = sim.node_matvec_out[lev + 1]
-            AMReX.each_fab(out) do mfi, vbx, o_arr
-                e_arr = AMReX.array4(nEth, mfi)
-                cc_arr = AMReX.array4(nCC, mfi)
-                j_arr = AMReX.array4(nJ, mfi)
-                rx, ry, rz = AMReX.bounds(vbx)
-                @inbounds for c in 1:3, k in rz, j in ry, i in rx
-                    o_arr[i, j, k, c] = e_arr[i, j, k, c] + c_curl2 * cc_arr[i, j, k, c] + c_j * j_arr[i, j, k, c]
-                end
-            end
-        end
-
-        pack_node_mf_to_vec!(res_vec, sim.node_matvec_out, grid)
-        @inbounds for i in 1:ndof
-            res_vec[i] -= b_field[i]
-        end
-        return res_vec
-    end
-
-    res = Vector{Float64}(undef, ndof)
-    neg_res = Vector{Float64}(undef, ndof)
-    delta = Vector{Float64}(undef, ndof)
-
-    eval_cc_residual!(res, x_curr; picard_tol = 1.0e-13)
-    rnorm = norm(res)
-    rnorm_best = rnorm
-    x_best = copy(x_curr)
-    nl_iter = 0
-    need_jfnk = cfg.use_jfnk
-
-    # 2a. ECsim-preconditioned Anderson-accelerated quasi-Newton (with inexact preconditioning
-    #     and adaptive inner Picard tolerance)
-    if !need_jfnk && rnorm > abs_tol
-        m_aa = max(cfg.anderson_m, 0)
-        dF_hist = Vector{Vector{Float64}}()
-        dG_hist = Vector{Vector{Float64}}()
-        f_prev = Vector{Float64}()
-        g_prev = Vector{Float64}()
-        rnorm_hist = Float64[rnorm]
-
-        aa_max = min(cfg.nl_max_iter, 6)
-        aa_lin_tol = min(cfg.tol, max(1.0e-11, 0.01 * cfg.nl_tol))
-        for k in 1:aa_max
-            nl_iter = k
-            @. neg_res = -res
-            _solve_ecsim_linear_rhs!(delta, sim, neg_res, dt; tol = aa_lin_tol, max_iter = cfg.max_iter)
-            g_curr = x_curr .+ delta
-
-            if m_aa > 0 && !isempty(f_prev)
-                push!(dF_hist, delta .- f_prev)
-                push!(dG_hist, g_curr .- g_prev)
-                if length(dF_hist) > m_aa
-                    popfirst!(dF_hist)
-                    popfirst!(dG_hist)
-                end
-                m_cur = length(dF_hist)
-                # Solve min_gamma || delta - dF * gamma ||_2
-                A_aa = Matrix{Float64}(undef, m_cur, m_cur)
-                b_aa = Vector{Float64}(undef, m_cur)
-                for j in 1:m_cur
-                    b_aa[j] = dot(dF_hist[j], delta)
-                    for i in 1:j
-                        val = dot(dF_hist[i], dF_hist[j])
-                        A_aa[i, j] = val
-                        A_aa[j, i] = val
+            if !commit
+                for lev in 0:(nlev - 1)
+                    geom = geometry(grid, lev)
+                    fold_wall_ghost_nodes!(grid, lev, sim.node_J_tot[lev + 1], sim.part_bc)
+                    AMReX.sum_boundary!(sim.node_J_tot[lev + 1], geom)
+                    AMReX.fill_boundary!(sim.node_J_tot[lev + 1], geom)
+                    apply_fake2d_k_clamp!(sim.node_J_tot[lev + 1], is_fake_2d)
+                    if do_smooth
+                        apply_ec_smooth!(
+                            sim.node_J_tot[lev + 1], sim.smooth_scratch3[lev + 1],
+                            grid, lev, cfg.n_smooth_E, cfg.coef_smooth_E
+                        )
                     end
-                    A_aa[j, j] += 1.0e-14 * (A_aa[j, j] + 1.0)
+
+                    nEth = sim.node_E_theta[lev + 1]
+                    nCC = sim.node_curl_curl_E[lev + 1]
+                    nJ = sim.node_J_tot[lev + 1]
+                    out = sim.node_matvec_out[lev + 1]
+                    AMReX.each_fab(out) do mfi, vbx, o_arr
+                        e_arr = AMReX.array4(nEth, mfi)
+                        cc_arr = AMReX.array4(nCC, mfi)
+                        j_arr = AMReX.array4(nJ, mfi)
+                        rx, ry, rz = AMReX.bounds(vbx)
+                        @inbounds for c in 1:3, k in rz, j in ry, i in rx
+                            o_arr[i, j, k, c] = e_arr[i, j, k, c] + c_curl2 * cc_arr[i, j, k, c] + c_j * j_arr[i, j, k, c]
+                        end
+                    end
                 end
-                gamma = A_aa \ b_aa
-                x_next = copy(g_curr)
-                for j in 1:m_cur
-                    @. x_next -= gamma[j] * dG_hist[j]
-                end
-            else
-                x_next = g_curr
-            end
 
-            f_prev = copy(delta)
-            g_prev = g_curr
-            x_curr = x_next
-
-            eval_cc_residual!(res, x_curr; picard_tol = 1.0e-13)
-            rnorm = norm(res)
-            push!(rnorm_hist, rnorm)
-            if rnorm < rnorm_best
-                rnorm_best = rnorm
-                copyto!(x_best, x_curr)
-            end
-            if rnorm <= abs_tol
-                break
-            end
-            # Fast handoff to FGMRES-JFNK when 2-step AA contraction is slow (e.g., large dt)
-            if (k >= 4 && rnorm > 0.5 * rnorm_hist[end - 2]) || k == aa_max
-                need_jfnk = true
-                copyto!(x_curr, x_best)
-                eval_cc_residual!(res, x_curr; picard_tol = 1.0e-13)
-                rnorm = norm(res)
-                break
-            end
-        end
-    end
-
-    # 2b. Flexible right-preconditioned JFNK (FGMRES with loose ECsim preconditioner)
-    if need_jfnk && rnorm > abs_tol
-        x_pert = Vector{Float64}(undef, ndof)
-        res_pert = Vector{Float64}(undef, ndof)
-        jfnk_ws = Krylov.FgmresWorkspace(ndof, ndof, Vector{Float64})
-        rnorm0 = rnorm
-
-        function n_precond!(y::AbstractVector{Float64}, z::AbstractVector{Float64})
-            _solve_ecsim_linear_rhs!(y, sim, z, dt; tol = 1.0e-2, max_iter = 6)
-            return y
-        end
-        N_op = LinearOperator(Float64, ndof, ndof, false, false, n_precond!)
-
-        for _ in 1:cfg.nl_max_iter
-            nl_iter += 1
-            x_norm = norm(x_curr)
-            res0 = copy(res)
-
-            function jfnk_matvec!(y::AbstractVector{Float64}, v::AbstractVector{Float64})
-                v_norm = norm(v)
-                if v_norm == 0.0
-                    fill!(y, 0.0)
-                    return y
-                end
-                eps_fd = cfg.jfnk_eps * (x_norm + 1.0) / v_norm
-                @. x_pert = x_curr + eps_fd * v
-                eval_cc_residual!(res_pert, x_pert; picard_tol = 1.0e-13)
-                inv_eps = 1.0 / eps_fd
+                pack_node_mf_to_vec!(res_vec, sim.node_matvec_out, grid)
                 @inbounds for i in 1:ndof
-                    y[i] = (res_pert[i] - res0[i]) * inv_eps
+                    res_vec[i] -= b_field[i]
                 end
-                return y
             end
+            res_vec
+        end
 
-            J_op = LinearOperator(Float64, ndof, ndof, false, false, jfnk_matvec!)
-            @. neg_res = -res0
-            eta = clamp(0.05 * (rnorm / max(rnorm0, 1.0e-30)), max(1.0e-12, 0.1 * cfg.nl_tol), 0.1)
-            Krylov.fgmres!(jfnk_ws, J_op, neg_res; N = N_op, ldiv = false, atol = eta * rnorm, rtol = eta, itmax = 20)
-            copyto!(delta, jfnk_ws.x)
+        res = @alloc(Float64, ndof)
+        neg_res = @alloc(Float64, ndof)
+        delta = @alloc(Float64, ndof)
 
-            # Backtracking line search
-            alpha = 1.0
-            accepted = false
-            for _ in 1:6
-                @. x_pert = x_curr + alpha * delta
-                eval_cc_residual!(res_pert, x_pert; picard_tol = 1.0e-13)
-                rn_try = norm(res_pert)
-                if rn_try < (1.0 - 1.0e-4 * alpha) * rnorm || rn_try <= abs_tol
-                    copyto!(x_curr, x_pert)
-                    copyto!(res, res_pert)
-                    rnorm = rn_try
-                    accepted = true
-                    break
+        eval_cc_residual!(res, x_curr; picard_tol = 1.0e-13)
+        rnorm_cur = norm(res)
+        rnorm_best = rnorm_cur
+        x_best = @alloc(Float64, ndof)
+        copyto!(x_best, x_curr)
+        nl_iter_cur = 0
+        need_jfnk = cfg.use_jfnk
+
+        # 2a. ECsim-preconditioned Anderson-accelerated quasi-Newton (with inexact preconditioning
+        #     and adaptive inner Picard tolerance)
+        if !need_jfnk && rnorm_cur > abs_tol
+            @no_escape begin
+                m_aa = max(cfg.anderson_m, 0)
+                g_curr = @alloc(Float64, ndof)
+                dF_buf = @alloc(Float64, ndof, m_aa)
+                dG_buf = @alloc(Float64, ndof, m_aa)
+                f_prev = @alloc(Float64, ndof)
+                g_prev = @alloc(Float64, ndof)
+                x_next = @alloc(Float64, ndof)
+                A_aa_buf = @alloc(Float64, m_aa, m_aa)
+                b_aa_buf = @alloc(Float64, m_aa)
+
+                has_prev = false
+                hist_written = 0
+                rnorm_m2 = rnorm_cur
+                rnorm_m1 = rnorm_cur
+
+                aa_max = min(cfg.nl_max_iter, 6)
+                aa_lin_tol = min(cfg.tol, max(1.0e-11, 0.01 * cfg.nl_tol))
+                for k in 1:aa_max
+                    nl_iter_cur = k
+                    @. neg_res = -res
+                    _solve_ecsim_linear_rhs!(delta, sim, neg_res, dt; tol = aa_lin_tol, max_iter = cfg.max_iter)
+                    @. g_curr = x_curr + delta
+
+                    if m_aa > 0 && has_prev
+                        hist_written += 1
+                        slot = mod1(hist_written, m_aa)
+                        m_cur = min(hist_written, m_aa)
+                        @inbounds for idx in 1:ndof
+                            dF_buf[idx, slot] = delta[idx] - f_prev[idx]
+                            dG_buf[idx, slot] = g_curr[idx] - g_prev[idx]
+                        end
+                        # Solve min_gamma || delta - dF * gamma ||_2
+                        A_aa = @view A_aa_buf[1:m_cur, 1:m_cur]
+                        b_aa = @view b_aa_buf[1:m_cur]
+                        for j in 1:m_cur
+                            b_aa[j] = @views dot(dF_buf[:, j], delta)
+                            for i in 1:j
+                                val = @views dot(dF_buf[:, i], dF_buf[:, j])
+                                A_aa[i, j] = val
+                                A_aa[j, i] = val
+                            end
+                            A_aa[j, j] += 1.0e-14 * (A_aa[j, j] + 1.0)
+                        end
+                        F_chol = cholesky!(Symmetric(A_aa); check = false)
+                        if issuccess(F_chol)
+                            ldiv!(F_chol, b_aa)
+                        else
+                            copyto!(b_aa, A_aa \ b_aa)
+                        end
+                        copyto!(x_next, g_curr)
+                        for j in 1:m_cur
+                            gj = b_aa[j]
+                            @inbounds for idx in 1:ndof
+                                x_next[idx] -= gj * dG_buf[idx, j]
+                            end
+                        end
+                        copyto!(f_prev, delta)
+                        copyto!(g_prev, g_curr)
+                        copyto!(x_curr, x_next)
+                    else
+                        if m_aa > 0
+                            copyto!(f_prev, delta)
+                            copyto!(g_prev, g_curr)
+                            has_prev = true
+                        end
+                        copyto!(x_curr, g_curr)
+                    end
+
+                    eval_cc_residual!(res, x_curr; picard_tol = 1.0e-13)
+                    rnorm_prev2 = rnorm_m2
+                    rnorm_m2 = rnorm_m1
+                    rnorm_m1 = rnorm_cur
+                    rnorm_cur = norm(res)
+                    if rnorm_cur < rnorm_best
+                        rnorm_best = rnorm_cur
+                        copyto!(x_best, x_curr)
+                    end
+                    if rnorm_cur <= abs_tol
+                        break
+                    end
+                    # Fast handoff to FGMRES-JFNK when 2-step AA contraction is slow (e.g., large dt)
+                    if (k >= 4 && rnorm_cur > 0.5 * rnorm_m2) || k == aa_max
+                        need_jfnk = true
+                        copyto!(x_curr, x_best)
+                        eval_cc_residual!(res, x_curr; picard_tol = 1.0e-13)
+                        rnorm_cur = norm(res)
+                        break
+                    end
                 end
-                alpha *= 0.5
-            end
-            if !accepted
-                copyto!(x_curr, x_pert)
-                copyto!(res, res_pert)
-                rnorm = norm(res)
-            end
-            if rnorm < rnorm_best
-                rnorm_best = rnorm
-                copyto!(x_best, x_curr)
-            end
-            if rnorm <= abs_tol
-                break
             end
         end
+
+        # 2b. Flexible right-preconditioned JFNK (FGMRES with loose ECsim preconditioner)
+        if need_jfnk && rnorm_cur > abs_tol
+            @no_escape begin
+                x_pert = @alloc(Float64, ndof)
+                res_pert = @alloc(Float64, ndof)
+                res0 = @alloc(Float64, ndof)
+                jfnk_rhs = Vector{Float64}(undef, ndof)
+                jfnk_ws = Krylov.FgmresWorkspace(ndof, ndof, Vector{Float64})
+                rnorm0 = rnorm_cur
+
+                function n_precond!(y::AbstractVector{Float64}, z::AbstractVector{Float64})
+                    _solve_ecsim_linear_rhs!(y, sim, z, dt; tol = 1.0e-2, max_iter = 6)
+                    y
+                end
+                N_op = LinearOperator(Float64, ndof, ndof, false, false, n_precond!)
+
+                for _ in 1:cfg.nl_max_iter
+                    nl_iter_cur += 1
+                    x_norm = norm(x_curr)
+                    copyto!(res0, res)
+
+                    function jfnk_matvec!(y::AbstractVector{Float64}, v::AbstractVector{Float64})
+                        v_norm = norm(v)
+                        if v_norm == 0.0
+                            fill!(y, 0.0)
+                        else
+                            eps_fd = cfg.jfnk_eps * (x_norm + 1.0) / v_norm
+                            @. x_pert = x_curr + eps_fd * v
+                            eval_cc_residual!(res_pert, x_pert; picard_tol = 1.0e-13)
+                            inv_eps = 1.0 / eps_fd
+                            @inbounds for i in 1:ndof
+                                y[i] = (res_pert[i] - res0[i]) * inv_eps
+                            end
+                        end
+                        y
+                    end
+
+                    J_op = LinearOperator(Float64, ndof, ndof, false, false, jfnk_matvec!)
+                    @. jfnk_rhs = -res0
+                    eta = clamp(0.05 * (rnorm_cur / max(rnorm0, 1.0e-30)), max(1.0e-12, 0.1 * cfg.nl_tol), 0.1)
+                    Krylov.fgmres!(jfnk_ws, J_op, jfnk_rhs; N = N_op, ldiv = false, atol = eta * rnorm_cur, rtol = eta, itmax = 20)
+                    copyto!(delta, jfnk_ws.x)
+
+                    # Backtracking line search
+                    alpha = 1.0
+                    accepted = false
+                    for _ in 1:6
+                        @. x_pert = x_curr + alpha * delta
+                        eval_cc_residual!(res_pert, x_pert; picard_tol = 1.0e-13)
+                        rn_try = norm(res_pert)
+                        if rn_try < (1.0 - 1.0e-4 * alpha) * rnorm_cur || rn_try <= abs_tol
+                            copyto!(x_curr, x_pert)
+                            copyto!(res, res_pert)
+                            rnorm_cur = rn_try
+                            accepted = true
+                            break
+                        end
+                        alpha *= 0.5
+                    end
+                    if !accepted
+                        copyto!(x_curr, x_pert)
+                        copyto!(res, res_pert)
+                        rnorm_cur = norm(res)
+                    end
+                    if rnorm_cur < rnorm_best
+                        rnorm_best = rnorm_cur
+                        copyto!(x_best, x_curr)
+                    end
+                    if rnorm_cur <= abs_tol
+                        break
+                    end
+                end
+            end
+        end
+
+        # 3. Commit particle positions/velocities using converged E^{n+1/2} and B^{n+1/2}
+        eval_cc_residual!(res, x_best; commit = true, picard_tol = 1.0e-13)
+        (nl_iter_cur, rnorm_cur)
     end
 
     sim.last_nl_iters = nl_iter
     sim.last_nl_rnorm = rnorm
-
-    # 3. Commit particle positions/velocities using converged E^{n+1/2} and B^{n+1/2}
-    eval_cc_residual!(res, x_best; commit = true, picard_tol = 1.0e-13)
 
     # 4. Advance B^{n+1} and E^{n+1}
     @timeit sim.timer "update_fields_from_E_theta!" begin

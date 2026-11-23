@@ -22,8 +22,8 @@ end
 Crustal spherical-harmonic field (Schmidt semi-normalized, BATSRUS `ModUserMars`
 convention) in code units. The planetary radius powers and the field-unit conversion are
 folded into `coefC`/`coefD`, exactly like C++ `IntrinsicBField::rescale_coefficients`.
-Evaluation uses internal scratch arrays, so a single instance is not thread-safe (it is
-only evaluated once, when B0 is populated).
+Evaluation uses task-local `Bumper.jl` scratch buffers, so it is both thread-safe and
+GC-allocation-free.
 """
 struct CrustalB0
     center::SVector{3, Float64}
@@ -31,10 +31,6 @@ struct CrustalB0
     nmax::Int
     coefC::Matrix{Float64}   # [n+1, m+1]
     coefD::Matrix{Float64}
-    rnm::Matrix{Float64}     # scratch (nmax+1) x (nmax+1)
-    aorn::Vector{Float64}
-    xpcos::Vector{Float64}
-    xpsin::Vector{Float64}
 end
 
 function CrustalB0(center, r_planet::Float64, C::AbstractMatrix, D::AbstractMatrix, unit_factor::Float64)
@@ -50,10 +46,7 @@ function CrustalB0(center, r_planet::Float64, C::AbstractMatrix, D::AbstractMatr
         @views Ds[ideg + 1, :] .*= s
         power *= r_planet
     end
-    return CrustalB0(
-        SVector{3, Float64}(center), r_planet, n, Cs, Ds,
-        zeros(n + 1, n + 1), zeros(n + 2), zeros(n), zeros(n)
-    )
+    return CrustalB0(SVector{3, Float64}(center), r_planet, n, Cs, Ds)
 end
 
 """
@@ -110,75 +103,78 @@ function eval_crustal_b(c::CrustalB0, x::Float64, y::Float64, z::Float64)
     phi = atan(yc, xc)
     sinmin = 1.0e-6
 
-    xpcos = c.xpcos
-    xpsin = c.xpsin
-    aorn = c.aorn
-    R = c.rnm
-    @inbounds begin
-        for im in 0:NN
-            xpcos[im + 1] = cos(im * phi)
-            xpsin[im + 1] = sin(im * phi)
-        end
-        invr = 1.0 / reff
-        aorn[1] = 1.0
-        for k in 1:(NN + 2)
-            aorn[k + 1] = invr * aorn[k]
-        end
-        fill!(R, 0.0)
-        # R[i+1, j+1] == RN(i, j); stride NN+2 == n+1
-        R[1, 1] = 1.0
-        if NN + 1 >= 1
-            R[2, 1] = ct
-        end
-        for nn in 1:NN
-            if nn == 1
-                R[nn + 1, nn + 1] = st * R[nn, nn]
-            else
-                R[nn + 1, nn + 1] = sqrt((nn - 0.5) / nn) * st * R[nn, nn]
+    xpcos_val = @no_escape begin
+        xpcos = @alloc(Float64, n)
+        xpsin = @alloc(Float64, n)
+        aorn = @alloc(Float64, n + 2)
+        R = @alloc(Float64, n + 1, n + 1)
+        @inbounds begin
+            for im in 0:NN
+                xpcos[im + 1] = cos(im * phi)
+                xpsin[im + 1] = sin(im * phi)
             end
-            if nn + 1 <= NN + 1
-                R[nn + 2, nn + 1] = ct * sqrt(2.0 * nn + 1.0) * R[nn + 1, nn + 1]
+            invr = 1.0 / reff
+            aorn[1] = 1.0
+            for k in 1:(NN + 2)
+                aorn[k + 1] = invr * aorn[k]
             end
-        end
-        for m in 0:NN, l in (m + 2):NN
-            R[l + 1, m + 1] = (
-                ct * (2.0 * l - 1.0) * R[l, m + 1] -
-                    R[l - 1, m + 1] * sqrt((l + m - 1.0) * (l - m - 1.0))
-            ) /
-                sqrt(1.0 * l * l - 1.0 * m * m)
-        end
+            fill!(R, 0.0)
+            # R[i+1, j+1] == RN(i, j); stride NN+2 == n+1
+            R[1, 1] = 1.0
+            if NN + 1 >= 1
+                R[2, 1] = ct
+            end
+            for nn in 1:NN
+                if nn == 1
+                    R[nn + 1, nn + 1] = st * R[nn, nn]
+                else
+                    R[nn + 1, nn + 1] = sqrt((nn - 0.5) / nn) * st * R[nn, nn]
+                end
+                if nn + 1 <= NN + 1
+                    R[nn + 2, nn + 1] = ct * sqrt(2.0 * nn + 1.0) * R[nn + 1, nn + 1]
+                end
+            end
+            for m in 0:NN, l in (m + 2):NN
+                R[l + 1, m + 1] = (
+                    ct * (2.0 * l - 1.0) * R[l, m + 1] -
+                        R[l - 1, m + 1] * sqrt((l + m - 1.0) * (l - m - 1.0))
+                ) /
+                    sqrt(1.0 * l * l - 1.0 * m * m)
+            end
 
-        br = 0.0
-        bth = 0.0
-        bph = 0.0
-        for m in 0:NN, nn in m:NN
-            rnm = R[nn + 1, m + 1]
-            rnm1 = m + 1 <= NN + 1 ? R[nn + 1, m + 2] : 0.0
-            dR = if m == 0
-                -sqrt((nn + 1.0) * nn / 2.0) * rnm1
-            elseif st <= sinmin
-                -sqrt((nn + m + 1.0) * (nn - m)) * rnm1
-            else
-                m * ct * rnm / st - sqrt((nn + m + 1.0) * (nn - m)) * rnm1
+            br = 0.0
+            bth = 0.0
+            bph = 0.0
+            for m in 0:NN, nn in m:NN
+                rnm = R[nn + 1, m + 1]
+                rnm1 = m + 1 <= NN + 1 ? R[nn + 1, m + 2] : 0.0
+                dR = if m == 0
+                    -sqrt((nn + 1.0) * nn / 2.0) * rnm1
+                elseif st <= sinmin
+                    -sqrt((nn + m + 1.0) * (nn - m)) * rnm1
+                else
+                    m * ct * rnm / st - sqrt((nn + m + 1.0) * (nn - m)) * rnm1
+                end
+                cc = c.coefC[nn + 1, m + 1]
+                dd = c.coefD[nn + 1, m + 1]
+                cd = cc * xpcos[m + 1] + dd * xpsin[m + 1]
+                a = aorn[nn + 3]
+                br += (nn + 1) * a * rnm * cd
+                bth -= a * dR * cd
+                if st > sinmin
+                    bph -= a * rnm * m / st * (-cc * xpsin[m + 1] + dd * xpcos[m + 1])
+                end
             end
-            cc = c.coefC[nn + 1, m + 1]
-            dd = c.coefD[nn + 1, m + 1]
-            cd = cc * xpcos[m + 1] + dd * xpsin[m + 1]
-            a = aorn[nn + 3]
-            br += (nn + 1) * a * rnm * cd
-            bth -= a * dR * cd
-            if st > sinmin
-                bph -= a * rnm * m / st * (-cc * xpsin[m + 1] + dd * xpcos[m + 1])
-            end
+            cp = n >= 2 ? xpcos[2] : cos(phi)
+            sp = n >= 2 ? xpsin[2] : sin(phi)
+            SVector(
+                br * (st * cp) + bth * (ct * cp) - bph * sp,
+                br * (st * sp) + bth * (ct * sp) + bph * cp,
+                br * ct - bth * st
+            )
         end
-        cp = n >= 2 ? xpcos[2] : cos(phi)
-        sp = n >= 2 ? xpsin[2] : sin(phi)
-        return SVector(
-            br * (st * cp) + bth * (ct * cp) - bph * sp,
-            br * (st * sp) + bth * (ct * sp) + bph * cp,
-            br * ct - bth * st
-        )
     end
+    return xpcos_val
 end
 
 """

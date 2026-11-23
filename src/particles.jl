@@ -1224,6 +1224,17 @@ and return the total species kinetic energy.
     return tile_energy
 end
 
+function _sum_moments_tiles_threaded!(energies, tiles, plo, inv_dx, inv_vol, m_over_abs_q, is_fake_2d)
+    Threads.@threads :static for t in eachindex(tiles)
+        mom_arr, B_arr, idv, pxv, pyv, pzv, qpv, upv, vpv, wpv, np = tiles[t]
+        energies[t] = _sum_moments_tile!(
+            mom_arr, B_arr, idv, pxv, pyv, pzv, qpv, upv, vpv, wpv, np,
+            plo, inv_dx, inv_vol, m_over_abs_q, is_fake_2d
+        )
+    end
+    return sum(energies)
+end
+
 function sum_moments!(
         sp::PicParticles, grid::FLEKSGrid,
         node_moments::AbstractVector{<:AMReX.JlMultiFab},
@@ -1287,15 +1298,11 @@ function sum_moments!(
             end
             ntiles = length(tiles)
             if ntiles > 0
-                energies = zeros(Float64, ntiles)
-                Threads.@threads :static for t in 1:ntiles
-                    mom_arr, B_arr, idv, pxv, pyv, pzv, qpv, upv, vpv, wpv, np = tiles[t]
-                    energies[t] = _sum_moments_tile!(
-                        mom_arr, B_arr, idv, pxv, pyv, pzv, qpv, upv, vpv, wpv, np,
-                        plo, inv_dx, inv_vol, m_over_abs_q, is_fake_2d
-                    )
+                total_energy_ref[] += @no_escape begin
+                    energies = @alloc(Float64, ntiles)
+                    fill!(energies, 0.0)
+                    _sum_moments_tiles_threaded!(energies, tiles, plo, inv_dx, inv_vol, m_over_abs_q, is_fake_2d)
                 end
-                total_energy_ref[] += sum(energies)
             end
         end
 
