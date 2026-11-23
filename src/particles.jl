@@ -871,6 +871,126 @@ Advance particle velocities and positions via the Boris pusher.
 - With `current_mf`, the charge-conserving Esirkepov current of the move is deposited
   (summed across ranks/periodic images); `trial_only = true` deposits without moving.
 """
+@inline function _push_particles_tile!(
+        E_arr, B_arr, j_arr, has_current::Bool,
+        idv, pxv, pyv, pzv, qpv, upv, vpv, wpv, np::Int,
+        plo::NTuple{3, Float64}, phi::NTuple{3, Float64},
+        dx::NTuple{3, Float64}, inv_dx::NTuple{3, Float64}, inv_vol::Float64,
+        dt::Float64, dt_loc::Float64, inv_dt::Float64, qdto2mc::Float64, q_factor::Float64,
+        push_stage::Int, is_neutral::Bool, is_fake_2d::Bool, is_per::NTuple{3, Bool},
+        use_body::Bool, bcenter::NTuple{3, Float64}, body_radius::Float64, brad2::Float64,
+        pbc::ParticleBCConfig, trial_only::Bool, relativistic::Bool
+    )
+    @inbounds for p in 1:np
+        if !AMReX.is_valid_idcpu(idv[p])
+            continue
+        end
+
+        xp = pxv[p]
+        yp = pyv[p]
+        zp = is_fake_2d ? 0.0 : pzv[p]
+        u_start = upv[p]
+        v_start = vpv[p]
+        w_start = wpv[p]
+
+        if is_neutral
+            if !trial_only
+                pxv[p] = xp + u_start * dt
+                pyv[p] = yp + v_start * dt
+                if !is_fake_2d
+                    pzv[p] = zp + w_start * dt
+                end
+                apply_particle_domain_bc!(
+                    pxv, pyv, pzv, upv, vpv, wpv, idv, p,
+                    plo, phi, is_per, pbc, is_fake_2d
+                )
+            end
+            continue
+        end
+
+        x_eval = push_stage == 2 ? (xp + 0.5 * u_start * dt) : xp
+        y_eval = push_stage == 2 ? (yp + 0.5 * v_start * dt) : yp
+        z_eval = (!is_fake_2d && push_stage == 2) ? (zp + 0.5 * w_start * dt) : zp
+
+        (i0, j0, k0), _, weights = find_node_interpolation_cic(
+            x_eval, y_eval, z_eval, plo, inv_dx, is_fake_2d
+        )
+
+        ex, ey, ez = interpolate_node_vector_cic(E_arr, i0, j0, k0, weights, is_fake_2d)
+        bx, by, bz = interpolate_node_vector_cic(B_arr, i0, j0, k0, weights, is_fake_2d)
+
+        unp1, vnp1, wnp1 = relativistic ?
+            boris_push_relativistic(u_start, v_start, w_start, ex, ey, ez, bx, by, bz, qdto2mc) :
+            boris_push_nonrelativistic(u_start, v_start, w_start, ex, ey, ez, bx, by, bz, qdto2mc)
+
+        u_drift = push_stage > 0 ? 0.5 * (u_start + unp1) : unp1
+        v_drift = push_stage > 0 ? 0.5 * (v_start + vnp1) : vnp1
+        w_drift = push_stage > 0 ? 0.5 * (w_start + wnp1) : wnp1
+
+        x_new = xp + u_drift * dt_loc
+        y_new = yp + v_drift * dt_loc
+        z_new = is_fake_2d ? 0.0 : (zp + w_drift * dt_loc)
+
+        if has_current
+            deposit_esirkepov!(
+                j_arr, (xp, yp, zp), (x_new, y_new, z_new),
+                q_factor * qpv[p], w_drift * dt_loc * inv_dt,
+                plo, inv_dx, dx, inv_dt, inv_vol, is_fake_2d
+            )
+        end
+
+        if trial_only
+            continue
+        end
+
+        upv[p] = unp1
+        vpv[p] = vnp1
+        wpv[p] = wnp1
+        pxv[p] = x_new
+        pyv[p] = y_new
+        if !is_fake_2d
+            pzv[p] = z_new
+        end
+
+        if use_body
+            zb = is_fake_2d ? bcenter[3] : z_new
+            rx_b = x_new - bcenter[1]
+            ry_b = y_new - bcenter[2]
+            rz_b = zb - bcenter[3]
+            r2_b = rx_b * rx_b + ry_b * ry_b + rz_b * rz_b
+            if r2_b < brad2
+                if pbc.absorb_at_body
+                    idv[p] = AMReX.make_invalid_idcpu(idv[p])
+                    continue
+                else
+                    r_b = max(sqrt(r2_b), 1.0e-15)
+                    nx_b = rx_b / r_b
+                    ny_b = ry_b / r_b
+                    nz_b = rz_b / r_b
+                    vn = unp1 * nx_b + vnp1 * ny_b + wnp1 * nz_b
+                    if vn < 0.0
+                        upv[p] = unp1 - 2.0 * vn * nx_b
+                        vpv[p] = vnp1 - 2.0 * vn * ny_b
+                        wpv[p] = wnp1 - 2.0 * vn * nz_b
+                    end
+                    rad = body_radius * 1.0001
+                    pxv[p] = bcenter[1] + rad * nx_b
+                    pyv[p] = bcenter[2] + rad * ny_b
+                    if !is_fake_2d
+                        pzv[p] = bcenter[3] + rad * nz_b
+                    end
+                end
+            end
+        end
+
+        apply_particle_domain_bc!(
+            pxv, pyv, pzv, upv, vpv, wpv, idv, p,
+            plo, phi, is_per, pbc, is_fake_2d
+        )
+    end
+    return nothing
+end
+
 function push_particles!(
         sp::PicParticles, grid::FLEKSGrid,
         node_E::AbstractVector{<:AMReX.JlMultiFab}, node_B::AbstractVector{<:AMReX.JlMultiFab},
@@ -884,10 +1004,15 @@ function push_particles!(
     dt_loc = 0.5 * (dt + dt_next)
     inv_dt = 1.0 / dt
     q_factor = sp.charge * sp.qom_sign
+    is_neutral = sp.config.is_neutral
+    is_fake_2d = grid.is_fake_2d
     is_per = grid.config.is_periodic
     use_body = grid.config.use_body
     bcenter = grid.config.body_center
-    brad2 = grid.config.body_radius^2
+    body_radius = grid.config.body_radius
+    brad2 = body_radius^2
+    has_current = current_mf !== nothing
+    use_threads = Threads.nthreads() > 1
 
     for lev in 0:(nlev - 1)
         plo = prob_lo(grid, lev)
@@ -898,138 +1023,70 @@ function push_particles!(
         E_mf = node_E[lev + 1]
         B_mf = node_B[lev + 1]
 
-        if current_mf !== nothing
+        if has_current
             AMReX.set_val!(current_mf[lev + 1], 0.0)
         end
 
-        AMReX.each_fab(E_mf) do mfi, vbx, E_arr
-            B_arr = AMReX.array4(B_mf, mfi)
-            j_arr = current_mf !== nothing ? AMReX.array4(current_mf[lev + 1], mfi) : E_arr
-            gidx = Int(AMReX.grid_index(mfi))
-            tidx = Int(AMReX.local_tile_index(mfi))
-            np = Int(AMReX.tile_num_particles(sp.pc, Int32(lev), Int32(gidx), Int32(tidx)))
-            if np == 0
-                return
-            end
-
-            idv = AMReX.tile_idcpu_vec(sp.pc, lev, gidx, tidx)
-            pxv, pyv, pzv = AMReX.tile_pos_vecs(sp.pc, lev, gidx, tidx)
-            qpv = AMReX.tile_real_vec(sp.pc, lev, gidx, tidx, iqp_)
-            upv = AMReX.tile_real_vec(sp.pc, lev, gidx, tidx, iup_)
-            vpv = AMReX.tile_real_vec(sp.pc, lev, gidx, tidx, ivp_)
-            wpv = AMReX.tile_real_vec(sp.pc, lev, gidx, tidx, iwp_)
-
-            @inbounds for p in 1:np
-                if !AMReX.is_valid_idcpu(idv[p])
-                    continue
-                end
-
-                xp = pxv[p]
-                yp = pyv[p]
-                zp = grid.is_fake_2d ? 0.0 : pzv[p]
-                u_start = upv[p]
-                v_start = vpv[p]
-                w_start = wpv[p]
-
-                if sp.config.is_neutral
-                    if !trial_only
-                        pxv[p] = xp + u_start * dt
-                        pyv[p] = yp + v_start * dt
-                        if !grid.is_fake_2d
-                            pzv[p] = zp + w_start * dt
-                        end
-                        apply_particle_domain_bc!(
-                            pxv, pyv, pzv, upv, vpv, wpv, idv, p,
-                            plo, phi, is_per, pbc, grid.is_fake_2d
-                        )
-                    end
-                    continue
-                end
-
-                # Position at which to evaluate E and B
-                x_eval = push_stage == 2 ? (xp + 0.5 * u_start * dt) : xp
-                y_eval = push_stage == 2 ? (yp + 0.5 * v_start * dt) : yp
-                z_eval = (!grid.is_fake_2d && push_stage == 2) ? (zp + 0.5 * w_start * dt) : zp
-
-                (i0, j0, k0), _, weights = find_node_interpolation_cic(
-                    x_eval, y_eval, z_eval, plo, inv_dx, grid.is_fake_2d
+        if !use_threads
+            AMReX.each_fab(E_mf) do mfi, vbx, E_arr
+                gidx = Int(AMReX.grid_index(mfi))
+                tidx = Int(AMReX.local_tile_index(mfi))
+                np = Int(AMReX.tile_num_particles(sp.pc, Int32(lev), Int32(gidx), Int32(tidx)))
+                np == 0 && return
+                B_arr = AMReX.array4(B_mf, mfi)
+                j_arr = has_current ? AMReX.array4(current_mf[lev + 1], mfi) : E_arr
+                idv = AMReX.tile_idcpu_vec(sp.pc, lev, gidx, tidx)
+                pxv, pyv, pzv = AMReX.tile_pos_vecs(sp.pc, lev, gidx, tidx)
+                qpv = AMReX.tile_real_vec(sp.pc, lev, gidx, tidx, iqp_)
+                upv = AMReX.tile_real_vec(sp.pc, lev, gidx, tidx, iup_)
+                vpv = AMReX.tile_real_vec(sp.pc, lev, gidx, tidx, ivp_)
+                wpv = AMReX.tile_real_vec(sp.pc, lev, gidx, tidx, iwp_)
+                _push_particles_tile!(
+                    E_arr, B_arr, j_arr, has_current,
+                    idv, pxv, pyv, pzv, qpv, upv, vpv, wpv, np,
+                    plo, phi, dx, inv_dx, inv_vol,
+                    dt, dt_loc, inv_dt, qdto2mc, q_factor,
+                    push_stage, is_neutral, is_fake_2d, is_per,
+                    use_body, bcenter, body_radius, brad2, pbc, trial_only, relativistic
                 )
-
-                ex, ey, ez = interpolate_node_vector_cic(E_arr, i0, j0, k0, weights, grid.is_fake_2d)
-                bx, by, bz = interpolate_node_vector_cic(B_arr, i0, j0, k0, weights, grid.is_fake_2d)
-
-                unp1, vnp1, wnp1 = relativistic ?
-                    boris_push_relativistic(u_start, v_start, w_start, ex, ey, ez, bx, by, bz, qdto2mc) :
-                    boris_push_nonrelativistic(u_start, v_start, w_start, ex, ey, ez, bx, by, bz, qdto2mc)
-
-                u_drift = push_stage > 0 ? 0.5 * (u_start + unp1) : unp1
-                v_drift = push_stage > 0 ? 0.5 * (v_start + vnp1) : vnp1
-                w_drift = push_stage > 0 ? 0.5 * (w_start + wnp1) : wnp1
-
-                x_new = xp + u_drift * dt_loc
-                y_new = yp + v_drift * dt_loc
-                z_new = grid.is_fake_2d ? 0.0 : (zp + w_drift * dt_loc)
-
-                if current_mf !== nothing
-                    deposit_esirkepov!(
-                        j_arr, (xp, yp, zp), (x_new, y_new, z_new),
-                        q_factor * qpv[p], w_drift * dt_loc * inv_dt,
-                        plo, inv_dx, dx, inv_dt, inv_vol, grid.is_fake_2d
-                    )
-                end
-
-                if trial_only
-                    continue
-                end
-
-                upv[p] = unp1
-                vpv[p] = vnp1
-                wpv[p] = wnp1
-                pxv[p] = x_new
-                pyv[p] = y_new
-                if !grid.is_fake_2d
-                    pzv[p] = z_new
-                end
-
-                if use_body
-                    zb = grid.is_fake_2d ? bcenter[3] : z_new
-                    rx_b = x_new - bcenter[1]
-                    ry_b = y_new - bcenter[2]
-                    rz_b = zb - bcenter[3]
-                    r2_b = rx_b * rx_b + ry_b * ry_b + rz_b * rz_b
-                    if r2_b < brad2
-                        if pbc.absorb_at_body
-                            idv[p] = AMReX.make_invalid_idcpu(idv[p])
-                            continue
-                        else
-                            r_b = max(sqrt(r2_b), 1.0e-15)
-                            nx_b = rx_b / r_b
-                            ny_b = ry_b / r_b
-                            nz_b = rz_b / r_b
-                            vn = unp1 * nx_b + vnp1 * ny_b + wnp1 * nz_b
-                            if vn < 0.0
-                                upv[p] = unp1 - 2.0 * vn * nx_b
-                                vpv[p] = vnp1 - 2.0 * vn * ny_b
-                                wpv[p] = wnp1 - 2.0 * vn * nz_b
-                            end
-                            rad = grid.config.body_radius * 1.0001
-                            pxv[p] = bcenter[1] + rad * nx_b
-                            pyv[p] = bcenter[2] + rad * ny_b
-                            if !grid.is_fake_2d
-                                pzv[p] = bcenter[3] + rad * nz_b
-                            end
-                        end
-                    end
-                end
-
-                apply_particle_domain_bc!(
-                    pxv, pyv, pzv, upv, vpv, wpv, idv, p,
-                    plo, phi, is_per, pbc, grid.is_fake_2d
+            end
+        else
+            Arr4 = OffsetArray{Float64, 4, Array{Float64, 4}}
+            TileDesc = Tuple{
+                Arr4, Arr4, Arr4,
+                Vector{UInt64}, Vector{Float64}, Vector{Float64}, Vector{Float64},
+                Vector{Float64}, Vector{Float64}, Vector{Float64}, Vector{Float64}, Int,
+            }
+            tiles = TileDesc[]
+            AMReX.each_fab(E_mf) do mfi, vbx, E_arr
+                gidx = Int(AMReX.grid_index(mfi))
+                tidx = Int(AMReX.local_tile_index(mfi))
+                np = Int(AMReX.tile_num_particles(sp.pc, Int32(lev), Int32(gidx), Int32(tidx)))
+                np == 0 && return
+                B_arr = AMReX.array4(B_mf, mfi)
+                j_arr = has_current ? AMReX.array4(current_mf[lev + 1], mfi) : E_arr
+                idv = AMReX.tile_idcpu_vec(sp.pc, lev, gidx, tidx)
+                pxv, pyv, pzv = AMReX.tile_pos_vecs(sp.pc, lev, gidx, tidx)
+                qpv = AMReX.tile_real_vec(sp.pc, lev, gidx, tidx, iqp_)
+                upv = AMReX.tile_real_vec(sp.pc, lev, gidx, tidx, iup_)
+                vpv = AMReX.tile_real_vec(sp.pc, lev, gidx, tidx, ivp_)
+                wpv = AMReX.tile_real_vec(sp.pc, lev, gidx, tidx, iwp_)
+                push!(tiles, (E_arr, B_arr, j_arr, idv, pxv, pyv, pzv, qpv, upv, vpv, wpv, np))
+            end
+            Threads.@threads :static for t in eachindex(tiles)
+                E_arr, B_arr, j_arr, idv, pxv, pyv, pzv, qpv, upv, vpv, wpv, np = tiles[t]
+                _push_particles_tile!(
+                    E_arr, B_arr, j_arr, has_current,
+                    idv, pxv, pyv, pzv, qpv, upv, vpv, wpv, np,
+                    plo, phi, dx, inv_dx, inv_vol,
+                    dt, dt_loc, inv_dt, qdto2mc, q_factor,
+                    push_stage, is_neutral, is_fake_2d, is_per,
+                    use_body, bcenter, body_radius, brad2, pbc, trial_only, relativistic
                 )
             end
         end
 
-        if current_mf !== nothing
+        if has_current
             geom = geometry(grid, lev)
             fold_wall_ghost_nodes!(grid, lev, current_mf[lev + 1], pbc)
             AMReX.sum_boundary!(current_mf[lev + 1], geom)
@@ -1095,6 +1152,78 @@ Deposit the 14 moment components of species `sp` onto `node_moments`, sum across
 boundaries, optionally convert raw charge-weighted moments to fluid mass/momentum/pressure moments,
 and return the total species kinetic energy.
 """
+@inline function _sum_moments_tile!(
+        mom_arr, B_arr, idv, pxv, pyv, pzv, qpv, upv, vpv, wpv, np::Int,
+        plo::NTuple{3, Float64}, inv_dx::NTuple{3, Float64}, inv_vol::Float64,
+        m_over_abs_q::Float64, is_fake_2d::Bool
+    )::Float64
+    tile_energy = 0.0
+    @inbounds for p in 1:np
+        if !AMReX.is_valid_idcpu(idv[p])
+            continue
+        end
+        xp = pxv[p]
+        yp = pyv[p]
+        zp = is_fake_2d ? 0.0 : pzv[p]
+        qp = qpv[p]
+        up = upv[p]
+        vp = vpv[p]
+        wp = wpv[p]
+
+        v2 = up * up + vp * vp + wp * wp
+        tile_energy += 0.5 * abs(qp) * m_over_abs_q * v2
+
+        (i0, j0, k0), _, weights = find_node_interpolation_cic(
+            xp, yp, zp, plo, inv_dx, is_fake_2d
+        )
+
+        bx, by, bz = interpolate_node_vector_cic(B_arr, i0, j0, k0, weights, is_fake_2d)
+        b2 = bx * bx + by * by + bz * bz
+        u_par2 = b2 > 1.0e-30 ? ((up * bx + vp * by + wp * bz)^2 / b2) : 0.0
+        u_perp2 = max(0.0, v2 - u_par2)
+
+        q = qp * inv_vol
+        vals = (
+            q,                  # 1: iRho_
+            q * up,             # 2: iUx_
+            q * vp,             # 3: iUy_
+            q * wp,             # 4: iUz_
+            q * up * up,        # 5: iPxx_
+            q * vp * vp,        # 6: iPyy_
+            q * wp * wp,        # 7: iPzz_
+            q * up * vp,        # 8: iPxy_
+            q * up * wp,        # 9: iPxz_
+            q * vp * wp,        # 10: iPyz_
+            q * u_par2,         # 11: iPpar_
+            0.5 * q * u_perp2,  # 12: iPperp_
+            1.0,                # 13: iNum_
+            abs(qp),             # 14: iWeight_
+        )
+
+        w_lo, w_hi = weights
+        w000, w100, w010, w110 = w_lo
+        for c in 1:nMoments
+            vc = vals[c]
+            mom_arr[i0, j0, k0, c] += w000 * vc
+            mom_arr[i0 + 1, j0, k0, c] += w100 * vc
+            mom_arr[i0, j0 + 1, k0, c] += w010 * vc
+            mom_arr[i0 + 1, j0 + 1, k0, c] += w110 * vc
+        end
+        if !is_fake_2d
+            w001, w101, w011, w111 = w_hi
+            k1 = k0 + 1
+            for c in 1:nMoments
+                vc = vals[c]
+                mom_arr[i0, j0, k1, c] += w001 * vc
+                mom_arr[i0 + 1, j0, k1, c] += w101 * vc
+                mom_arr[i0, j0 + 1, k1, c] += w011 * vc
+                mom_arr[i0 + 1, j0 + 1, k1, c] += w111 * vc
+            end
+        end
+    end
+    return tile_energy
+end
+
 function sum_moments!(
         sp::PicParticles, grid::FLEKSGrid,
         node_moments::AbstractVector{<:AMReX.JlMultiFab},
@@ -1106,6 +1235,7 @@ function sum_moments!(
     is_fake_2d = grid.is_fake_2d
     total_energy_ref = Ref(0.0)
     m_over_abs_q = sp.config.is_neutral ? sp.mass : (sp.mass / abs(sp.charge))
+    use_threads = Threads.nthreads() > 1
 
     for lev in 0:(nlev - 1)
         mom_mf = node_moments[lev + 1]
@@ -1115,87 +1245,58 @@ function sum_moments!(
         inv_dx = inv_cell_size(grid, lev)
         inv_vol = inv_cell_volume(grid, lev)
 
-        AMReX.each_fab(mom_mf) do mfi, vbx, mom_arr
-            B_arr = AMReX.array4(B_mf, mfi)
-            gidx = Int(AMReX.grid_index(mfi))
-            tidx = Int(AMReX.local_tile_index(mfi))
-            np = Int(AMReX.tile_num_particles(sp.pc, Int32(lev), Int32(gidx), Int32(tidx)))
-            if np == 0
-                return
-            end
-
-            idv = AMReX.tile_idcpu_vec(sp.pc, lev, gidx, tidx)
-            pxv, pyv, pzv = AMReX.tile_pos_vecs(sp.pc, lev, gidx, tidx)
-            qpv = AMReX.tile_real_vec(sp.pc, lev, gidx, tidx, iqp_)
-            upv = AMReX.tile_real_vec(sp.pc, lev, gidx, tidx, iup_)
-            vpv = AMReX.tile_real_vec(sp.pc, lev, gidx, tidx, ivp_)
-            wpv = AMReX.tile_real_vec(sp.pc, lev, gidx, tidx, iwp_)
-
-            tile_energy = 0.0
-            @inbounds for p in 1:np
-                if !AMReX.is_valid_idcpu(idv[p])
-                    continue
-                end
-                xp = pxv[p]
-                yp = pyv[p]
-                zp = is_fake_2d ? 0.0 : pzv[p]
-                qp = qpv[p]
-                up = upv[p]
-                vp = vpv[p]
-                wp = wpv[p]
-
-                v2 = up * up + vp * vp + wp * wp
-                tile_energy += 0.5 * abs(qp) * m_over_abs_q * v2
-
-                (i0, j0, k0), _, weights = find_node_interpolation_cic(
-                    xp, yp, zp, plo, inv_dx, is_fake_2d
+        if !use_threads
+            AMReX.each_fab(mom_mf) do mfi, vbx, mom_arr
+                gidx = Int(AMReX.grid_index(mfi))
+                tidx = Int(AMReX.local_tile_index(mfi))
+                np = Int(AMReX.tile_num_particles(sp.pc, Int32(lev), Int32(gidx), Int32(tidx)))
+                np == 0 && return
+                B_arr = AMReX.array4(B_mf, mfi)
+                idv = AMReX.tile_idcpu_vec(sp.pc, lev, gidx, tidx)
+                pxv, pyv, pzv = AMReX.tile_pos_vecs(sp.pc, lev, gidx, tidx)
+                qpv = AMReX.tile_real_vec(sp.pc, lev, gidx, tidx, iqp_)
+                upv = AMReX.tile_real_vec(sp.pc, lev, gidx, tidx, iup_)
+                vpv = AMReX.tile_real_vec(sp.pc, lev, gidx, tidx, ivp_)
+                wpv = AMReX.tile_real_vec(sp.pc, lev, gidx, tidx, iwp_)
+                total_energy_ref[] += _sum_moments_tile!(
+                    mom_arr, B_arr, idv, pxv, pyv, pzv, qpv, upv, vpv, wpv, np,
+                    plo, inv_dx, inv_vol, m_over_abs_q, is_fake_2d
                 )
-
-                bx, by, bz = interpolate_node_vector_cic(B_arr, i0, j0, k0, weights, is_fake_2d)
-                b2 = bx * bx + by * by + bz * bz
-                u_par2 = b2 > 1.0e-30 ? ((up * bx + vp * by + wp * bz)^2 / b2) : 0.0
-                u_perp2 = max(0.0, v2 - u_par2)
-
-                q = qp * inv_vol
-                vals = (
-                    q,                  # 1: iRho_
-                    q * up,             # 2: iUx_
-                    q * vp,             # 3: iUy_
-                    q * wp,             # 4: iUz_
-                    q * up * up,        # 5: iPxx_
-                    q * vp * vp,        # 6: iPyy_
-                    q * wp * wp,        # 7: iPzz_
-                    q * up * vp,        # 8: iPxy_
-                    q * up * wp,        # 9: iPxz_
-                    q * vp * wp,        # 10: iPyz_
-                    q * u_par2,         # 11: iPpar_
-                    0.5 * q * u_perp2,  # 12: iPperp_
-                    1.0,                # 13: iNum_
-                    abs(qp),             # 14: iWeight_
-                )
-
-                w_lo, w_hi = weights
-                w000, w100, w010, w110 = w_lo
-                for c in 1:nMoments
-                    vc = vals[c]
-                    mom_arr[i0, j0, k0, c] += w000 * vc
-                    mom_arr[i0 + 1, j0, k0, c] += w100 * vc
-                    mom_arr[i0, j0 + 1, k0, c] += w010 * vc
-                    mom_arr[i0 + 1, j0 + 1, k0, c] += w110 * vc
-                end
-                if !is_fake_2d
-                    w001, w101, w011, w111 = w_hi
-                    k1 = k0 + 1
-                    for c in 1:nMoments
-                        vc = vals[c]
-                        mom_arr[i0, j0, k1, c] += w001 * vc
-                        mom_arr[i0 + 1, j0, k1, c] += w101 * vc
-                        mom_arr[i0, j0 + 1, k1, c] += w011 * vc
-                        mom_arr[i0 + 1, j0 + 1, k1, c] += w111 * vc
-                    end
-                end
             end
-            total_energy_ref[] += tile_energy
+        else
+            Arr4 = OffsetArray{Float64, 4, Array{Float64, 4}}
+            TileDesc = Tuple{
+                Arr4, Arr4,
+                Vector{UInt64}, Vector{Float64}, Vector{Float64}, Vector{Float64},
+                Vector{Float64}, Vector{Float64}, Vector{Float64}, Vector{Float64}, Int,
+            }
+            tiles = TileDesc[]
+            AMReX.each_fab(mom_mf) do mfi, vbx, mom_arr
+                gidx = Int(AMReX.grid_index(mfi))
+                tidx = Int(AMReX.local_tile_index(mfi))
+                np = Int(AMReX.tile_num_particles(sp.pc, Int32(lev), Int32(gidx), Int32(tidx)))
+                np == 0 && return
+                B_arr = AMReX.array4(B_mf, mfi)
+                idv = AMReX.tile_idcpu_vec(sp.pc, lev, gidx, tidx)
+                pxv, pyv, pzv = AMReX.tile_pos_vecs(sp.pc, lev, gidx, tidx)
+                qpv = AMReX.tile_real_vec(sp.pc, lev, gidx, tidx, iqp_)
+                upv = AMReX.tile_real_vec(sp.pc, lev, gidx, tidx, iup_)
+                vpv = AMReX.tile_real_vec(sp.pc, lev, gidx, tidx, ivp_)
+                wpv = AMReX.tile_real_vec(sp.pc, lev, gidx, tidx, iwp_)
+                push!(tiles, (mom_arr, B_arr, idv, pxv, pyv, pzv, qpv, upv, vpv, wpv, np))
+            end
+            ntiles = length(tiles)
+            if ntiles > 0
+                energies = zeros(Float64, ntiles)
+                Threads.@threads :static for t in 1:ntiles
+                    mom_arr, B_arr, idv, pxv, pyv, pzv, qpv, upv, vpv, wpv, np = tiles[t]
+                    energies[t] = _sum_moments_tile!(
+                        mom_arr, B_arr, idv, pxv, pyv, pzv, qpv, upv, vpv, wpv, np,
+                        plo, inv_dx, inv_vol, m_over_abs_q, is_fake_2d
+                    )
+                end
+                total_energy_ref[] += sum(energies)
+            end
         end
 
         geom = geometry(grid, lev)
