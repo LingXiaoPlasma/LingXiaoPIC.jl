@@ -17,6 +17,10 @@ PrecondType
 KrylovSolverType
 FieldBCConfig
 ParticleBCConfig
+AbsorbLayerConfig
+InflowSpeciesState
+InflowBCConfig
+RegionalDissipation
 GridConfig
 SpeciesConfig
 HybridSolverConfig
@@ -80,6 +84,23 @@ apply_node_E_bc!
 apply_pe_zero_gradient_bc!
 fold_wall_ghost_nodes!
 apply_particle_domain_bc!
+apply_absorbing_layer!
+drifting_maxwellian_inward_flux
+sample_drifting_maxwellian_flux
+inject_inflow_particles!
+inject_open_particles!
+WaveComponent
+eval_wave_component
+WaveWindow
+window_weight
+window_weight_and_grad
+TurbulentInflow
+eval_turbulent_inflow
+WaveBoundaryManager
+DiscontinuitySpeciesState
+DiscontinuityBC
+phase_distance
+alpha_at
 ```
 
 ## Kinetic Particles (`PicParticles`)
@@ -104,6 +125,9 @@ init_hybrid_fields!
 sum_all_species_moments!
 compute_ambipolar_E!
 assemble_ohm_E!
+update_Pe_hybrid!
+solve_hyp_divB!
+calc_hybrid_dt_and_subcycle
 update_B_hybrid!
 step_hybrid!
 calc_B_energy
@@ -123,6 +147,7 @@ solve_implicit_E!
 push_particles_implicit_pc!
 update_fields_from_E_theta!
 divE_cleaning!
+calc_implicit_dt
 step_implicit_pic!
 ```
 
@@ -160,6 +185,16 @@ total_node_B!
 lorentz_node_B
 calc_B0_energy
 project_conducting_body_B!
+CoilWaveform
+eval_waveform
+eval_elliptic_ke
+CoilLoop
+WireSegment
+Filament2D
+ToroidalField
+ExternalCoilField
+eval_coil_BE
+populate_coil_fields!
 ```
 
 ## Preset Initial Conditions
@@ -172,6 +207,9 @@ ForceFreeIC
 WaveIC
 TopHatIC
 BeamIC
+UniformStateIC
+ShockTubeIC
+rankine_hugoniot_perp_shock
 resolve_ic
 apply_initial_condition!
 load_species_ic!
@@ -226,6 +264,22 @@ add_test_particles!
 calc_magnetic_moment
 calc_guiding_center_drifts
 step_test_particles!
+init_test_particles_from_pic!
+save_test_particles
+load_test_particles!
+EventSchedule
+is_time_to!
+next_event_time
+PlotSpec
+expand_plot_vars
+write_sim_plotfile!
+write_idl_out!
+save_checkpoint!
+load_checkpoint!
+LogWriter
+write_sim_log!
+SimulationController
+process_outputs!
 extract_level_grid_data
 build_scalar_interpolant
 VectorFieldInterpolant

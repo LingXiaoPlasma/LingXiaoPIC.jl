@@ -25,6 +25,8 @@ New presets implement the [`AbstractInitialCondition`](@ref) interface: `ic_fiel
 | [`WaveIC`](@ref) | `:lightwave` (oblique vacuum EM wave, no particles), `:hybridwave` (circularly polarized Alfvén wave with Walén kick), `:alfvenpulse`, `:convectionwave`, `:ionacousticwave` (density perturbation, optional $T_\perp/T_\parallel$). |
 | [`BeamIC`](@ref) | Splits one species into a beam carrying exactly the fraction `ratio` of the mass, and a background. |
 | [`TopHatIC`](@ref) | EM square pulse $E_y = B_z = A$ with no particles. |
+| [`UniformStateIC`](@ref) | Uniform background plasma & electromagnetic field with convective $\mathbf{E}_0 = -\mathbf{u}\times\mathbf{B}_0$. |
+| [`ShockTubeIC`](@ref) | Planar Riemann shock-tube state across `shock_position` with optional `tanh` width; [`rankine_hugoniot_perp_shock`](@ref) constructs exact perpendicular MHD Rankine–Hugoniot jump conditions. |
 
 !!! note "Gaussian pressure balance"
     Pressure balance uses the magnetic pressure $B^2/8\pi$, consistent with the code-unit current $\mathbf J = \nabla\times\mathbf B/4\pi$. Two places deviate from C++:

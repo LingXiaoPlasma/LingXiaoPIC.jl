@@ -1,18 +1,59 @@
-# Diagnostics, Test Particles & Interpolation
+# I/O, Restart, Diagnostics & Test Particles
+
+## Simulation I/O, Plotfiles & Checkpointing (`src/io.jl`)
+
+`FLEKS.jl` provides native multi-level AMReX plotfiles, SWMF/BATSRUS `.out` IDL binary outputs, checkpoint/restart persistence, diagnostic log writers, and cadence scheduling for `HybridSimulation`, `ImplicitPICSimulation`, and `ExplicitPICSimulation`.
+
+### Native AMReX & HDF5 Plotfiles
+
+[`write_sim_plotfile!`](@ref) packs cell-centered fields and moments (expanding `{fluid}` and `{all}` macros via [`expand_plot_vars`](@ref)) across all AMR levels into a standard AMReX plotfile directory (or HDF5 plotfile with `hdf5 = true`), with optional `ParticleContainer` export (`include_particles = true`):
+
+```julia
+write_sim_plotfile!(sim, "plt_000100"; vars = ["{fluid}"], include_particles = true)
+write_sim_plotfile!(sim, "plt_000100_h5"; vars = ["Bx", "By", "Bz", "Ex", "Ey", "Ez", "Pe"], hdf5 = true)
+```
+
+### SWMF `.out` IDL Binary Output
+
+[`write_idl_out!`](@ref) writes single-file Fortran-unformatted SWMF `.out` binary files (`real4 = true` for `Float32`, `real4 = false` for `Float64`) directly readable by `Batsrus.jl` (`load("file.out")`) and `flekspy`, with optional `(plot_min, plot_max)` sub-box slicing:
+
+```julia
+write_idl_out!(sim, "z=0_n000100.out"; vars = ["{fluid}"], real4 = true)
+```
+
+### Checkpoint & Restart
+
+[`save_checkpoint!`](@ref) and [`load_checkpoint!`](@ref) persist and restore all electromagnetic `MultiFab`s (via `AMReX.vismf_write` / `vismf_read!`), all species `ParticleContainer`s (via `AMReX.checkpoint` / `AMReX.restart!`), and time/step/ID metadata:
+
+```julia
+save_checkpoint!(sim, "restart_000100")
+# In a fresh simulation with matching GridConfig and SpeciesConfig:
+load_checkpoint!(sim_restarted, "restart_000100")
+```
+
+### Diagnostic Logs & Event Scheduling
+
+- **[`EventSchedule`](@ref)** (`is_time_to!`, `next_event_time`): Step (`dn`) and simulation-time (`dt`) cadence triggers.
+- **[`LogWriter`](@ref)** & **[`write_sim_log!`](@ref)**: Appends global energies ($E_B, E_E, E_{\text{tot}}, E_{K,s}$), particle counts, $\max|\nabla\cdot\mathbf{B}|$, and $\max|\nabla\cdot\mathbf{E}|$ to a tabular `.log` file on MPI rank 0.
+- **[`SimulationController`](@ref)** & **[`process_outputs!`](@ref)**: Unified orchestrator driving multiple [`PlotSpec`](@ref) streams (`:amrex`, `:amrex_hdf5`, `:idl_out`), checkpoints, and log writers inside a time loop.
 
 ## Test Particle Tracker (`TestParticleTracker`)
 
-[`TestParticleTracker`](@ref) traces ensembles of non-self-consistent test ions or electrons through analytical closures or gridded `MultiFab` electromagnetic fields (`node_E`, `node_B`):
+[`TestParticleTracker`](@ref) traces ensembles of non-self-consistent test ions or electrons through analytical closures or gridded `MultiFab` electromagnetic fields (`node_E`, `node_B`), and supports seeding directly from PIC species and saving/reloading trajectories:
 
 ```julia
 tracker = TestParticleTracker(grid; charge=1.0, mass=1.0, relativistic=false)
 ids = add_test_particles!(tracker, [(0.5, 0.5, 0.0)], [(0.1, 0.0, 0.05)])
+# Or seed directly from a PIC species inside a geometric region:
+ids = init_test_particles_from_pic!(tracker, sim.species[1], grid;
+        region = BoxShape((0.0, 0.0, -1.0), (1.0, 1.0, 1.0)), stride = 4, max_particles = 500)
 
 for step in 1:100
-    step_test_particles!(tracker, dt, E_func, B_func)
+    step_test_particles!(tracker, dt; E_fn = E_func, B_fn = B_func)
 end
 
-hist = tracker.trajectories[ids[1]]
+save_test_particles(tracker, "trajectories.csv")
+load_test_particles!(tracker2, "trajectories.csv")
 ```
 
 ### Guiding-Center Drift & Adiabatic Invariant Diagnostics

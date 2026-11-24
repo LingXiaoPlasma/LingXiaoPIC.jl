@@ -51,3 +51,14 @@ Ported from C++ `tests/intrinsic_field`:
 | conducting shell $\mathbf B_\text{tot}\cdot\hat{\mathbf n}$ | < 1e-6 of $\lvert\mathbf B_0\rvert$ |
 | zero-allocation evaluators | 0 bytes |
 
+## External Coil & Toroidal Fields (`src/external_coil.jl`)
+
+Ports C++ `ExternalCoilField` for laboratory and fusion magnetic configurations with exact Biot–Savart primitives and optional time-dependent current waveforms:
+
+- **[`CoilLoop`](@ref)**: Circular current loop evaluated via machine-precision AGM complete elliptic integrals ([`eval_elliptic_ke`](@ref)) with Plummer axial softening preserving $\nabla\times\mathbf{A}_0 = \mathbf{B}_0$.
+- **[`WireSegment`](@ref)**: Finite straight current-carrying wire segment.
+- **[`Filament2D`](@ref)**: Infinite out-of-plane 2D line current.
+- **[`ToroidalField`](@ref)**: Axisymmetric toroidal winding $B_\phi \propto k_{\text{tor}} \rho / (\rho^2 + \epsilon^2)$.
+- **[`CoilWaveform`](@ref)**: Group-level time envelopes (`WAVEFORM_CONSTANT`, `WAVEFORM_RAMP`, `WAVEFORM_SINE`, `WAVEFORM_PULSE`, `WAVEFORM_CUSTOM`) producing both $\mathbf{B}_{\text{ext}}(\mathbf{x}, t) = f(t)\mathbf{B}_0(\mathbf{x})$ and inductive $\mathbf{E}_{\text{ext}}(\mathbf{x}, t) = -f'(t)\mathbf{A}_0(\mathbf{x})$ so $\nabla\times\mathbf{E}_{\text{ext}} = -\partial_t\mathbf{B}_{\text{ext}}$ identically.
+- **[`ExternalCoilField`](@ref)**, **[`eval_coil_BE`](@ref)**, and **[`populate_coil_fields!`](@ref)**: Composite container and multi-level `MultiFab` populator (verified in `test/test_external_coil.jl`).
+

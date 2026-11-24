@@ -92,3 +92,10 @@ Representative head-to-head benchmarks (warm-started, periodic 2D magnetized two
 - **Mode 1 (`charge_conserving = false`)**: Best for large-scale 3D, planetary, or magnetic reconnection runs at large $\omega_{pe}\Delta t$ where throughput is paramount. Pair with `smooth_E = true` to suppress grid-scale electrostatic noise while retaining exact energy conservation (`~10⁻¹³`) at 1 linear solve per step.
 - **Mode 2 (`charge_conserving = true`)**: Best for electrostatic instabilities, sheaths, charge-separation physics, and high-fidelity benchmarks requiring **both** exact energy conservation and exact Gauss's law (`~10⁻¹⁰`, 9–10 orders of magnitude tighter than Mode 1) with stronger temporal convergence. Setting `nl_tol = 1e-8`–`1e-10` is typically sufficient for physical convergence (`~2.4×–4×` Mode 1 cost at moderate $\Delta t$); enabling `smooth_E = true` on noisy, low-PPC thermal plasmas further accelerates nonlinear convergence by ~2×.
 
+### Preconditioners, Stabilization, $\nabla\cdot\mathbf{B}$ Cleaning & CFL
+
+- **Preconditioners (`precond_type`)**: Supports `PRECOND_NONE`, `PRECOND_DIAG`, `PRECOND_BLOCK_JACOBI`, and block-ILU sweeps (`PRECOND_DILU`, `PRECOND_MBILU`, `PRECOND_BILU`).
+- **Upwind Magnetic Stabilization**: Setting `use_curl_upwind_B = true` (or `use_upwind_B = true`, controlled by `fixed_upwind_vel`) adds Rusanov curl-upwind dissipation in Faraday's law ([`update_fields_from_E_theta!`](@ref)).
+- **Hyperbolic $\nabla\cdot\mathbf{B}$ Cleaning**: Setting `use_hyperbolic_divB_cleaning = true` (`hyp_decay`) invokes [`solve_hyp_divB!`](@ref) after the magnetic field advance.
+- **Frozen Fields & Adaptive CFL**: Setting `solve_em = false` pushes particles in frozen $(\mathbf{E}, \mathbf{B})$ fields; [`calc_implicit_dt`](@ref) estimates the kinetic CFL step size across all species and levels.
+

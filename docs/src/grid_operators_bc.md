@@ -52,10 +52,14 @@ $$\nabla_{\text{n}\to\text{c}} \times (\nabla_{\text{c}\to\text{n}} \phi_c) = \m
 ### Domain Field & Particle BCs
 Configured via [`FieldBCConfig`](@ref) and [`ParticleBCConfig`](@ref):
 - **`BC_PERIODIC` / `PBC_PERIODIC`**: Periodic halo exchange and $O(1)$ modular particle wrapping.
-- **`BC_FIXED` / `BC_INFLOW`**: Clamps boundary ghost cells/nodes to prescribed upstream solar-wind or inflow vectors.
-- **`BC_OUTFLOW` / `PBC_ABSORB` (`PBC_OPEN`)**: Zero-gradient Neumann field extrapolation and absorption of exiting macro-particles.
+- **`BC_FIXED` / `BC_INFLOW`**: Clamps boundary ghost cells/nodes to prescribed upstream solar-wind or inflow vectors, with optional time-varying [`DiscontinuityBC`](@ref) and [`WaveBoundaryManager`](@ref) perturbations.
+- **`BC_OUTFLOW` / `BC_VACUUM` / `PBC_ABSORB` / `PBC_OUTFLOW`**: Zero-gradient Neumann field extrapolation and absorption of exiting macro-particles.
+- **`BC_ABSORB`** ([`AbsorbLayerConfig`](@ref), [`apply_absorbing_layer!`](@ref)): Smooth polynomial sponge layer damping field perturbations toward `(B_ref, E_ref)` near non-periodic walls.
 - **`BC_CONDUCTING` / `PBC_REFLECT`**: Tangential $\mathbf{E}_{\parallel} = \mathbf{0}$, normal $B_{\perp} = 0$, specular particle velocity reflection, and ghost-node moment folding ([`fold_wall_ghost_nodes!`](@ref)).
-- **`BC_WAVE`**: Time-harmonic circularly or linearly polarized electromagnetic wave injection at inflow boundaries.
+- **`BC_WAVE`** ([`WaveComponent`](@ref), [`WaveWindow`](@ref), [`WaveBoundaryManager`](@ref)): Monochromatic, Gaussian wave-packet, spectral, or custom wave emitters with $\cos^2$ ramp-in and $C^2$ quintic smoothstep spatial windowing.
+- **[`TurbulentInflow`](@ref)**: Broadband divergence-free Alfvénic/Elsässer wave spectrum ($\mathbf{k}_n \cdot \mathbf{B}_n = 0$ identically) with configurable spectral index, cross-helicity $\sigma_c$, and polarization.
+- **[`DiscontinuityBC`](@ref)**: Planar solar-wind tangential (`DISC_TD`), rotational (`DISC_RD`, constant $|B_t|$ + Walén velocity jump), and general (`DISC_GENERAL`) discontinuities propagating across inflow boundaries.
+- **`PBC_INFLOW` / `PBC_OPEN`**: Exact flux-weighted drifting-Maxwellian particle injection ([`inject_inflow_particles!`](@ref) with [`InflowBCConfig`](@ref)) and local-moment thermal replenishment at open boundaries ([`inject_open_particles!`](@ref)).
 
 ### Internal Spherical Body (`use_body = true`)
 When `GridConfig(use_body=true, body_center=..., body_radius=..., body_field_bc=...)` is enabled:

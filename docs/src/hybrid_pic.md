@@ -33,3 +33,10 @@ When `use_predictor_corrector = true` in [`HybridSolverConfig`](@ref), [`step_hy
 2. **Predictor Push**: Particles are pushed a full step $\Delta t$ using $(\mathbf{E}^n, \mathbf{B}^n)$ and deposited at $\mathbf{x}^{n+1/2}$ to estimate time-centered moments, while $\mathbf{B}$ is sub-cycled to $\mathbf{B}^{*,n+1}$ with per-stage velocity reconstruction between $\mathbf{u}^n$ and $\mathbf{u}^*$.
 3. **Corrector Push**: Particles are restored to time $n$ (`restore_particles_from_pc!`), pushed with time-centered fields $\mathbf{E}^{*,n+1/2}, \mathbf{B}^{*,n+1/2}$, and $\mathbf{B}^n$ is sub-cycled to $\mathbf{B}^{n+1}$.
 
+### Electron Pressure Fluid Equation, Regional Dissipation, $\nabla\cdot\mathbf{B}$ Cleaning & Auto-Subcycling
+
+- **Electron Pressure PDE ([`update_Pe_hybrid!`](@ref))**: When `use_electron_pressure_eq = true`, advances `center_Pe_state` via operator-split MUSCL/TVD conservative advection with exponential or explicit compression, Spitzer/field-aligned electron heat conduction (`heat_cond_kappa0`, `field_aligned_conduction`), and Ohmic + collisional electron-ion heating (`ei_collision_rate`).
+- **Regional Dissipation ([`RegionalDissipation`](@ref))**: Adds spatially localized anomalous resistivity $\eta(\mathbf{x})$ and hyper-resistivity $\eta_H(\mathbf{x})$ inside any `AbstractGeoShape` via `HybridSolverConfig(regional_dissipation = [...])`.
+- **Hyperbolic $\nabla\cdot\mathbf{B}$ Cleaning ([`solve_hyp_divB!`](@ref))**: Enabled via `use_hyperbolic_divB_cleaning = true` (`hyp_decay`), evolving a Dedner auxiliary scalar $\phi_B$ to propagate and damp divergence errors.
+- **Adaptive CFL & Auto-Subcycling ([`calc_hybrid_dt_and_subcycle`](@ref))**: Computes the ion-kinetic macro-step $\Delta t$ and required Faraday subcycle count `n_subcycle` from whistler/Hall, resistive, and hyper-resistive RK4/SSPRK3 stability limits (applied automatically when `auto_subcycle = true`).
+
