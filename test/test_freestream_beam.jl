@@ -155,12 +155,12 @@
 
             icfg = ImplicitSolverConfig(
                 theta = 0.5,
-                tol = 1.0e-10,
+                tol = 1.0e-12,
                 max_iter = 80,
                 krylov_type = SOLVER_GMRES,
                 precond_type = PRECOND_BLOCK_JACOBI,
                 correct_divE = true,
-                n_divE_iter = 2,
+                n_divE_iter = 10,
                 divE_tol = 1.0e-8
             )
             sim = ImplicitPICSimulation(grid, [sp_b1, sp_b2, sp_ion]; solver_cfg = icfg)
@@ -182,11 +182,28 @@
                 push!(log, record_implicit_diag(sim, step * dt))
             end
 
-            ec = validate_energy_conservation(log; rtol = 0.05)
+            # GL-ECSIM particle-position div-E cleaning preserves exact discrete energy conservation at theta = 0.5
+            ec = validate_energy_conservation(log; rtol = 1.0e-10)
             @test ec.passed
             @test sim.last_krylov_rnorm < 1.0e-8
 
-            # Verify divE_cleaning! reduces artificial divergence error on a perturbed E field
+            # Verify Gauss's law residual is bounded after per-step GL-ECSIM cleaning
+            # (note: grid-Nyquist modes lie in the cokernel of average_node_to_center!, while all
+            # resolved modes are cleaned; compare against uncleaned residual scale)
+            div_node_to_center!(sim.node_E[1], sim.center_div_E[1], inv_cell_size(grid, 0); is_fake_2d = true)
+            average_node_to_center!(sim.node_net_charge[1], sim.center_divE_rhs[1]; is_fake_2d = true)
+            max_gauss_step = 0.0
+            AMReX.each_fab(sim.center_div_E[1]) do mfi, vbx, de_arr
+                rq_arr = AMReX.array4(sim.center_divE_rhs[1], mfi)
+                rx, ry, rz = AMReX.bounds(vbx)
+                for k in rz, j in ry, i in rx
+                    max_gauss_step = max(max_gauss_step, abs(de_arr[i, j, k, 1] - 4π * rq_arr[i, j, k, 1]))
+                end
+            end
+            @test max_gauss_step < 0.02
+
+            # Verify divE_cleaning! reduces Gauss's law error on a smooth perturbed E field
+            # without modifying E or total energy
             AMReX.each_fab(sim.node_E[1]) do mfi, vbx, arr
                 rx, ry, rz = AMReX.bounds(vbx)
                 dx = cell_size(grid, 0)
@@ -196,11 +213,36 @@
             end
             AMReX.fill_boundary!(sim.node_E[1], geometry(grid, 0))
             div_node_to_center!(sim.node_E[1], sim.center_div_E[1], inv_cell_size(grid, 0); is_fake_2d = true)
-            err_before = AMReX.norm0(sim.center_div_E[1], Int32(0), Int32(0))
+            divE_norm_before = AMReX.norm0(sim.center_div_E[1], Int32(0), Int32(0))
+            diag_before = record_implicit_diag(sim, 0.0)
+            average_node_to_center!(sim.node_net_charge[1], sim.center_divE_rhs[1]; is_fake_2d = true)
+            gauss_before = 0.0
+            AMReX.each_fab(sim.center_div_E[1]) do mfi, vbx, de_arr
+                rq_arr = AMReX.array4(sim.center_divE_rhs[1], mfi)
+                rx, ry, rz = AMReX.bounds(vbx)
+                for k in rz, j in ry, i in rx
+                    gauss_before = max(gauss_before, abs(de_arr[i, j, k, 1] - 4π * rq_arr[i, j, k, 1]))
+                end
+            end
+
             divE_cleaning!(sim, dt)
+
             div_node_to_center!(sim.node_E[1], sim.center_div_E[1], inv_cell_size(grid, 0); is_fake_2d = true)
-            err_after = AMReX.norm0(sim.center_div_E[1], Int32(0), Int32(0))
-            @test err_after < err_before
+            divE_norm_after = AMReX.norm0(sim.center_div_E[1], Int32(0), Int32(0))
+            sum_implicit_species_moments!(sim)
+            diag_after = record_implicit_diag(sim, 0.0)
+            average_node_to_center!(sim.node_net_charge[1], sim.center_divE_rhs[1]; is_fake_2d = true)
+            gauss_after = 0.0
+            AMReX.each_fab(sim.center_div_E[1]) do mfi, vbx, de_arr
+                rq_arr = AMReX.array4(sim.center_divE_rhs[1], mfi)
+                rx, ry, rz = AMReX.bounds(vbx)
+                for k in rz, j in ry, i in rx
+                    gauss_after = max(gauss_after, abs(de_arr[i, j, k, 1] - 4π * rq_arr[i, j, k, 1]))
+                end
+            end
+            @test divE_norm_after == divE_norm_before
+            @test abs(diag_after.Etot - diag_before.Etot) <= 1.0e-14 * max(1.0, abs(diag_before.Etot))
+            @test gauss_after < 0.1 * gauss_before
 
             # Mode 2: Exact simultaneous Energy + Gauss's Law conservation (2D unsmoothed & smoothed)
             for do_sm in (false, true)
@@ -338,7 +380,7 @@
                     theta = 0.5, tol = 1.0e-12, max_iter = 100,
                     charge_conserving = true, nl_tol = 1.0e-12, nl_max_iter = 20,
                     smooth_E = true, n_smooth_E = 1, coef_smooth_E = 0.5,
-                    correct_divE = false, divE_tol = 1.0e-12,
+                    correct_divE = false, n_divE_iter = 40, divE_tol = 1.0e-12,
                 )
                 sim3 = ImplicitPICSimulation(grid3d, [sp_e3, sp_i3]; solver_cfg = icfg3)
                 init_particles_maxwellian!(sim3.species[1], grid3d; rng = MersenneTwister(431))

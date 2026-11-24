@@ -188,7 +188,8 @@ Numerical parameters for the energy-conserving semi-implicit ($\theta = 0.5$ ECs
 `ImplicitPICSimulation` solver, including `Krylov.jl` tolerances, preconditioner choice,
 Lapenta (2023) symmetric smoothing (`smooth_E`), optional exact energy- and charge-conserving
 nonlinear mode (`charge_conserving = true` with Anderson-accelerated ECsim-preconditioned
-quasi-Newton / JFNK and adaptive orbit sub-cycling), and $\nabla\cdot\mathbf{E}$ projection.
+quasi-Newton / JFNK and adaptive orbit sub-cycling), and GL-ECSIM particle-position-adjustment
+$\nabla\cdot\mathbf{E}$ cleaning (`correct_divE = true`, Chen & Tóth 2019).
 Only `theta == 0.5` is permitted so that exact discrete energy conservation and second-order
 temporal accuracy are preserved.
 """
@@ -208,7 +209,7 @@ Base.@kwdef struct ImplicitSolverConfig
     use_jfnk::Bool = false
     jfnk_eps::Float64 = 1.0e-7
     correct_divE::Bool = false
-    n_divE_iter::Int = 1
+    n_divE_iter::Int = 10
     divE_tol::Float64 = 1.0e-6
     divE_max_iter::Int = 100
     use_hyperbolic_divB_cleaning::Bool = false

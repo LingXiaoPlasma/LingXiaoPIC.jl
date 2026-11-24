@@ -149,6 +149,7 @@ mutable struct ImplicitPICSimulation
     center_divE_out::Vector{AMReX.JlMultiFabAllocated}
     node_grad_phi::Vector{AMReX.JlMultiFabAllocated}
     node_net_charge::Vector{AMReX.JlMultiFabAllocated}
+    node_chi::Vector{AMReX.JlMultiFabAllocated}
 
     # Mode 2 (charge-conserving) time-centered B^{n+1/2} scratch MultiFabs per level
     center_B_half::Vector{AMReX.JlMultiFabAllocated}
@@ -222,6 +223,7 @@ function ImplicitPICSimulation(
     center_divE_out = [allocate_cell_mf(grid, l, 1) for l in 0:(nlev - 1)]
     node_grad_phi = [allocate_node_mf(grid, l, 3) for l in 0:(nlev - 1)]
     node_net_charge = [allocate_node_mf(grid, l, 1) for l in 0:(nlev - 1)]
+    node_chi = [allocate_node_mf(grid, l, 1) for l in 0:(nlev - 1)]
 
     center_B_half = [allocate_cell_mf(grid, l, 3) for l in 0:(nlev - 1)]
     node_B_half = [allocate_node_mf(grid, l, 3) for l in 0:(nlev - 1)]
@@ -241,7 +243,7 @@ function ImplicitPICSimulation(
         node_rhs, node_matvec_in, node_matvec_out,
         center_curl_E, node_curl_curl_E, center_div_E, node_curl_B, node_smooth_E, smooth_scratch3,
         center_phi, center_divE_rhs, center_divE_in, center_divE_out,
-        node_grad_phi, node_net_charge,
+        node_grad_phi, node_net_charge, node_chi,
         center_B_half, node_B_half,
         center_hyp_phi, node_div_B,
         node_plasma, zeros(Float64, nspec), 0.0,
@@ -1262,19 +1264,212 @@ function update_fields_from_E_theta!(sim::ImplicitPICSimulation, dt::Float64)
 end
 
 # ---------------------------------------------------------------------------
-# Accurate Div(E) Cleaning (PicDivE.cpp)
+# Energy-Conserving Div(E) Cleaning via Particle Position Adjustment
+# (GL-ECSIM, Chen & Tóth 2019; PicDivE.cpp)
 # ---------------------------------------------------------------------------
+
+function _deposit_divE_charge_and_chi!(sim::ImplicitPICSimulation)::Float64
+    grid = sim.grid
+    nlev = n_levels(grid)
+    is_fake_2d = grid.is_fake_2d
+
+    for lev in 0:(nlev - 1)
+        AMReX.set_val!(sim.node_net_charge[lev + 1], 0.0)
+        AMReX.set_val!(sim.node_chi[lev + 1], 0.0)
+    end
+
+    for sp in sim.species
+        if sp.config.is_neutral
+            continue
+        end
+        qom = sp.qom
+        for lev in 0:(nlev - 1)
+            plo = prob_lo(grid, lev)
+            inv_dx = inv_cell_size(grid, lev)
+            inv_vol = inv_cell_volume(grid, lev)
+            rho_mf = sim.node_net_charge[lev + 1]
+            chi_mf = sim.node_chi[lev + 1]
+
+            AMReX.each_fab(rho_mf) do mfi, vbx, rho_arr
+                gidx = Int(AMReX.grid_index(mfi))
+                tidx = Int(AMReX.local_tile_index(mfi))
+                np = Int(AMReX.tile_num_particles(sp.pc, Int32(lev), Int32(gidx), Int32(tidx)))
+                np == 0 && return
+                chi_arr = AMReX.array4(chi_mf, mfi)
+                idv = AMReX.tile_idcpu_vec(sp.pc, lev, gidx, tidx)
+                pxv, pyv, pzv = AMReX.tile_pos_vecs(sp.pc, lev, gidx, tidx)
+                qpv = AMReX.tile_real_vec(sp.pc, lev, gidx, tidx, iqp_)
+
+                @inbounds for p in 1:np
+                    if !AMReX.is_valid_idcpu(idv[p])
+                        continue
+                    end
+                    xp = pxv[p]
+                    yp = pyv[p]
+                    zp = is_fake_2d ? 0.0 : pzv[p]
+                    q = qpv[p] * inv_vol
+                    chi_p = qom * q
+
+                    (i0, j0, k0), _, weights = find_node_interpolation_cic(
+                        xp, yp, zp, plo, inv_dx, is_fake_2d
+                    )
+                    w_lo, w_hi = weights
+                    w000, w100, w010, w110 = w_lo
+                    rho_arr[i0, j0, k0, 1] += w000 * q
+                    rho_arr[i0 + 1, j0, k0, 1] += w100 * q
+                    rho_arr[i0, j0 + 1, k0, 1] += w010 * q
+                    rho_arr[i0 + 1, j0 + 1, k0, 1] += w110 * q
+
+                    chi_arr[i0, j0, k0, 1] += w000 * chi_p
+                    chi_arr[i0 + 1, j0, k0, 1] += w100 * chi_p
+                    chi_arr[i0, j0 + 1, k0, 1] += w010 * chi_p
+                    chi_arr[i0 + 1, j0 + 1, k0, 1] += w110 * chi_p
+
+                    if !is_fake_2d
+                        w001, w101, w011, w111 = w_hi
+                        k1 = k0 + 1
+                        rho_arr[i0, j0, k1, 1] += w001 * q
+                        rho_arr[i0 + 1, j0, k1, 1] += w101 * q
+                        rho_arr[i0, j0 + 1, k1, 1] += w011 * q
+                        rho_arr[i0 + 1, j0 + 1, k1, 1] += w111 * q
+
+                        chi_arr[i0, j0, k1, 1] += w001 * chi_p
+                        chi_arr[i0 + 1, j0, k1, 1] += w101 * chi_p
+                        chi_arr[i0, j0 + 1, k1, 1] += w011 * chi_p
+                        chi_arr[i0 + 1, j0 + 1, k1, 1] += w111 * chi_p
+                    end
+                end
+            end
+        end
+    end
+
+    chi_max = 0.0
+    for lev in 0:(nlev - 1)
+        geom = geometry(grid, lev)
+        for mf in (sim.node_net_charge[lev + 1], sim.node_chi[lev + 1])
+            fold_wall_ghost_nodes!(grid, lev, mf, sim.part_bc)
+            AMReX.sum_boundary!(mf, geom)
+            AMReX.fill_boundary!(mf, geom)
+            apply_fake2d_k_clamp!(mf, is_fake_2d)
+        end
+        chi_max = max(chi_max, AMReX.norm0(sim.node_chi[lev + 1], Int32(0), Int32(0)))
+    end
+    return chi_max
+end
+
+function _shift_particles_divE!(
+        sp::PicParticles, grid::FLEKSGrid,
+        node_grad_phi::AbstractVector{<:AMReX.JlMultiFab}
+    )
+    if sp.config.is_neutral
+        return nothing
+    end
+    nlev = n_levels(grid)
+    qom = sp.qom
+    is_fake_2d = grid.is_fake_2d
+    is_per = grid.config.is_periodic
+    use_body = grid.config.use_body
+    bcenter = grid.config.body_center
+    brad2 = grid.config.body_radius^2
+
+    for lev in 0:(nlev - 1)
+        plo = prob_lo(grid, lev)
+        phi = prob_hi(grid, lev)
+        dx = cell_size(grid, lev)
+        inv_dx = inv_cell_size(grid, lev)
+        max_dx = 0.5 * dx[1]
+        max_dy = 0.5 * dx[2]
+        max_dz = 0.5 * dx[3]
+        gphi_mf = node_grad_phi[lev + 1]
+
+        AMReX.each_fab(gphi_mf) do mfi, vbx, gphi_arr
+            gidx = Int(AMReX.grid_index(mfi))
+            tidx = Int(AMReX.local_tile_index(mfi))
+            np = Int(AMReX.tile_num_particles(sp.pc, Int32(lev), Int32(gidx), Int32(tidx)))
+            np == 0 && return
+            idv = AMReX.tile_idcpu_vec(sp.pc, lev, gidx, tidx)
+            pxv, pyv, pzv = AMReX.tile_pos_vecs(sp.pc, lev, gidx, tidx)
+
+            @inbounds for p in 1:np
+                if !AMReX.is_valid_idcpu(idv[p])
+                    continue
+                end
+                xp = pxv[p]
+                yp = pyv[p]
+                zp = is_fake_2d ? 0.0 : pzv[p]
+
+                (i0, j0, k0), _, weights = find_node_interpolation_cic(
+                    xp, yp, zp, plo, inv_dx, is_fake_2d
+                )
+                gx, gy, gz = interpolate_node_vector_cic(gphi_arr, i0, j0, k0, weights, is_fake_2d)
+
+                sx = -clamp(qom * gx, -max_dx, max_dx)
+                sy = -clamp(qom * gy, -max_dy, max_dy)
+                sz = is_fake_2d ? 0.0 : -clamp(qom * gz, -max_dz, max_dz)
+
+                x_new = xp + sx
+                y_new = yp + sy
+                z_new = is_fake_2d ? zp : (zp + sz)
+
+                # Wrap periodic directions; clamp non-periodic directions without deleting particles
+                if is_per[1]
+                    if x_new < plo[1] || x_new >= phi[1]
+                        x_new = clamp(plo[1] + mod(x_new - plo[1], phi[1] - plo[1]), plo[1], prevfloat(phi[1]))
+                    end
+                else
+                    x_new = clamp(x_new, plo[1], prevfloat(phi[1]))
+                end
+                if is_per[2]
+                    if y_new < plo[2] || y_new >= phi[2]
+                        y_new = clamp(plo[2] + mod(y_new - plo[2], phi[2] - plo[2]), plo[2], prevfloat(phi[2]))
+                    end
+                else
+                    y_new = clamp(y_new, plo[2], prevfloat(phi[2]))
+                end
+                if !is_fake_2d
+                    if is_per[3]
+                        if z_new < plo[3] || z_new >= phi[3]
+                            z_new = clamp(plo[3] + mod(z_new - plo[3], phi[3] - plo[3]), plo[3], prevfloat(phi[3]))
+                        end
+                    else
+                        z_new = clamp(z_new, plo[3], prevfloat(phi[3]))
+                    end
+                end
+
+                # Do not push particles into an absorbing body (preserves particle count & kinetic energy)
+                if use_body
+                    zb = is_fake_2d ? bcenter[3] : z_new
+                    if (x_new - bcenter[1])^2 + (y_new - bcenter[2])^2 + (zb - bcenter[3])^2 < brad2
+                        continue
+                    end
+                end
+
+                pxv[p] = x_new
+                pyv[p] = y_new
+                if !is_fake_2d
+                    pzv[p] = z_new
+                end
+            end
+        end
+    end
+
+    AMReX.redistribute!(sp.pc)
+    return nothing
+end
 
 """
     divE_cleaning!(sim::ImplicitPICSimulation, dt::Float64 = 0.0)
 
-Enforce Gauss's Law `div(E) = 4π ρ_q` (or `4π S(ρ_q)` when `smooth_E = true`) by solving
-the cell-centered Poisson equation `-div(grad(φ)) = 4π ρ_c - div(E)` and projecting
-`node_E <- node_E - grad(φ)`.
+Enforce Gauss's Law `div(E) = 4π ρ_q` (or `4π S(ρ_q)` when `smooth_E = true`) via
+**GL-ECSIM particle-position adjustment** (Chen & Tóth 2019, *JCP* 386, 632–652; C++ FLEKS
+`PicDivE.cpp`).
 
-Intended primarily for one-time `t = 0` initialization of charge-consistent fields. Per-step
-elliptic projection breaks exact discrete energy conservation; for simultaneous exact energy
-and Gauss's-law conservation during time stepping, enable `charge_conserving = true`.
+In each fixed-point iteration (up to `solver_cfg.n_divE_iter`, exiting early when the global
+L2 Gauss residual falls below `solver_cfg.divE_tol`), solves the variable-coefficient SPD
+Poisson equation `-div(4π χ grad(φ)) = 4π ρ_c - div(E)` where `χ = ∑_s (q_s/m_s) ρ_s ≥ 0`
+and shifts charged particle positions by `δx_p = -(q_s/m_s) grad(φ)(x_p)` without modifying
+`node_E`, `center_B`, or particle velocities. Because total discrete energy depends only on
+`(E, B, v_p)`, exact discrete energy conservation at `θ = 0.5` is strictly preserved.
 """
 function divE_cleaning!(sim::ImplicitPICSimulation, dt::Float64 = 0.0)
     grid = sim.grid
@@ -1283,20 +1478,127 @@ function divE_cleaning!(sim::ImplicitPICSimulation, dt::Float64 = 0.0)
     is_fake_2d = grid.is_fake_2d
     do_smooth = cfg.smooth_E && cfg.n_smooth_E > 0
 
-    for _ in 1:cfg.n_divE_iter
-        sum_implicit_species_moments!(sim)
+    # Compute div(E) and owned cell list once (node_E is never modified)
+    owned_cells = sim.owned_cells
+    empty!(owned_cells)
+    for lev in 0:(nlev - 1)
+        inv_dx = inv_cell_size(grid, lev)
+        cDivE = sim.center_div_E[lev + 1]
+        div_node_to_center!(sim.node_E[lev + 1], cDivE, inv_dx; is_fake_2d = is_fake_2d)
 
-        # 1. Assemble cell-centered RHS = 4π * average_node_to_center(S(rho_q)) - div_node_to_center(E)
-        owned_cells = sim.owned_cells
-        empty!(owned_cells)
+        cs = grid.cell_status[lev + 1]
+        AMReX.each_fab(cDivE) do mfi, vbx, _
+            st_arr = AMReX.iarray4(cs, mfi)
+            rx, ry, rz = AMReX.bounds(vbx)
+            @inbounds for k in rz, j in ry, i in rx
+                if Bit.is_owner(st_arr[i, j, k, 1]) && !Bit.is_refined(st_arr[i, j, k, 1])
+                    push!(owned_cells, (lev, i, j, k))
+                end
+            end
+        end
+    end
+
+    ncells = length(owned_cells)
+    total_ncells = AMReX.parallel_nprocs() > 1 ? AMReX.parallel_reduce_sum_long(Int64(ncells)) : Int64(ncells)
+    if total_ncells == 0
+        return nothing
+    end
+
+    b_vec = sim.divE_rhs_vec
+    if length(b_vec) != ncells
+        resize!(b_vec, ncells)
+    end
+
+    chi_floor_ref = Ref(0.0)
+
+    function divE_matvec!(y::AbstractVector{Float64}, x::AbstractVector{Float64})
+        chi_floor = chi_floor_ref[]
+        k_ref = Ref(1)
         for lev in 0:(nlev - 1)
+            phi_mf = sim.center_divE_in[lev + 1]
+            cs = grid.cell_status[lev + 1]
+            AMReX.set_val!(phi_mf, 0.0)
+            AMReX.each_fab(phi_mf) do mfi, vbx, p_arr
+                st_arr = AMReX.iarray4(cs, mfi)
+                rx, ry, rz = AMReX.bounds(vbx)
+                k_idx = k_ref[]
+                @inbounds for k in rz, j in ry, i in rx
+                    if Bit.is_owner(st_arr[i, j, k, 1]) && !Bit.is_refined(st_arr[i, j, k, 1])
+                        p_arr[i, j, k, 1] = x[k_idx]
+                        k_idx += 1
+                    end
+                end
+                k_ref[] = k_idx
+            end
+            apply_pe_zero_gradient_bc!(grid, lev, phi_mf)
             inv_dx = inv_cell_size(grid, lev)
-            cDivE = sim.center_div_E[lev + 1]
-            cRhs = sim.center_divE_rhs[lev + 1]
-            div_node_to_center!(sim.node_E[lev + 1], cDivE, inv_dx; is_fake_2d = is_fake_2d)
+            gphi_mf = sim.node_grad_phi[lev + 1]
+            chi_mf = sim.node_chi[lev + 1]
+            grad_center_to_node!(phi_mf, gphi_mf, inv_dx; is_fake_2d = is_fake_2d)
+            apply_node_E_bc!(grid, lev, gphi_mf, sim.field_bc)
+
+            # Weight nodal grad(phi) by 4π * max(chi, chi_floor) so -div(4π χ grad(φ)) is SPD
+            AMReX.each_fab(gphi_mf) do mfi, vbx, g_arr
+                chi_arr = AMReX.array4(chi_mf, mfi)
+                frx, fry, frz = axes(g_arr)[1:3]
+                @inbounds for k in frz, j in fry, i in frx
+                    w = fourPI * max(chi_arr[i, j, k, 1], chi_floor)
+                    g_arr[i, j, k, 1] *= w
+                    g_arr[i, j, k, 2] *= w
+                    g_arr[i, j, k, 3] *= w
+                end
+            end
 
             if do_smooth
-                # Smooth nodal charge density consistently with Lapenta (2023) S operator
+                apply_ec_smooth!(gphi_mf, sim.smooth_scratch3[lev + 1], grid, lev, cfg.n_smooth_E, cfg.coef_smooth_E)
+                apply_node_E_bc!(grid, lev, gphi_mf, sim.field_bc)
+            end
+
+            div_node_to_center!(gphi_mf, sim.center_divE_out[lev + 1], inv_dx; is_fake_2d = is_fake_2d)
+        end
+
+        k_ref[] = 1
+        for lev in 0:(nlev - 1)
+            out_mf = sim.center_divE_out[lev + 1]
+            cs = grid.cell_status[lev + 1]
+            AMReX.each_fab(out_mf) do mfi, vbx, o_arr
+                st_arr = AMReX.iarray4(cs, mfi)
+                rx, ry, rz = AMReX.bounds(vbx)
+                k_idx = k_ref[]
+                @inbounds for k in rz, j in ry, i in rx
+                    if Bit.is_owner(st_arr[i, j, k, 1]) && !Bit.is_refined(st_arr[i, j, k, 1])
+                        y[k_idx] = -o_arr[i, j, k, 1]
+                        k_idx += 1
+                    end
+                end
+                k_ref[] = k_idx
+            end
+        end
+        return y
+    end
+
+    A_div = LinearOperator(Float64, ncells, ncells, true, true, divE_matvec!)
+    ws_div = sim.divE_gmres_ws
+    if ws_div === nothing || length(ws_div.x) != ncells
+        ws_div = Krylov.GmresWorkspace(ncells, ncells, MPIDistVector)
+        sim.divE_gmres_ws = ws_div
+    end
+
+    did_shift = false
+    for _ in 1:cfg.n_divE_iter
+        chi_max = _deposit_divE_charge_and_chi!(sim)
+        if chi_max <= 0.0
+            return nothing
+        end
+        chi_floor_ref[] = 1.0e-12 * chi_max
+
+        # Assemble cell-centered RHS = 4π * average_node_to_center(S(rho_q)) - div_node_to_center(E)
+        idx_ref = Ref(1)
+        for lev in 0:(nlev - 1)
+            cDivE = sim.center_div_E[lev + 1]
+            cRhs = sim.center_divE_rhs[lev + 1]
+
+            if do_smooth
                 n_sm = sim.node_smooth_E[lev + 1]
                 AMReX.set_val!(n_sm, 0.0)
                 AMReX.copy!(n_sm, sim.node_net_charge[lev + 1], 0, 0, 1, Int(AMReX.n_grow(n_sm)))
@@ -1311,108 +1613,41 @@ function divE_cleaning!(sim::ImplicitPICSimulation, dt::Float64 = 0.0)
                 de_arr = AMReX.array4(cDivE, mfi)
                 st_arr = AMReX.iarray4(cs, mfi)
                 rx, ry, rz = AMReX.bounds(vbx)
-                @inbounds for k in rz, j in ry, i in rx
-                    r_arr[i, j, k, 1] = fourPI * r_arr[i, j, k, 1] - de_arr[i, j, k, 1]
-                    if Bit.is_owner(st_arr[i, j, k, 1]) && !Bit.is_refined(st_arr[i, j, k, 1])
-                        push!(owned_cells, (lev, i, j, k))
-                    end
-                end
-            end
-        end
-
-        ncells = length(owned_cells)
-        total_ncells = AMReX.parallel_nprocs() > 1 ? AMReX.parallel_reduce_sum_long(Int64(ncells)) : Int64(ncells)
-        if total_ncells == 0
-            return nothing
-        end
-
-        b_vec = sim.divE_rhs_vec
-        if length(b_vec) != ncells
-            resize!(b_vec, ncells)
-        end
-        idx_ref = Ref(1)
-        for lev in 0:(nlev - 1)
-            cRhs = sim.center_divE_rhs[lev + 1]
-            cs = grid.cell_status[lev + 1]
-            AMReX.each_fab(cRhs) do mfi, vbx, r_arr
-                st_arr = AMReX.iarray4(cs, mfi)
-                rx, ry, rz = AMReX.bounds(vbx)
                 k_idx = idx_ref[]
                 @inbounds for k in rz, j in ry, i in rx
+                    r_val = fourPI * r_arr[i, j, k, 1] - de_arr[i, j, k, 1]
+                    r_arr[i, j, k, 1] = r_val
                     if Bit.is_owner(st_arr[i, j, k, 1]) && !Bit.is_refined(st_arr[i, j, k, 1])
-                        b_vec[k_idx] = r_arr[i, j, k, 1]
+                        b_vec[k_idx] = r_val
                         k_idx += 1
                     end
                 end
                 idx_ref[] = k_idx
             end
         end
+
         # Subtract mean in fully periodic domain so Poisson problem is consistent
         if all(grid.config.is_periodic)
             b_mean = _mpi_sum(sum(b_vec)) / total_ncells
             b_vec .-= b_mean
         end
 
-        function divE_matvec!(y::AbstractVector{Float64}, x::AbstractVector{Float64})
-            k_ref = Ref(1)
-            for lev in 0:(nlev - 1)
-                phi_mf = sim.center_divE_in[lev + 1]
-                cs = grid.cell_status[lev + 1]
-                AMReX.set_val!(phi_mf, 0.0)
-                AMReX.each_fab(phi_mf) do mfi, vbx, p_arr
-                    st_arr = AMReX.iarray4(cs, mfi)
-                    rx, ry, rz = AMReX.bounds(vbx)
-                    k_idx = k_ref[]
-                    @inbounds for k in rz, j in ry, i in rx
-                        if Bit.is_owner(st_arr[i, j, k, 1]) && !Bit.is_refined(st_arr[i, j, k, 1])
-                            p_arr[i, j, k, 1] = x[k_idx]
-                            k_idx += 1
-                        end
-                    end
-                    k_ref[] = k_idx
-                end
-                apply_pe_zero_gradient_bc!(grid, lev, phi_mf)
-                inv_dx = inv_cell_size(grid, lev)
-                grad_center_to_node!(phi_mf, sim.node_grad_phi[lev + 1], inv_dx; is_fake_2d = is_fake_2d)
-                apply_node_E_bc!(grid, lev, sim.node_grad_phi[lev + 1], sim.field_bc)
-                # Negative divergence -div(grad(phi)) is SPD
-                div_node_to_center!(sim.node_grad_phi[lev + 1], sim.center_divE_out[lev + 1], inv_dx; is_fake_2d = is_fake_2d)
-            end
-
-            k_ref[] = 1
-            for lev in 0:(nlev - 1)
-                out_mf = sim.center_divE_out[lev + 1]
-                cs = grid.cell_status[lev + 1]
-                AMReX.each_fab(out_mf) do mfi, vbx, o_arr
-                    st_arr = AMReX.iarray4(cs, mfi)
-                    rx, ry, rz = AMReX.bounds(vbx)
-                    k_idx = k_ref[]
-                    @inbounds for k in rz, j in ry, i in rx
-                        if Bit.is_owner(st_arr[i, j, k, 1]) && !Bit.is_refined(st_arr[i, j, k, 1])
-                            y[k_idx] = -o_arr[i, j, k, 1]
-                            k_idx += 1
-                        end
-                    end
-                    k_ref[] = k_idx
-                end
-            end
-            return y
+        # Early exit if Gauss's law residual is already within tolerance
+        b_norm = sqrt(_mpi_sum(dot(b_vec, b_vec)))
+        if b_norm <= cfg.divE_tol
+            did_shift = false
+            break
         end
 
-        A_div = LinearOperator(Float64, ncells, ncells, true, true, divE_matvec!)
-        ws_div = sim.divE_gmres_ws
-        if ws_div === nothing || length(ws_div.x) != ncells
-            ws_div = Krylov.GmresWorkspace(ncells, ncells, MPIDistVector)
-            sim.divE_gmres_ws = ws_div
-        end
         Krylov.gmres!(ws_div, A_div, MPIDistVector(b_vec); atol = cfg.divE_tol, rtol = cfg.divE_tol, itmax = cfg.divE_max_iter)
         phi_sol = ws_div.x
 
-        # Unpack phi_sol and update E <- E - grad(phi)
+        # Unpack phi_sol and compute nodal grad(phi)
         k_ref2 = Ref(1)
         for lev in 0:(nlev - 1)
             phi_mf = sim.center_phi[lev + 1]
             cs = grid.cell_status[lev + 1]
+            AMReX.set_val!(phi_mf, 0.0)
             AMReX.each_fab(phi_mf) do mfi, vbx, p_arr
                 st_arr = AMReX.iarray4(cs, mfi)
                 rx, ry, rz = AMReX.bounds(vbx)
@@ -1429,9 +1664,18 @@ function divE_cleaning!(sim::ImplicitPICSimulation, dt::Float64 = 0.0)
             inv_dx = inv_cell_size(grid, lev)
             grad_center_to_node!(phi_mf, sim.node_grad_phi[lev + 1], inv_dx; is_fake_2d = is_fake_2d)
             apply_node_E_bc!(grid, lev, sim.node_grad_phi[lev + 1], sim.field_bc)
-            AMReX.saxpy!(sim.node_E[lev + 1], -1.0, sim.node_grad_phi[lev + 1], 0, 0, 3, Int(AMReX.n_grow(sim.node_E[lev + 1])))
-            apply_node_E_bc!(grid, lev, sim.node_E[lev + 1], sim.field_bc)
         end
+
+        # Shift charged particle positions instead of modifying node_E
+        for sp in sim.species
+            _shift_particles_divE!(sp, grid, sim.node_grad_phi)
+        end
+        did_shift = true
+    end
+
+    # Ensure node_net_charge reflects final shifted particle positions
+    if did_shift
+        _deposit_divE_charge_and_chi!(sim)
     end
     return nothing
 end
@@ -2159,7 +2403,7 @@ function step_implicit_pic!(sim::ImplicitPICSimulation, dt::Float64)
             update_fields_from_E_theta!(sim, dt)
         end
 
-        # 5. Optional Gauss's law cleaning (breaks exact energy conservation if run per step)
+        # 5. Optional energy-conserving Gauss's law cleaning via particle-position adjustment (GL-ECSIM)
         if cfg.correct_divE
             @timeit sim.timer "divE_cleaning!" begin
                 divE_cleaning!(sim, dt)
