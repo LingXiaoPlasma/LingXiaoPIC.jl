@@ -41,6 +41,9 @@ const TEST_SUITES = [
     ("explicit_lightwave", "test_explicit_lightwave.jl", ["explicit", "lightwave", "explicit_langmuir"]),
     ("reactions", "test_reactions.jl", ["reactions", "exosphere", "ionosphereemission", "chemistry", "cx"]),
     ("initial_conditions", "test_initial_conditions.jl", ["initial_conditions", "ic", "gem", "fadeev", "forcefree", "waveic", "tophat", "beamic"]),
+    ("external_coil", "test_external_coil.jl", ["coil", "external_coil", "toroidal"]),
+    ("io_restart", "test_io_restart.jl", ["io", "io_restart", "restart", "plotfile", "idl"]),
+    ("solver_physics", "test_solver_physics.jl", ["solver_physics", "electron_pressure", "divb", "precond"]),
 ]
 
 function should_run_suite(name::String, aliases::Vector{String}, filters::Vector{String})

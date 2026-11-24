@@ -53,6 +53,9 @@ include("shape.jl")
 include("grid.jl")
 include("grid_utility.jl")
 include("intrinsic_b.jl")
+include("external_coil.jl")
+include("wave_bc.jl")
+include("discontinuity_bc.jl")
 include("bc.jl")
 include("particles.jl")
 include("hybrid_solver.jl")
@@ -66,14 +69,25 @@ include("physical_inputs.jl")
 include("initial_conditions.jl")
 include("exosphere.jl")
 include("reactions.jl")
+include("io.jl")
 
 export Bit
-export FieldBCType, BC_PERIODIC, BC_FIXED, BC_INFLOW, BC_OUTFLOW, BC_CONDUCTING, BC_WAVE
-export ParticleBCType, PBC_PERIODIC, PBC_ABSORB, PBC_REFLECT, PBC_OPEN
+export FieldBCType, BC_PERIODIC, BC_FIXED, BC_INFLOW, BC_OUTFLOW, BC_CONDUCTING, BC_WAVE, BC_ABSORB, BC_VACUUM
+export ParticleBCType, PBC_PERIODIC, PBC_ABSORB, PBC_REFLECT, PBC_OPEN, PBC_INFLOW, PBC_OUTFLOW
 export BodyFieldBCType, BODY_NONE, BODY_INSULATING, BODY_LINETIED, BODY_CONDUCTING
 export PrecondType, PRECOND_NONE, PRECOND_DIAG, PRECOND_BLOCK_JACOBI, PRECOND_DILU, PRECOND_MBILU, PRECOND_BILU
 export KrylovSolverType, SOLVER_GMRES, SOLVER_BICGSTAB
-export FieldBCConfig, ParticleBCConfig, GridConfig, SpeciesConfig, HybridSolverConfig, ImplicitSolverConfig, SplitMergeConfig
+export FieldBCConfig, ParticleBCConfig, AbsorbLayerConfig, InflowSpeciesState, InflowBCConfig
+export RegionalDissipation, GridConfig, SpeciesConfig, HybridSolverConfig, ImplicitSolverConfig, SplitMergeConfig
+export WaveProfileType, WAVE_MONO, WAVE_PACKET, WAVE_SPECTRAL, WAVE_CUSTOM
+export WaveFieldType, WAVE_FIELD_B, WAVE_FIELD_E, WAVE_FIELD_V, WAVE_FIELD_N
+export WaveComponent, eval_wave_component, WaveWindow, window_weight, window_weight_and_grad
+export TurbulentInflow, eval_turbulent_inflow, WaveBoundaryManager, eval_wave_B, eval_wave_E, eval_wave_velocity_kick
+export DiscontinuityType, DISC_TD, DISC_RD, DISC_GENERAL
+export DiscontinuitySpeciesState, DiscontinuityBC, phase_distance, alpha_at
+export eval_disc_B, eval_disc_u_bulk, eval_disc_E, eval_disc_species
+export apply_absorbing_layer!, drifting_maxwellian_inward_flux, sample_drifting_maxwellian_flux
+export inject_inflow_particles!, inject_open_particles!
 
 export AbstractGeoShape, BoxShape, SphereShape, ShellShape, ParaboloidShape, contains_point
 export find_node_interpolation_cic, bspline_weights_1d
@@ -104,6 +118,7 @@ export sum_moments!, convert_to_fluid_moments!
 
 export HybridSimulation, polytropic_closure, init_hybrid_fields!
 export sum_all_species_moments!, compute_ambipolar_E!, assemble_ohm_E!
+export update_Pe_hybrid!, solve_hyp_divB!, calc_hybrid_dt_and_subcycle, calc_implicit_dt
 export update_B_hybrid!, step_hybrid!, calc_B_energy, calc_E_energy
 
 export ImplicitPICSimulation, init_implicit_fields!, sum_implicit_species_moments!
@@ -117,6 +132,12 @@ export explicit_cfl_dt, step_explicit_pic!
 
 export TestParticleState, TestParticleTracker, add_test_particles!
 export calc_magnetic_moment, calc_guiding_center_drifts, step_test_particles!
+export init_test_particles_from_pic!, save_test_particles, load_test_particles!
+
+export EventSchedule, is_time_to!, next_event_time
+export PlotSpec, expand_plot_vars, write_sim_plotfile!, write_idl_out!
+export save_checkpoint!, load_checkpoint!
+export LogWriter, write_sim_log!, SimulationController, process_outputs!
 
 export split_particles!, merge_cluster_exact!, merge_particles!, sync_amr_fields!
 export get_timer, reset_timer!, print_timer
@@ -127,7 +148,13 @@ export DipoleB0, CrustalB0, IntrinsicBField, IntrinsicB0Fields, DipoleField, Cru
 export eval_dipole_b, eval_crustal_b, eval_b0, dipole_axis, read_crustal_coefficients, intrinsic_field
 export populate_b0!, total_node_B!, calc_B0_energy, project_conducting_body_B!, lorentz_node_B
 export AbstractInitialCondition, GemIC, FadeevIC, ForceFreeIC, WaveIC, TopHatIC, BeamIC
+export UniformStateIC, ShockTubeIC, rankine_hugoniot_perp_shock
 export resolve_ic, apply_initial_condition!, load_species_ic!, apply_beam_split!
+export CoilWaveformType, WAVEFORM_CONSTANT, WAVEFORM_RAMP, WAVEFORM_SINE, WAVEFORM_PULSE, WAVEFORM_CUSTOM
+export CoilWaveform, eval_waveform, eval_elliptic_ke
+export CoilLoop, eval_coil_loop_BE, WireSegment, eval_wire_segment_BE
+export Filament2D, eval_filament2d_BE, ToroidalField, eval_toroidal_BE
+export ExternalCoilField, eval_coil_BE, eval_coil_B, populate_coil_fields!
 export NeutralComponent, ShadowCylinder, OpticalDepth, ExosphereModel, exosphere
 export exo_component_density, exo_density, exo_scale_height, chapman_function, photo_attenuation
 export build_neutral_average

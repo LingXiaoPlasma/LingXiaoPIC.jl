@@ -18,6 +18,8 @@ Domain boundary condition types for electromagnetic fields:
     BC_OUTFLOW
     BC_CONDUCTING
     BC_WAVE
+    BC_ABSORB
+    BC_VACUUM
 end
 
 """
@@ -27,13 +29,17 @@ Domain boundary condition types for macro-particles:
 - `PBC_PERIODIC`: Periodic wrap-around.
 - `PBC_ABSORB`: Absorb (invalidate) particles leaving the domain.
 - `PBC_REFLECT`: Specular reflection at domain walls.
-- `PBC_OPEN`: Open boundary (absorb outflowing particles).
+- `PBC_OPEN`: Open boundary (absorb outflowing particles & replenish thermal inflow flux).
+- `PBC_INFLOW`: Prescribed drifting Maxwellian flux injection at inflow faces.
+- `PBC_OUTFLOW`: Free outflow (absorb exiting particles without replenishment).
 """
 @enum ParticleBCType begin
     PBC_PERIODIC
     PBC_ABSORB
     PBC_REFLECT
     PBC_OPEN
+    PBC_INFLOW
+    PBC_OUTFLOW
 end
 
 @doc raw"""
@@ -112,6 +118,43 @@ Base.@kwdef struct ParticleBCConfig
 end
 
 """
+    AbsorbLayerConfig(; thickness_lo, thickness_hi, sigma_max=1.0, power=2.0, B_ref, E_ref)
+
+Configuration for smooth polynomial absorbing sponge layers near `BC_ABSORB` domain faces
+(mirrors C++ `#ABSORB`). Fields inside the sponge are relaxed toward `(B_ref, E_ref)` via
+`exp(-sigma_max * (d / L)^power * dt)`.
+"""
+Base.@kwdef struct AbsorbLayerConfig
+    thickness_lo::NTuple{3, Float64} = (0.0, 0.0, 0.0)
+    thickness_hi::NTuple{3, Float64} = (0.0, 0.0, 0.0)
+    sigma_max::Float64 = 1.0
+    power::Float64 = 2.0
+    B_ref::NTuple{3, Float64} = (0.0, 0.0, 0.0)
+    E_ref::NTuple{3, Float64} = (0.0, 0.0, 0.0)
+end
+
+"""
+    InflowSpeciesState(; density=1.0, u_bulk=(0,0,0), u_th=(0.01,0.01,0.01))
+
+Prescribed upstream Maxwellian plasma state for a species at a `PBC_INFLOW` boundary face.
+"""
+Base.@kwdef struct InflowSpeciesState
+    density::Float64 = 1.0
+    u_bulk::NTuple{3, Float64} = (0.0, 0.0, 0.0)
+    u_th::NTuple{3, Float64} = (0.01, 0.01, 0.01)
+end
+
+"""
+    InflowBCConfig(; lo, hi)
+
+Per-axis `(lo, hi)` upstream inflow states for `PBC_INFLOW` faces, indexed by species.
+"""
+Base.@kwdef struct InflowBCConfig
+    lo::NTuple{3, Union{Nothing, Vector{InflowSpeciesState}}} = (nothing, nothing, nothing)
+    hi::NTuple{3, Union{Nothing, Vector{InflowSpeciesState}}} = (nothing, nothing, nothing)
+end
+
+"""
     GridConfig(; n_cells, prob_lo, prob_hi, is_periodic, max_level, ...)
 
 Configuration for the `FLEKSGrid` domain, resolution, AMR hierarchy, and optional internal spherical obstacle.
@@ -148,12 +191,26 @@ Base.@kwdef struct SpeciesConfig
     quiet_start::Bool = false
 end
 
+"""
+    RegionalDissipation(; shape, eta=0.0, eta_hyper=0.0)
+
+Spatially localized anomalous resistivity (`eta`) and hyper-resistivity (`eta_hyper`) applied
+inside `shape` (any `AbstractGeoShape` supporting `contains_point`).
+"""
+Base.@kwdef struct RegionalDissipation
+    shape::Any
+    eta::Float64 = 0.0
+    eta_hyper::Float64 = 0.0
+end
+
 @doc raw"""
     HybridSolverConfig(; use_rk4=true, n_subcycle=1, use_predictor_corrector=false, use_hall=true, ...)
 
 Numerical parameters for the `HybridSimulation` solver, including RK4/SSPRK3 Faraday sub-cycling,
-Hall and ambipolar electron pressure terms, resistive ($\eta$) and hyper-resistive ($\eta_H$)
-dissipation, and MUSCL upwind magnetic dissipation.
+Hall and ambipolar electron pressure terms, electron pressure fluid evolution (advection,
+Spitzer/field-aligned heat conduction, e–i heating), resistive ($\eta$) and hyper-resistive ($\eta_H$)
+dissipation (global and regional), hyperbolic $\nabla\cdot\mathbf{B}$ cleaning, and MUSCL upwind
+magnetic dissipation.
 """
 Base.@kwdef struct HybridSolverConfig
     use_rk4::Bool = true              # true: RK4, false: SSPRK3
@@ -163,10 +220,21 @@ Base.@kwdef struct HybridSolverConfig
     use_hall::Bool = true
     eta_resistivity::Float64 = 0.0
     eta_hyper::Float64 = 0.0
+    regional_dissipation::Vector{RegionalDissipation} = RegionalDissipation[]
     electron_temperature::Float64 = 0.0
     electron_density0::Float64 = 1.0
     electron_gamma::Float64 = 5.0 / 3.0
     use_electron_pressure_eq::Bool = false
+    pe_min::Float64 = 1.0e-12
+    pe_limiter_type::Int = 1          # 0: upwind1, 1: minmod, 2: vanleer, 3: mc
+    pe_compression_exp::Bool = true
+    heat_cond_kappa0::Float64 = 0.0
+    field_aligned_conduction::Bool = false
+    field_aligned_fraction::Float64 = 1.0
+    heat_cond_method::Symbol = :point_implicit  # :point_implicit or :subcycle
+    n_cond_iter::Int = 4
+    n_cond_subcycle_max::Int = 50
+    ei_collision_rate::Float64 = 0.0
     rho_min_ohm::Float64 = 0.05
     use_upwind::Bool = false
     upwind_limiter_theta::Float64 = 1.0
@@ -179,6 +247,8 @@ Base.@kwdef struct HybridSolverConfig
     n_smooth_E::Int = 1
     use_hyperbolic_divB_cleaning::Bool = false
     hyp_decay::Float64 = 0.1
+    cfl::Float64 = 0.5
+    fixed_umax::Float64 = -1.0
 end
 
 @doc raw"""
@@ -218,6 +288,12 @@ Base.@kwdef struct ImplicitSolverConfig
     use_curl_upwind_B::Bool = false
     limiter_theta_B::Float64 = 1.0
     fixed_upwind_vel::Float64 = 0.0
+    use_upwind_E::Bool = false
+    c_max_E::Float64 = 1.0
+    solve_em::Bool = true
+    comoving_vel::NTuple{3, Float64} = (0.0, 0.0, 0.0)
+    cfl::Float64 = 0.5
+    fixed_umax::Float64 = -1.0
     smooth_E::Bool = false
     n_smooth_E::Int = 1
     coef_smooth_E::Float64 = 0.5
@@ -231,6 +307,8 @@ Base.@kwdef struct ImplicitSolverConfig
             correct_divE::Bool, n_divE_iter::Integer, divE_tol::Real, divE_max_iter::Integer,
             use_hyperbolic_divB_cleaning::Bool, hyp_decay::Real,
             use_upwind_B::Bool, use_curl_upwind_B::Bool, limiter_theta_B::Real, fixed_upwind_vel::Real,
+            use_upwind_E::Bool, c_max_E::Real, solve_em::Bool, comoving_vel::NTuple{3, Real},
+            cfl::Real, fixed_umax::Real,
             smooth_E::Bool, n_smooth_E::Integer, coef_smooth_E::Real
         )
         th = Float64(theta)
@@ -246,6 +324,8 @@ Base.@kwdef struct ImplicitSolverConfig
             correct_divE, Int(n_divE_iter), Float64(divE_tol), Int(divE_max_iter),
             use_hyperbolic_divB_cleaning, Float64(hyp_decay),
             use_upwind_B, use_curl_upwind_B, Float64(limiter_theta_B), Float64(fixed_upwind_vel),
+            use_upwind_E, Float64(c_max_E), solve_em, (Float64(comoving_vel[1]), Float64(comoving_vel[2]), Float64(comoving_vel[3])),
+            Float64(cfl), Float64(fixed_umax),
             smooth_E, Int(n_smooth_E), Float64(coef_smooth_E)
         )
     end

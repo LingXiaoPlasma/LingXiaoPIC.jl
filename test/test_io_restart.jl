@@ -1,0 +1,196 @@
+@testset "Simulation I/O, Diagnostics & Restart" begin
+    @testset "EventSchedule dn & dt triggers" begin
+        sched = EventSchedule(; dn = 5, dt = 0.25)
+        @test is_time_to!(sched, 0, 0.0)
+        @test !is_time_to!(sched, 1, 0.05)
+        @test is_time_to!(sched, 2, 0.25)
+        @test !is_time_to!(sched, 3, 0.30)
+        @test is_time_to!(sched, 5, 0.35)
+        @test sched.count == 3
+        @test next_event_time(sched) ≈ 0.50 atol = 1e-12
+    end
+
+    @testset "HybridSimulation Plotfile, SWMF .out IDL Binary, Log & Restart" begin
+        mktempdir() do tmpdir
+            grid_cfg = GridConfig(
+                n_cells = (16, 4, 1),
+                prob_lo = (0.0, 0.0, 0.0),
+                prob_hi = (4.0, 1.0, 1.0),
+                is_periodic = (true, true, true),
+            )
+            sp_cfg = SpeciesConfig(
+                name = "ion", charge = 1.0, mass = 1.0,
+                ppc = (2, 2, 1), density = 1.0 / (4π), u_th = (1e-4, 1e-4, 1e-4),
+            )
+            scfg = HybridSolverConfig(use_rk4 = true, n_subcycle = 2, use_hall = true, electron_temperature = 0.01)
+            k = 2π / 4.0
+            B_fn = (x, y, z) -> (1.0, 0.02 * cos(k * x), -0.02 * sin(k * x))
+
+            # Reference run: 6 continuous steps
+            g_ref = FLEKSGrid(grid_cfg)
+            sim_ref = HybridSimulation(g_ref, [sp_cfg]; solver_cfg = scfg)
+            init_particles_maxwellian!(sim_ref.species[1], g_ref; rng = MersenneTwister(1234))
+            init_hybrid_fields!(sim_ref; B_fn = B_fn)
+            for _ in 1:6
+                step_hybrid!(sim_ref, 0.005)
+            end
+
+            # Split run: 3 steps -> checkpoint -> reload -> 3 steps
+            g1 = FLEKSGrid(grid_cfg)
+            sim1 = HybridSimulation(g1, [sp_cfg]; solver_cfg = scfg)
+            init_particles_maxwellian!(sim1.species[1], g1; rng = MersenneTwister(1234))
+            init_hybrid_fields!(sim1; B_fn = B_fn)
+            for _ in 1:3
+                step_hybrid!(sim1, 0.005)
+            end
+
+            # 1. Native AMReX plotfile + particle plotfile
+            plt_dir = joinpath(tmpdir, "plt_000003")
+            write_sim_plotfile!(sim1, plt_dir; vars = ["{fluid}"], include_particles = true)
+            @test isfile(joinpath(plt_dir, "Header"))
+            @test isdir(joinpath(plt_dir, "Level_0"))
+            @test isdir(joinpath(plt_dir, "species_0_ion"))
+
+            # 2. SWMF .out IDL binary (real4 & real8)
+            out_r4 = joinpath(tmpdir, "hyb_r4.out")
+            out_r8 = joinpath(tmpdir, "hyb_r8.out")
+            write_idl_out!(sim1, out_r4; vars = ["Bx", "By", "Bz", "Ex", "Ey", "Ez", "rhoS0"], real4 = true)
+            write_idl_out!(sim1, out_r8; vars = ["Bx", "By", "Bz", "Pe"], real4 = false)
+            @test isfile(out_r4) && filesize(out_r4) > 1000
+            @test isfile(out_r8) && filesize(out_r8) > 1000
+
+            # Verify Fortran binary record structure of real4 .out file
+            open(out_r4, "r") do io
+                r1 = read(io, Int32)
+                @test r1 == 500
+                headline = String(read(io, 500))
+                @test startswith(headline, "FLEKS.jl")
+                @test read(io, Int32) == 500
+
+                r2 = read(io, Int32)
+                @test r2 == 4 * 4 + 4
+                it = read(io, Int32)
+                t = read(io, Float32)
+                ndim = read(io, Int32)
+                nparam = read(io, Int32)
+                nvar = read(io, Int32)
+                @test read(io, Int32) == r2
+                @test it == 3
+                @test t ≈ Float32(0.015) atol = 1e-6
+                @test ndim == 2
+                @test nparam == 1
+                @test nvar == 7
+
+                r3 = read(io, Int32)
+                @test r3 == 8
+                nx_out = read(io, Int32)
+                ny_out = read(io, Int32)
+                @test read(io, Int32) == r3
+                @test nx_out == 16 && ny_out == 4
+            end
+
+            # 3. Diagnostic LogWriter
+            log_path = joinpath(tmpdir, "diag.log")
+            lw = LogWriter(log_path; schedule = EventSchedule(; dn = 1))
+            @test write_sim_log!(lw, sim1)
+            lines = readlines(log_path)
+            @test length(lines) == 2
+            @test startswith(lines[1], "step time EB EE Etot")
+
+            # 4. Checkpoint & Restart equivalence
+            chk_dir = joinpath(tmpdir, "chk_hyb")
+            save_checkpoint!(sim1, chk_dir)
+            @test isfile(joinpath(chk_dir, "Header"))
+
+            g2 = FLEKSGrid(grid_cfg)
+            sim2 = HybridSimulation(g2, [sp_cfg]; solver_cfg = scfg)
+            load_checkpoint!(sim2, chk_dir)
+            @test sim2.step == 3
+            @test sim2.time ≈ 0.015 atol = 1e-14
+            for _ in 1:3
+                step_hybrid!(sim2, 0.005)
+            end
+
+            @test sim2.step == sim_ref.step
+            @test sim2.time ≈ sim_ref.time atol = 1e-14
+            @test calc_B_energy(g2, sim2.center_B) ≈ calc_B_energy(g_ref, sim_ref.center_B) rtol = 1e-12
+            @test calc_E_energy(g2, sim2.node_E) ≈ calc_E_energy(g_ref, sim_ref.node_E) rtol = 1e-12
+        end
+    end
+
+    @testset "Implicit & Explicit Checkpoint/Restart + SimulationController" begin
+        mktempdir() do tmpdir
+            grid_cfg = GridConfig(
+                n_cells = (8, 4, 1),
+                prob_lo = (0.0, 0.0, 0.0),
+                prob_hi = (2.0, 1.0, 1.0),
+                is_periodic = (true, true, true),
+            )
+            sp_i = SpeciesConfig(name = "ion", charge = 1.0, mass = 25.0, ppc = (2, 2, 1), density = 1.0, u_th = (0.01, 0.01, 0.01))
+            sp_e = SpeciesConfig(name = "ele", charge = -1.0, mass = 1.0, ppc = (2, 2, 1), density = 1.0, u_th = (0.05, 0.05, 0.05))
+
+            # Implicit PIC round-trip
+            g_imp = FLEKSGrid(grid_cfg)
+            sim_imp = ImplicitPICSimulation(g_imp, [sp_i, sp_e])
+            init_particles_maxwellian!(sim_imp.species[1], g_imp; rng = MersenneTwister(11))
+            init_particles_maxwellian!(sim_imp.species[2], g_imp; rng = MersenneTwister(22))
+            init_implicit_fields!(sim_imp; B_fn = (x, y, z) -> (0.0, 0.0, 0.5))
+            step_implicit_pic!(sim_imp, 0.05)
+
+            chk_imp = joinpath(tmpdir, "chk_imp")
+            save_checkpoint!(sim_imp, chk_imp)
+            g_imp2 = FLEKSGrid(grid_cfg)
+            sim_imp2 = ImplicitPICSimulation(g_imp2, [sp_i, sp_e])
+            load_checkpoint!(sim_imp2, chk_imp)
+            @test sim_imp2.step == 1
+            @test calc_B_energy(g_imp2, sim_imp2.center_B) ≈ calc_B_energy(g_imp, sim_imp.center_B) rtol = 1e-13
+
+            # Explicit PIC + SimulationController
+            g_exp = FLEKSGrid(grid_cfg)
+            sim_exp = ExplicitPICSimulation(g_exp, [sp_i, sp_e])
+            init_particles_maxwellian!(sim_exp.species[1], g_exp; rng = MersenneTwister(33))
+            init_particles_maxwellian!(sim_exp.species[2], g_exp; rng = MersenneTwister(44))
+            init_explicit_fields!(sim_exp; B_fn = (x, y, z) -> (0.0, 0.0, 0.5))
+            ctrl = SimulationController(
+                plots = [(PlotSpec(prefix = joinpath(tmpdir, "exp_out"), format = :idl_out, vars = ["Bx", "Bz", "Ex"]), EventSchedule(; dn = 1))],
+                checkpoint_dir = joinpath(tmpdir, "exp_chk"),
+                checkpoint_schedule = EventSchedule(; dn = 1),
+                log_writer = LogWriter(joinpath(tmpdir, "exp.log"); schedule = EventSchedule(; dn = 1)),
+            )
+            step_explicit_pic!(sim_exp, 0.05)
+            process_outputs!(ctrl, sim_exp)
+            @test isfile(joinpath(tmpdir, "exp_out_n000001.out"))
+            @test isfile(joinpath(tmpdir, "exp_chk_000001", "Header"))
+            @test isfile(joinpath(tmpdir, "exp.log"))
+        end
+    end
+
+    @testset "TestParticleTracker PIC Init & Save/Load" begin
+        mktempdir() do tmpdir
+            grid_cfg = GridConfig(n_cells = (8, 4, 1), prob_lo = (0.0, 0.0, 0.0), prob_hi = (2.0, 1.0, 1.0), is_periodic = (true, true, true))
+            grid = FLEKSGrid(grid_cfg)
+            sp = PicParticles(grid, SpeciesConfig(name = "ion", ppc = (2, 2, 1), density = 1.0, u_th = (0.01, 0.01, 0.01)), 1)
+            init_particles_maxwellian!(sp, grid; rng = MersenneTwister(77))
+
+            tracker = TestParticleTracker(grid; charge = 1.0, mass = 1.0)
+            box = BoxShape((0.0, 0.0, -1.0), (1.0, 1.0, 1.0))
+            ids = init_test_particles_from_pic!(tracker, sp, grid; region = box, stride = 2, max_particles = 10)
+            @test 1 <= length(ids) <= 10
+            step_test_particles!(tracker, 0.01; E_fn = (x, y, z, t) -> (0.0, 0.0, 0.0), B_fn = (x, y, z, t) -> (0.0, 0.0, 1.0))
+
+            tp_file = joinpath(tmpdir, "tp_traj.csv")
+            save_test_particles(tracker, tp_file)
+            @test isfile(tp_file)
+
+            tracker2 = TestParticleTracker(grid; charge = 1.0, mass = 1.0)
+            load_test_particles!(tracker2, tp_file)
+            @test tracker2.step == tracker.step
+            @test tracker2.time ≈ tracker.time atol = 1e-14
+            @test length(tracker2.trajectories) == length(tracker.trajectories)
+            for pid in ids
+                @test length(tracker2.trajectories[pid]) == length(tracker.trajectories[pid])
+                @test tracker2.trajectories[pid][end].x ≈ tracker.trajectories[pid][end].x atol = 1e-12
+            end
+        end
+    end
+end

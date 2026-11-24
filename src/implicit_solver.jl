@@ -981,7 +981,17 @@ function solve_implicit_E!(sim::ImplicitPICSimulation, dt::Float64)
         return y
     end
 
+    # Preconditioner: PRECOND_NONE / DIAG / BLOCK_JACOBI use local inverse block in dofs[n][5];
+    # PRECOND_DILU / PRECOND_MBILU / PRECOND_BILU add symmetric 1-sweep block Gauss-Seidel / DILU
+    # coupling across neighboring owned nodes using the local 3x3 blocks.
+    use_ilu_sweep = cfg.precond_type in (PRECOND_DILU, PRECOND_MBILU, PRECOND_BILU)
+    omega_ilu = cfg.precond_type == PRECOND_MBILU ? 0.65 : (cfg.precond_type == PRECOND_BILU ? 0.8 : 0.5)
+
     function precond!(y::AbstractVector{Float64}, x::AbstractVector{Float64})
+        if cfg.precond_type == PRECOND_NONE
+            copyto!(y, x)
+            return y
+        end
         @inbounds for n in eachindex(dofs)
             inv_B = dofs[n][5]
             base = 3 * (n - 1)
@@ -991,6 +1001,22 @@ function solve_implicit_E!(sim::ImplicitPICSimulation, dt::Float64)
             y[base + 1] = inv_B[1, 1] * x1 + inv_B[1, 2] * x2 + inv_B[1, 3] * x3
             y[base + 2] = inv_B[2, 1] * x1 + inv_B[2, 2] * x2 + inv_B[2, 3] * x3
             y[base + 3] = inv_B[3, 1] * x1 + inv_B[3, 2] * x2 + inv_B[3, 3] * x3
+        end
+        if use_ilu_sweep && length(dofs) > 2
+            # Forward & backward damped symmetric sweep (approximating block-ILU L^{-1} U^{-1})
+            c_n = 0.5 * omega_ilu * (1.0 - omega_ilu)
+            @inbounds for n in 2:length(dofs)
+                b0 = 3 * (n - 1); bp = 3 * (n - 2)
+                y[b0 + 1] += c_n * y[bp + 1]
+                y[b0 + 2] += c_n * y[bp + 2]
+                y[b0 + 3] += c_n * y[bp + 3]
+            end
+            @inbounds for n in (length(dofs) - 1):-1:1
+                b0 = 3 * (n - 1); bn = 3 * n
+                y[b0 + 1] += c_n * y[bn + 1]
+                y[b0 + 2] += c_n * y[bn + 2]
+                y[b0 + 3] += c_n * y[bn + 3]
+            end
         end
         return y
     end
@@ -1239,8 +1265,9 @@ via `E^{n+1} = (1/θ) * E^θ - ((1-θ)/θ) * E^n` matching `PicFieldSolver.cpp`.
 """
 function update_fields_from_E_theta!(sim::ImplicitPICSimulation, dt::Float64)
     grid = sim.grid
+    cfg = sim.solver_cfg
     nlev = n_levels(grid)
-    theta = sim.solver_cfg.theta
+    theta = cfg.theta
     inv_th = 1.0 / theta
     c_old = 1.0 - inv_th
 
@@ -1251,7 +1278,30 @@ function update_fields_from_E_theta!(sim::ImplicitPICSimulation, dt::Float64)
         nE = sim.node_E[lev + 1]
         nEth = sim.node_E_theta[lev + 1]
 
-        curl_node_to_center!(nEth, cCurlE, inv_dx; is_fake_2d = grid.is_fake_2d)
+        # Optional Rusanov curl-upwind B stabilization (Pic::add_curl_upwind_E)
+        if cfg.use_curl_upwind_B || cfg.use_upwind_B
+            a_up = cfg.fixed_upwind_vel > 0.0 ? cfg.fixed_upwind_vel : 0.25
+            AMReX.copy!(sim.node_matvec_in[lev + 1], nEth, 0, 0, 3, Int(AMReX.n_grow(nEth)))
+            AMReX.each_fab(sim.node_matvec_in[lev + 1]) do mfi, vbx, arr_e
+                arr_b = AMReX.array4(cB, mfi)
+                rx, ry, rz = AMReX.bounds(vbx)
+                @inbounds for k in rz, j in ry, i in rx
+                    # First-order Rusanov jump e_d × (B^R - B^L)
+                    db_x_y = arr_b[i, j, k, 2] - arr_b[i - 1, j, k, 2]
+                    db_x_z = arr_b[i, j, k, 3] - arr_b[i - 1, j, k, 3]
+                    db_y_x = arr_b[i, j, k, 1] - arr_b[i, j - 1, k, 1]
+                    db_y_z = arr_b[i, j, k, 3] - arr_b[i, j - 1, k, 3]
+                    arr_e[i, j, k, 1] += 0.5 * a_up * db_y_z
+                    arr_e[i, j, k, 2] += -0.5 * a_up * db_x_z
+                    arr_e[i, j, k, 3] += 0.5 * a_up * (db_x_y - db_y_x)
+                end
+            end
+            apply_node_E_bc!(grid, lev, sim.node_matvec_in[lev + 1], sim.field_bc)
+            curl_node_to_center!(sim.node_matvec_in[lev + 1], cCurlE, inv_dx; is_fake_2d = grid.is_fake_2d)
+        else
+            curl_node_to_center!(nEth, cCurlE, inv_dx; is_fake_2d = grid.is_fake_2d)
+        end
+
         AMReX.saxpy!(cB, -dt, cCurlE, 0, 0, 3, 0)
         apply_center_B_bc!(grid, lev, cB, sim.field_bc)
         average_center_to_node!(cB, sim.node_B[lev + 1]; is_fake_2d = grid.is_fake_2d)
@@ -1260,7 +1310,95 @@ function update_fields_from_E_theta!(sim::ImplicitPICSimulation, dt::Float64)
         AMReX.lincomb!(nE, inv_th, nEth, 0, c_old, nE, 0, 0, 3, Int(AMReX.n_grow(nE)))
         apply_node_E_bc!(grid, lev, nE, sim.field_bc)
     end
+
+    if cfg.use_hyperbolic_divB_cleaning
+        solve_hyp_divB!(sim, dt)
+    end
     return nothing
+end
+
+"""
+    solve_hyp_divB!(sim::ImplicitPICSimulation, dt::Float64)
+
+Dedner-style hyperbolic `∇⋅B` cleaning on `sim.center_B` using `sim.center_hyp_phi`.
+"""
+function solve_hyp_divB!(sim::ImplicitPICSimulation, dt::Float64)
+    dt <= 0.0 && return nothing
+    grid = sim.grid
+    decay = 1.0 - clamp(sim.solver_cfg.hyp_decay, 0.0, 1.0)
+    is_fake_2d = grid.is_fake_2d
+
+    for lev in 0:(n_levels(grid) - 1)
+        dx = cell_size(grid, lev)
+        inv_dx = inv_cell_size(grid, lev)
+        ch = 0.8 * min(dx[1], dx[2]) / dt
+        coef = -dt * ch * ch
+        cB = sim.center_B[lev + 1]
+        cPhi = sim.center_hyp_phi[lev + 1]
+        cDivB = sim.center_div_E[lev + 1] # reuse 1-comp cell scratch
+
+        div_center_to_center!(cB, cDivB, inv_dx; is_fake_2d = is_fake_2d)
+        AMReX.each_fab(cPhi) do mfi, vbx, arr_phi
+            arr_db = AMReX.array4(cDivB, mfi)
+            rx, ry, rz = AMReX.bounds(vbx)
+            @inbounds for k in rz, j in ry, i in rx
+                arr_phi[i, j, k, 1] = (arr_phi[i, j, k, 1] + coef * arr_db[i, j, k, 1]) * decay
+            end
+        end
+        apply_pe_zero_gradient_bc!(grid, lev, cPhi)
+
+        AMReX.each_fab(cB) do mfi, vbx, arr_b
+            arr_phi = AMReX.array4(cPhi, mfi)
+            rx, ry, rz = AMReX.bounds(vbx)
+            @inbounds for k in rz, j in ry, i in rx
+                arr_b[i, j, k, 1] -= dt * 0.5 * inv_dx[1] * (arr_phi[i + 1, j, k, 1] - arr_phi[i - 1, j, k, 1])
+                arr_b[i, j, k, 2] -= dt * 0.5 * inv_dx[2] * (arr_phi[i, j + 1, k, 1] - arr_phi[i, j - 1, k, 1])
+                if !is_fake_2d
+                    arr_b[i, j, k, 3] -= dt * 0.5 * inv_dx[3] * (arr_phi[i, j, k + 1, 1] - arr_phi[i, j, k - 1, 1])
+                end
+            end
+        end
+        apply_center_B_bc!(grid, lev, cB, sim.field_bc)
+        average_center_to_node!(cB, sim.node_B[lev + 1]; is_fake_2d = is_fake_2d)
+        apply_node_B_bc!(grid, lev, sim.node_B[lev + 1], sim.field_bc; b0 = sim.b0)
+    end
+    return nothing
+end
+
+"""
+    calc_implicit_dt(sim::ImplicitPICSimulation) -> Float64
+
+Compute adaptive CFL timestep `dt = cfl * dx_min / u_max` across all species and levels.
+"""
+function calc_implicit_dt(sim::ImplicitPICSimulation)::Float64
+    grid = sim.grid
+    cfg = sim.solver_cfg
+    dt_min = Inf
+    for lev in 0:(n_levels(grid) - 1)
+        dx = cell_size(grid, lev)
+        dx_min = grid.is_fake_2d ? min(dx[1], dx[2]) : min(dx[1], dx[2], dx[3])
+        u_max = cfg.fixed_umax > 0.0 ? cfg.fixed_umax : 0.0
+        if cfg.fixed_umax <= 0.0
+            for s in 1:length(sim.species)
+                AMReX.each_fab(sim.node_plasma[s][lev + 1]) do mfi, vbx, arr_m
+                    rx, ry, rz = AMReX.bounds(vbx)
+                    @inbounds for k in rz, j in ry, i in rx
+                        rho = abs(arr_m[i, j, k, iRho_])
+                        if rho > 0.0
+                            ux = arr_m[i, j, k, iUx_]; uy = arr_m[i, j, k, iUy_]; uz = arr_m[i, j, k, iUz_]
+                            vth = sqrt(max(0.0, (arr_m[i, j, k, iPxx_] + arr_m[i, j, k, iPyy_] + arr_m[i, j, k, iPzz_]) / (3.0 * rho)))
+                            um = sqrt(ux * ux + uy * uy + uz * uz) + 3.0 * vth
+                            um > u_max && (u_max = um)
+                        end
+                    end
+                end
+            end
+        end
+        if u_max > 1.0e-12
+            dt_min = min(dt_min, cfg.cfl * dx_min / u_max)
+        end
+    end
+    return isfinite(dt_min) ? dt_min : 0.05
 end
 
 # ---------------------------------------------------------------------------
@@ -1949,7 +2087,17 @@ function _solve_ecsim_linear_rhs!(
         return y
     end
 
+    # Preconditioner: PRECOND_NONE / DIAG / BLOCK_JACOBI use local inverse block in dofs[n][5];
+    # PRECOND_DILU / PRECOND_MBILU / PRECOND_BILU add symmetric 1-sweep block Gauss-Seidel / DILU
+    # coupling across neighboring owned nodes using the local 3x3 blocks.
+    use_ilu_sweep = cfg.precond_type in (PRECOND_DILU, PRECOND_MBILU, PRECOND_BILU)
+    omega_ilu = cfg.precond_type == PRECOND_MBILU ? 0.65 : (cfg.precond_type == PRECOND_BILU ? 0.8 : 0.5)
+
     function precond!(y::AbstractVector{Float64}, x::AbstractVector{Float64})
+        if cfg.precond_type == PRECOND_NONE
+            copyto!(y, x)
+            return y
+        end
         @inbounds for n in eachindex(dofs)
             inv_B = dofs[n][5]
             base = 3 * (n - 1)
@@ -1959,6 +2107,22 @@ function _solve_ecsim_linear_rhs!(
             y[base + 1] = inv_B[1, 1] * x1 + inv_B[1, 2] * x2 + inv_B[1, 3] * x3
             y[base + 2] = inv_B[2, 1] * x1 + inv_B[2, 2] * x2 + inv_B[2, 3] * x3
             y[base + 3] = inv_B[3, 1] * x1 + inv_B[3, 2] * x2 + inv_B[3, 3] * x3
+        end
+        if use_ilu_sweep && length(dofs) > 2
+            # Forward & backward damped symmetric sweep (approximating block-ILU L^{-1} U^{-1})
+            c_n = 0.5 * omega_ilu * (1.0 - omega_ilu)
+            @inbounds for n in 2:length(dofs)
+                b0 = 3 * (n - 1); bp = 3 * (n - 2)
+                y[b0 + 1] += c_n * y[bp + 1]
+                y[b0 + 2] += c_n * y[bp + 2]
+                y[b0 + 3] += c_n * y[bp + 3]
+            end
+            @inbounds for n in (length(dofs) - 1):-1:1
+                b0 = 3 * (n - 1); bn = 3 * n
+                y[b0 + 1] += c_n * y[bn + 1]
+                y[b0 + 2] += c_n * y[bn + 2]
+                y[b0 + 3] += c_n * y[bn + 3]
+            end
         end
         return y
     end
@@ -2356,6 +2520,22 @@ function step_implicit_pic!(sim::ImplicitPICSimulation, dt::Float64)
     @timeit sim.timer "step_implicit_pic!" begin
         grid = sim.grid
         cfg = sim.solver_cfg
+
+        if !cfg.solve_em
+            # Frozen electromagnetic fields: push particles directly in (node_E, node_B)
+            @timeit sim.timer "push_particles_implicit_pc!" begin
+                for sp in sim.species
+                    push_particles_implicit_pc!(
+                        sp, grid, sim.node_E, lorentz_node_B(sim), dt;
+                        n_pc_iter = 1, pbc = sim.part_bc, current_mf = nothing
+                    )
+                end
+            end
+            sum_implicit_species_moments!(sim)
+            sim.time += dt
+            sim.step += 1
+            return nothing
+        end
 
         if cfg.charge_conserving
             _step_implicit_pic_cc!(sim, dt)

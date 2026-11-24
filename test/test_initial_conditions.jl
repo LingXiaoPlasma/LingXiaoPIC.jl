@@ -260,5 +260,34 @@ FLEKS.prob_hi(g::_FakeGrid, ::Int) = g.hi
             end
             @test isfinite(calc_B_energy(g, sim.center_B)) && isfinite(sim.total_plasma_energy)
         end
+
+        @testset "UniformStateIC & ShockTubeIC (Rankine-Hugoniot)" begin
+            g = FLEKSGrid(GridConfig(n_cells = (16, 4, 1), prob_lo = (0.0, 0.0, 0.0), prob_hi = (4.0, 1.0, 1.0), is_periodic = (true, true, true)))
+            sp = SpeciesConfig(name = "ion", charge = 1.0, mass = 1.0, ppc = (2, 2, 1), density = 1.0, u_th = (0.1, 0.1, 0.1), quiet_start = true)
+
+            # UniformStateIC
+            uic = UniformStateIC(B0 = (0.0, 0.0, 2.0), u_bulk = (1.5, 0.0, 0.0), density = 1.2)
+            E_u, B_u = FLEKS.ic_fields(uic, 1.0, 0.5, 0.0)
+            @test B_u == (0.0, 0.0, 2.0)
+            @test all(isapprox.(E_u, (0.0, 3.0, 0.0)))
+            sim_u = HybridSimulation(g, [sp])
+            apply_initial_condition!(sim_u, uic; rng = MersenneTwister(12))
+            @test AMReX.norm0(sim_u.center_B[1], Int32(2), Int32(0)) ≈ 2.0
+
+            # Rankine-Hugoniot perpendicular shock
+            sic = rankine_hugoniot_perp_shock(n1 = 1.0, B1 = 1.0, T1 = 0.1, M_A = 3.0, shock_position = 2.0)
+            r = sic.density_right / sic.density_left
+            @test 1.0 < r < 4.0
+            @test sic.B_right[3] / sic.B_left[3] ≈ r rtol = 1e-12
+            @test sic.u_left[1] / sic.u_right[1] ≈ r rtol = 1e-12
+            # Verify electric field continuity E_y = u_x B_z across shock
+            EL, _ = FLEKS.ic_fields(sic, 0.5, 0.5, 0.0)
+            ER, _ = FLEKS.ic_fields(sic, 3.5, 0.5, 0.0)
+            @test EL[2] ≈ ER[2] rtol = 1e-12
+
+            sim_s = HybridSimulation(g, [sp])
+            apply_initial_condition!(sim_s, sic; rng = MersenneTwister(13))
+            @test isfinite(calc_B_energy(g, sim_s.center_B))
+        end
     end
 end

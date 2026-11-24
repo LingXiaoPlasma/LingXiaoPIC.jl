@@ -41,6 +41,13 @@ mutable struct HybridSimulation
     center_lap_B::Vector{AMReX.JlMultiFabAllocated}
     node_hyper_E::Vector{AMReX.JlMultiFabAllocated}
     smooth_scratch::Vector{AMReX.JlMultiFabAllocated}
+    center_hyp_phi::Vector{AMReX.JlMultiFabAllocated}
+    center_div_B::Vector{AMReX.JlMultiFabAllocated}
+    node_eta_map::Vector{AMReX.JlMultiFabAllocated}
+    node_eta_hyper_map::Vector{AMReX.JlMultiFabAllocated}
+    node_ue::Vector{AMReX.JlMultiFabAllocated}
+    center_Pe_Te::Vector{AMReX.JlMultiFabAllocated}
+    center_Pe_rho::Vector{AMReX.JlMultiFabAllocated}
 
     # Moments: species[1..S] and total (S+1)
     node_plasma::Vector{Vector{AMReX.JlMultiFabAllocated}}
@@ -84,6 +91,35 @@ function HybridSimulation(
     center_lap_B = [allocate_cell_mf(grid, l, 3) for l in 0:(nlev - 1)]
     node_hyper_E = [allocate_node_mf(grid, l, 3) for l in 0:(nlev - 1)]
     smooth_scratch = [allocate_node_mf(grid, l, nMoments) for l in 0:(nlev - 1)]
+    center_hyp_phi = [allocate_cell_mf(grid, l, 1) for l in 0:(nlev - 1)]
+    center_div_B = [allocate_cell_mf(grid, l, 1) for l in 0:(nlev - 1)]
+    node_eta_map = [allocate_node_mf(grid, l, 1; init_val = solver_cfg.eta_resistivity) for l in 0:(nlev - 1)]
+    node_eta_hyper_map = [allocate_node_mf(grid, l, 1; init_val = solver_cfg.eta_hyper) for l in 0:(nlev - 1)]
+    node_ue = [allocate_node_mf(grid, l, 3) for l in 0:(nlev - 1)]
+    center_Pe_Te = [allocate_cell_mf(grid, l, 1) for l in 0:(nlev - 1)]
+    center_Pe_rho = [allocate_cell_mf(grid, l, 1) for l in 0:(nlev - 1)]
+
+    if !isempty(solver_cfg.regional_dissipation)
+        for lev in 0:(nlev - 1)
+            plo = prob_lo(grid, lev)
+            dx = cell_size(grid, lev)
+            AMReX.each_fab(node_eta_map[lev + 1]) do mfi, vbx, arr_eta
+                arr_etah = AMReX.array4(node_eta_hyper_map[lev + 1], mfi)
+                frx, fry, frz = axes(arr_eta)[1:3]
+                @inbounds for k in frz, j in fry, i in frx
+                    xn = plo[1] + i * dx[1]
+                    yn = plo[2] + j * dx[2]
+                    zn = grid.is_fake_2d ? 0.0 : (plo[3] + k * dx[3])
+                    for rd in solver_cfg.regional_dissipation
+                        if contains_point(rd.shape, xn, yn, zn)
+                            arr_eta[i, j, k, 1] += rd.eta
+                            arr_etah[i, j, k, 1] += rd.eta_hyper
+                        end
+                    end
+                end
+            end
+        end
+    end
 
     node_plasma = [
         [allocate_node_mf(grid, l, nMoments) for l in 0:(nlev - 1)]
@@ -102,6 +138,8 @@ function HybridSimulation(
         center_B_stage, center_B_start, center_B_star,
         node_E_stage, node_B_stage, k_stages,
         center_lap_B, node_hyper_E, smooth_scratch,
+        center_hyp_phi, center_div_B, node_eta_map, node_eta_hyper_map,
+        node_ue, center_Pe_Te, center_Pe_rho,
         node_plasma, node_plasma_prev,
         zeros(Float64, nspec), 0.0, 0.0, 0,
         TimerOutput("FLEKS Hybrid-PIC")
@@ -393,8 +431,10 @@ function assemble_ohm_E!(
 
     rho_min = cfg.rho_min_ohm
     eta = cfg.eta_resistivity
+    has_regional_eta = !isempty(cfg.regional_dissipation)
+    eta_mf = sim.node_eta_map[lev + 1]
     use_hall = cfg.use_hall
-    do_ambi = include_ambi && (cfg.electron_temperature > 0.0)
+    do_ambi = include_ambi && (cfg.electron_temperature > 0.0 || cfg.use_electron_pressure_eq)
     do_upwind = cfg.use_upwind
     lim_type = cfg.upwind_limiter_theta <= 0.0 ? 0 : (cfg.upwind_limiter_theta <= 1.0 ? 1 : 3)
     cs2_up = cfg.electron_temperature > 0.0 ? (cfg.electron_gamma * cfg.electron_temperature) : 0.0
@@ -408,6 +448,7 @@ function assemble_ohm_E!(
         arr_cur = AMReX.array4(mom_cur_mf, mfi)
         arr_prev = AMReX.array4(mom_prev_mf, mfi)
         arr_ambi = AMReX.array4(ambi_mf, mfi)
+        arr_eta = has_regional_eta ? AMReX.array4(eta_mf, mfi) : nothing
         rx, ry, rz = AMReX.bounds(vbx)
 
         @inbounds for k in rz, j in ry, i in rx
@@ -441,11 +482,12 @@ function assemble_ohm_E!(
             ey = -(wi * bx - ui * bz)
             ez = -(ui * by - vi * bx)
 
-            # Resistive term: +eta * J
-            if eta > 0.0
-                ex += eta * jx
-                ey += eta * jy
-                ez += eta * jz
+            # Resistive term: +eta(x) * J
+            eta_loc = arr_eta === nothing ? eta : arr_eta[i, j, k, 1]
+            if eta_loc > 0.0
+                ex += eta_loc * jx
+                ey += eta_loc * jy
+                ez += eta_loc * jz
             end
 
             # Ambipolar electric field: -grad(Pe) / rho_eff
@@ -602,7 +644,12 @@ function update_B_hybrid!(sim::HybridSimulation, dt::Float64)
     grid = sim.grid
     cfg = sim.solver_cfg
     nlev = n_levels(grid)
-    n_sub = max(1, cfg.n_subcycle)
+    n_sub = if cfg.auto_subcycle
+        _, n_auto = calc_hybrid_dt_and_subcycle(sim; dt_override = dt)
+        max(cfg.n_subcycle, n_auto)
+    else
+        max(1, cfg.n_subcycle)
+    end
     sub_dt = dt / n_sub
     inv_sub = 1.0 / n_sub
     use_pc = cfg.use_predictor_corrector
@@ -698,6 +745,11 @@ function update_B_hybrid!(sim::HybridSimulation, dt::Float64)
                 apply_center_B_bc!(grid, lev, sim.center_B[lev + 1], sim.field_bc; time = (t_sub + sub_dt))
             end
         end
+    end
+
+    # Optional hyperbolic div(B) cleaning (Dedner auxiliary scalar phi_B)
+    if cfg.use_hyperbolic_divB_cleaning
+        solve_hyp_divB!(sim, dt)
     end
 
     # Sync node_B and assemble E^{n+1}
@@ -811,10 +863,382 @@ function step_hybrid!(sim::HybridSimulation, dt::Float64)
             end
         end
 
+        # Optional electron pressure fluid evolution (advection, conduction, e-i heating)
+        if cfg.use_electron_pressure_eq
+            @timeit sim.timer "update_Pe_hybrid!" begin
+                update_Pe_hybrid!(sim, dt)
+            end
+        end
+
         sim.time += dt
         sim.step += 1
     end
     return nothing
+end
+
+# ---------------------------------------------------------------------------
+# Electron Pressure Fluid Equation (Advection, Heat Conduction & e-i Heating)
+# Ports Pic::update_Pe_hybrid in PicHybrid.cpp
+# ---------------------------------------------------------------------------
+
+"""
+    update_Pe_hybrid!(sim::HybridSimulation, dt::Float64)
+
+Operator-split advance of the scalar electron pressure `center_Pe_state`:
+`∂Pe/∂t + ∇⋅(u_e Pe) + (γ_e - 1) Pe (∇⋅u_e) = (γ_e - 1) [∇⋅(κ̂ ⋅ ∇Te) + H_ei]`.
+"""
+function update_Pe_hybrid!(sim::HybridSimulation, dt::Float64)
+    cfg = sim.solver_cfg
+    grid = sim.grid
+    nlev = n_levels(grid)
+    itot = length(sim.species) + 1
+    is_fake_2d = grid.is_fake_2d
+    gamma_m1 = cfg.electron_gamma - 1.0
+    pe_min = cfg.pe_min
+    rho_min = cfg.rho_min_ohm
+    lim_type = cfg.pe_limiter_type
+
+    for lev in 0:(nlev - 1)
+        geom = geometry(grid, lev)
+        inv_dx = inv_cell_size(grid, lev)
+        dom_nx, dom_ny, dom_nz = grid.config.n_cells
+        inv_dx_x = dom_nx > 1 ? inv_dx[1] : 0.0
+        inv_dx_y = dom_ny > 1 ? inv_dx[2] : 0.0
+        inv_dx_z = (!is_fake_2d && dom_nz > 1) ? inv_dx[3] : 0.0
+
+        # 1. Electron velocity u_e = (M_i - J / 4π) / max(rho, rho_min) at nodes
+        nJ = sim.node_J[lev + 1]
+        curl_center_to_node!(sim.center_B[lev + 1], nJ, inv_dx; is_fake_2d = is_fake_2d)
+        AMReX.fill_boundary!(nJ, geom)
+        nUe = sim.node_ue[lev + 1]
+        mom_mf = sim.node_plasma[itot][lev + 1]
+        AMReX.each_fab(nUe) do mfi, vbx, arr_ue
+            arr_m = AMReX.array4(mom_mf, mfi)
+            arr_j = AMReX.array4(nJ, mfi)
+            rx, ry, rz = AMReX.bounds(vbx)
+            @inbounds for k in rz, j in ry, i in rx
+                rho = arr_m[i, j, k, iRho_]
+                if rho > 0.0
+                    inv_r = 1.0 / max(rho, rho_min)
+                    arr_ue[i, j, k, 1] = (arr_m[i, j, k, iMx_] - arr_j[i, j, k, 1] * invFourPI) * inv_r
+                    arr_ue[i, j, k, 2] = (arr_m[i, j, k, iMy_] - arr_j[i, j, k, 2] * invFourPI) * inv_r
+                    arr_ue[i, j, k, 3] = (arr_m[i, j, k, iMz_] - arr_j[i, j, k, 3] * invFourPI) * inv_r
+                else
+                    arr_ue[i, j, k, 1] = 0.0
+                    arr_ue[i, j, k, 2] = 0.0
+                    arr_ue[i, j, k, 3] = 0.0
+                end
+            end
+        end
+        apply_pe_zero_gradient_bc!(grid, lev, nUe)
+
+        # 2. MUSCL/TVD conservative advection + compression of center_Pe_state
+        cPe_st = sim.center_Pe_state[lev + 1]
+        cPe_new = sim.center_Pe[lev + 1]
+        apply_pe_zero_gradient_bc!(grid, lev, cPe_st)
+        AMReX.each_fab(cPe_st) do mfi, vbx, arr_pe
+            arr_out = AMReX.array4(cPe_new, mfi)
+            arr_ue = AMReX.array4(nUe, mfi)
+            rx, ry, rz = AMReX.bounds(vbx)
+            @inbounds for k in rz, j in ry, i in rx
+                div_flux = 0.0
+                div_ue = 0.0
+                # x-direction flux
+                if inv_dx_x > 0.0
+                    ue_L = 0.5 * (arr_ue[i, j, k, 1] + arr_ue[i, j + 1, k, 1])
+                    ue_R = 0.5 * (arr_ue[i + 1, j, k, 1] + arr_ue[i + 1, j + 1, k, 1])
+                    if !is_fake_2d
+                        ue_L = 0.25 * (arr_ue[i, j, k, 1] + arr_ue[i, j + 1, k, 1] + arr_ue[i, j, k + 1, 1] + arr_ue[i, j + 1, k + 1, 1])
+                        ue_R = 0.25 * (arr_ue[i + 1, j, k, 1] + arr_ue[i + 1, j + 1, k, 1] + arr_ue[i + 1, j, k + 1, 1] + arr_ue[i + 1, j + 1, k + 1, 1])
+                    end
+                    s_c = muscl_slope(lim_type, arr_pe[i, j, k, 1] - arr_pe[i - 1, j, k, 1], arr_pe[i + 1, j, k, 1] - arr_pe[i, j, k, 1])
+                    s_l = muscl_slope(lim_type, arr_pe[i - 1, j, k, 1] - arr_pe[i - 2, j, k, 1], arr_pe[i, j, k, 1] - arr_pe[i - 1, j, k, 1])
+                    s_r = muscl_slope(lim_type, arr_pe[i + 1, j, k, 1] - arr_pe[i, j, k, 1], arr_pe[i + 2, j, k, 1] - arr_pe[i + 1, j, k, 1])
+                    f_L = ue_L >= 0.0 ? ue_L * max(pe_min, arr_pe[i - 1, j, k, 1] + 0.5 * s_l) : ue_L * max(pe_min, arr_pe[i, j, k, 1] - 0.5 * s_c)
+                    f_R = ue_R >= 0.0 ? ue_R * max(pe_min, arr_pe[i, j, k, 1] + 0.5 * s_c) : ue_R * max(pe_min, arr_pe[i + 1, j, k, 1] - 0.5 * s_r)
+                    div_flux += (f_R - f_L) * inv_dx_x
+                    div_ue += (ue_R - ue_L) * inv_dx_x
+                end
+                # y-direction flux
+                if inv_dx_y > 0.0
+                    ue_L = 0.5 * (arr_ue[i, j, k, 2] + arr_ue[i + 1, j, k, 2])
+                    ue_R = 0.5 * (arr_ue[i, j + 1, k, 2] + arr_ue[i + 1, j + 1, k, 2])
+                    if !is_fake_2d
+                        ue_L = 0.25 * (arr_ue[i, j, k, 2] + arr_ue[i + 1, j, k, 2] + arr_ue[i, j, k + 1, 2] + arr_ue[i + 1, j, k + 1, 2])
+                        ue_R = 0.25 * (arr_ue[i, j + 1, k, 2] + arr_ue[i + 1, j + 1, k, 2] + arr_ue[i, j + 1, k + 1, 2] + arr_ue[i + 1, j + 1, k + 1, 2])
+                    end
+                    s_c = muscl_slope(lim_type, arr_pe[i, j, k, 1] - arr_pe[i, j - 1, k, 1], arr_pe[i, j + 1, k, 1] - arr_pe[i, j, k, 1])
+                    s_l = muscl_slope(lim_type, arr_pe[i, j - 1, k, 1] - arr_pe[i, j - 2, k, 1], arr_pe[i, j, k, 1] - arr_pe[i, j - 1, k, 1])
+                    s_r = muscl_slope(lim_type, arr_pe[i, j + 1, k, 1] - arr_pe[i, j, k, 1], arr_pe[i, j + 2, k, 1] - arr_pe[i, j + 1, k, 1])
+                    f_L = ue_L >= 0.0 ? ue_L * max(pe_min, arr_pe[i, j - 1, k, 1] + 0.5 * s_l) : ue_L * max(pe_min, arr_pe[i, j, k, 1] - 0.5 * s_c)
+                    f_R = ue_R >= 0.0 ? ue_R * max(pe_min, arr_pe[i, j, k, 1] + 0.5 * s_c) : ue_R * max(pe_min, arr_pe[i, j + 1, k, 1] - 0.5 * s_r)
+                    div_flux += (f_R - f_L) * inv_dx_y
+                    div_ue += (ue_R - ue_L) * inv_dx_y
+                end
+                # z-direction flux (3D)
+                if inv_dx_z > 0.0
+                    ue_L = 0.25 * (arr_ue[i, j, k, 3] + arr_ue[i + 1, j, k, 3] + arr_ue[i, j + 1, k, 3] + arr_ue[i + 1, j + 1, k, 3])
+                    ue_R = 0.25 * (arr_ue[i, j, k + 1, 3] + arr_ue[i + 1, j, k + 1, 3] + arr_ue[i, j + 1, k + 1, 3] + arr_ue[i + 1, j + 1, k + 1, 3])
+                    s_c = muscl_slope(lim_type, arr_pe[i, j, k, 1] - arr_pe[i, j, k - 1, 1], arr_pe[i, j, k + 1, 1] - arr_pe[i, j, k, 1])
+                    s_l = muscl_slope(lim_type, arr_pe[i, j, k - 1, 1] - arr_pe[i, j, k - 2, 1], arr_pe[i, j, k, 1] - arr_pe[i, j, k - 1, 1])
+                    s_r = muscl_slope(lim_type, arr_pe[i, j, k + 1, 1] - arr_pe[i, j, k, 1], arr_pe[i, j, k + 2, 1] - arr_pe[i, j, k + 1, 1])
+                    f_L = ue_L >= 0.0 ? ue_L * max(pe_min, arr_pe[i, j, k - 1, 1] + 0.5 * s_l) : ue_L * max(pe_min, arr_pe[i, j, k, 1] - 0.5 * s_c)
+                    f_R = ue_R >= 0.0 ? ue_R * max(pe_min, arr_pe[i, j, k, 1] + 0.5 * s_c) : ue_R * max(pe_min, arr_pe[i, j, k + 1, 1] - 0.5 * s_r)
+                    div_flux += (f_R - f_L) * inv_dx_z
+                    div_ue += (ue_R - ue_L) * inv_dx_z
+                end
+
+                pe = arr_pe[i, j, k, 1]
+                if cfg.pe_compression_exp
+                    p_adv = max(pe - dt * div_flux, pe_min)
+                    arr_out[i, j, k, 1] = max(p_adv * exp(-gamma_m1 * div_ue * dt), pe_min)
+                else
+                    arr_out[i, j, k, 1] = max(pe - dt * (div_flux + gamma_m1 * pe * div_ue), pe_min)
+                end
+            end
+        end
+        AMReX.copy!(cPe_st, cPe_new, 0, 0, 1, 0)
+
+        # 3. Spitzer / field-aligned electron heat conduction (if heat_cond_kappa0 > 0)
+        if cfg.heat_cond_kappa0 > 0.0
+            cRho = sim.center_Pe_rho[lev + 1]
+            cTe = sim.center_Pe_Te[lev + 1]
+            AMReX.copy!(sim.node_rho_temp[lev + 1], mom_mf, 0, 0, 1, Int(AMReX.n_grow(sim.node_rho_temp[lev + 1])))
+            average_node_to_center!(sim.node_rho_temp[lev + 1], cRho; is_fake_2d = is_fake_2d)
+
+            f_align = cfg.field_aligned_conduction ? clamp(cfg.field_aligned_fraction, 0.0, 1.0) : 0.0
+            n_sub_c = cfg.heat_cond_method == :subcycle ? max(1, cfg.n_cond_subcycle_max) : max(1, cfg.n_cond_iter)
+            dt_c = dt / n_sub_c
+
+            for _ in 1:n_sub_c
+                AMReX.each_fab(cTe) do mfi, vbx, arr_te
+                    arr_pe = AMReX.array4(cPe_st, mfi)
+                    arr_r = AMReX.array4(cRho, mfi)
+                    rx, ry, rz = AMReX.bounds(vbx)
+                    @inbounds for k in rz, j in ry, i in rx
+                        ne = max(arr_r[i, j, k, 1], rho_min)
+                        arr_te[i, j, k, 1] = max(arr_pe[i, j, k, 1], pe_min) / ne
+                    end
+                end
+                apply_pe_zero_gradient_bc!(grid, lev, cTe)
+
+                # Heat flux q = -κ̂ ⋅ ∇Te at nodes, then dPe/dt = -(γ-1) div(q)
+                grad_center_to_node!(cTe, nUe, inv_dx; is_fake_2d = is_fake_2d)
+                average_center_to_node!(sim.center_B[lev + 1], sim.node_B_stage[lev + 1]; is_fake_2d = is_fake_2d)
+                AMReX.fill_boundary!(sim.node_B_stage[lev + 1], geom)
+                AMReX.each_fab(nUe) do mfi, vbx, arr_q
+                    arr_te = AMReX.array4(cTe, mfi)
+                    arr_b = AMReX.array4(sim.node_B_stage[lev + 1], mfi)
+                    rx, ry, rz = AMReX.bounds(vbx)
+                    @inbounds for k in rz, j in ry, i in rx
+                        te_n = max(arr_te[i, j, k, 1], pe_min)
+                        kappa = cfg.heat_cond_kappa0 * te_n^2.5
+                        gx = arr_q[i, j, k, 1]; gy = arr_q[i, j, k, 2]; gz = arr_q[i, j, k, 3]
+                        if f_align > 0.0
+                            bx = arr_b[i, j, k, 1]; by = arr_b[i, j, k, 2]; bz = arr_b[i, j, k, 3]
+                            b2 = bx * bx + by * by + bz * bz
+                            if b2 > 1.0e-30
+                                bdotg = (bx * gx + by * gy + bz * gz) / b2
+                                gx = (1.0 - f_align) * gx + f_align * bdotg * bx
+                                gy = (1.0 - f_align) * gy + f_align * bdotg * by
+                                gz = (1.0 - f_align) * gz + f_align * bdotg * bz
+                            end
+                        end
+                        arr_q[i, j, k, 1] = -kappa * gx
+                        arr_q[i, j, k, 2] = -kappa * gy
+                        arr_q[i, j, k, 3] = -kappa * gz
+                    end
+                end
+                apply_pe_zero_gradient_bc!(grid, lev, nUe)
+                div_node_to_center!(nUe, cPe_new, inv_dx; is_fake_2d = is_fake_2d)
+                AMReX.each_fab(cPe_st) do mfi, vbx, arr_pe
+                    arr_dq = AMReX.array4(cPe_new, mfi)
+                    rx, ry, rz = AMReX.bounds(vbx)
+                    @inbounds for k in rz, j in ry, i in rx
+                        arr_pe[i, j, k, 1] = max(arr_pe[i, j, k, 1] - gamma_m1 * dt_c * arr_dq[i, j, k, 1], pe_min)
+                    end
+                end
+            end
+        end
+
+        # 4. Ohmic / collisional electron-ion heating H_ei = eta * J^2 + nu_ei * n_e * (T_i - T_e)
+        if cfg.ei_collision_rate > 0.0 || cfg.eta_resistivity > 0.0 || !isempty(cfg.regional_dissipation)
+            AMReX.copy!(sim.node_rho_temp[lev + 1], mom_mf, 0, 0, 1, Int(AMReX.n_grow(sim.node_rho_temp[lev + 1])))
+            average_node_to_center!(sim.node_rho_temp[lev + 1], sim.center_Pe_rho[lev + 1]; is_fake_2d = is_fake_2d)
+            AMReX.each_fab(cPe_st) do mfi, vbx, arr_pe
+                arr_j = AMReX.array4(nJ, mfi)
+                arr_eta = AMReX.array4(sim.node_eta_map[lev + 1], mfi)
+                arr_m = AMReX.array4(mom_mf, mfi)
+                arr_r = AMReX.array4(sim.center_Pe_rho[lev + 1], mfi)
+                rx, ry, rz = AMReX.bounds(vbx)
+                @inbounds for k in rz, j in ry, i in rx
+                    # Ohmic heating eta * |J|^2
+                    jx = arr_j[i, j, k, 1] * invFourPI
+                    jy = arr_j[i, j, k, 2] * invFourPI
+                    jz = arr_j[i, j, k, 3] * invFourPI
+                    h_ohm = arr_eta[i, j, k, 1] * (jx * jx + jy * jy + jz * jz)
+                    h_coll = 0.0
+                    if cfg.ei_collision_rate > 0.0
+                        ne = max(arr_r[i, j, k, 1], rho_min)
+                        pi_iso = (arr_m[i, j, k, iPxx_] + arr_m[i, j, k, iPyy_] + arr_m[i, j, k, iPzz_]) / 3.0
+                        ti = pi_iso / ne
+                        te = max(arr_pe[i, j, k, 1], pe_min) / ne
+                        h_coll = cfg.ei_collision_rate * ne * (ti - te)
+                    end
+                    arr_pe[i, j, k, 1] = max(arr_pe[i, j, k, 1] + gamma_m1 * dt * (h_ohm + h_coll), pe_min)
+                end
+            end
+        end
+
+        apply_pe_zero_gradient_bc!(grid, lev, cPe_st)
+    end
+    return nothing
+end
+
+# ---------------------------------------------------------------------------
+# Hyperbolic div(B) Cleaning (Dedner auxiliary scalar phi_B, PicFieldSolver.cpp)
+# ---------------------------------------------------------------------------
+
+"""
+    solve_hyp_divB!(sim::HybridSimulation, dt::Float64)
+
+Dedner-style hyperbolic `∇⋅B` cleaning matching `Pic::solve_hyp_phi` & `Pic::correct_B`:
+advances `φ^{n+1} = (φ^n - Δt c_h^2 ∇⋅B)(1 - hyp_decay)` with `c_h = 0.8 Δx / Δt` and
+applies `B ← B - Δt ∇φ`.
+"""
+function solve_hyp_divB!(sim::HybridSimulation, dt::Float64)
+    dt <= 0.0 && return nothing
+    grid = sim.grid
+    decay = 1.0 - clamp(sim.solver_cfg.hyp_decay, 0.0, 1.0)
+    is_fake_2d = grid.is_fake_2d
+
+    for lev in 0:(n_levels(grid) - 1)
+        geom = geometry(grid, lev)
+        dx = cell_size(grid, lev)
+        inv_dx = inv_cell_size(grid, lev)
+        ch = 0.8 * min(dx[1], dx[2]) / dt
+        coef = -dt * ch * ch
+
+        cB = sim.center_B[lev + 1]
+        cDivB = sim.center_div_B[lev + 1]
+        cPhi = sim.center_hyp_phi[lev + 1]
+
+        div_center_to_center!(cB, cDivB, inv_dx; is_fake_2d = is_fake_2d)
+        AMReX.each_fab(cPhi) do mfi, vbx, arr_phi
+            arr_db = AMReX.array4(cDivB, mfi)
+            rx, ry, rz = AMReX.bounds(vbx)
+            @inbounds for k in rz, j in ry, i in rx
+                arr_phi[i, j, k, 1] = (arr_phi[i, j, k, 1] + coef * arr_db[i, j, k, 1]) * decay
+            end
+        end
+        apply_pe_zero_gradient_bc!(grid, lev, cPhi)
+
+        # B -= dt * grad_center_to_center(phi)
+        AMReX.each_fab(cB) do mfi, vbx, arr_b
+            arr_phi = AMReX.array4(cPhi, mfi)
+            rx, ry, rz = AMReX.bounds(vbx)
+            @inbounds for k in rz, j in ry, i in rx
+                arr_b[i, j, k, 1] -= dt * 0.5 * inv_dx[1] * (arr_phi[i + 1, j, k, 1] - arr_phi[i - 1, j, k, 1])
+                arr_b[i, j, k, 2] -= dt * 0.5 * inv_dx[2] * (arr_phi[i, j + 1, k, 1] - arr_phi[i, j - 1, k, 1])
+                if !is_fake_2d
+                    arr_b[i, j, k, 3] -= dt * 0.5 * inv_dx[3] * (arr_phi[i, j, k + 1, 1] - arr_phi[i, j, k - 1, 1])
+                end
+            end
+        end
+        apply_center_B_bc!(grid, lev, cB, sim.field_bc; time = sim.time)
+    end
+    return nothing
+end
+
+# ---------------------------------------------------------------------------
+# Adaptive CFL & Auto-Subcycling (mirrors Pic::calc_hybrid_dt_and_subcycle)
+# ---------------------------------------------------------------------------
+
+"""
+    calc_hybrid_dt_and_subcycle(sim::HybridSimulation; dt_override=-1.0) -> (dt_macro::Float64, n_sub::Int)
+
+Compute adaptive macro-timestep `dt_macro` from kinetic ion advection CFL and required
+Faraday subcycle count `n_sub` from whistler/Hall, resistive, and hyper-resistive stability
+limits (RK4 / SSPRK3 stability boundaries matching `PicHybrid.cpp`).
+"""
+function calc_hybrid_dt_and_subcycle(sim::HybridSimulation; dt_override::Float64 = -1.0)::Tuple{Float64, Int}
+    grid = sim.grid
+    cfg = sim.solver_cfg
+    itot = length(sim.species) + 1
+    cfl_real = cfg.use_rk4 ? 2.785 : 2.513
+    cfl_whistler = cfg.use_rk4 ? 2.785 : 1.732
+    safety = 0.85
+
+    max_reg_eta = isempty(cfg.regional_dissipation) ? 0.0 : maximum(rd -> rd.eta, cfg.regional_dissipation)
+    max_reg_etah = isempty(cfg.regional_dissipation) ? 0.0 : maximum(rd -> rd.eta_hyper, cfg.regional_dissipation)
+    max_eta = cfg.eta_resistivity + max_reg_eta
+    max_etah = cfg.eta_hyper + max_reg_etah
+
+    dt_macro = Inf
+    dt_sub = Inf
+
+    for lev in 0:(n_levels(grid) - 1)
+        dx = cell_size(grid, lev)
+        dx_min = grid.is_fake_2d ? min(dx[1], dx[2]) : min(dx[1], dx[2], dx[3])
+        inv_dx_max = 1.0 / dx_min
+
+        # 1. Max ion velocity (bulk + thermal)
+        u_max = cfg.fixed_umax > 0.0 ? cfg.fixed_umax : 0.0
+        b_max = 0.0
+        rho_min_obs = Inf
+        AMReX.each_fab(sim.center_B[lev + 1]) do mfi, vbx, arr_b
+            rx, ry, rz = AMReX.bounds(vbx)
+            @inbounds for k in rz, j in ry, i in rx
+                bm = sqrt(arr_b[i, j, k, 1]^2 + arr_b[i, j, k, 2]^2 + arr_b[i, j, k, 3]^2)
+                bm > b_max && (b_max = bm)
+            end
+        end
+        AMReX.each_fab(sim.node_plasma[itot][lev + 1]) do mfi, vbx, arr_m
+            rx, ry, rz = AMReX.bounds(vbx)
+            @inbounds for k in rz, j in ry, i in rx
+                rho = arr_m[i, j, k, iRho_]
+                if rho > 0.0
+                    rho_eff = max(rho, cfg.rho_min_ohm)
+                    rho_eff < rho_min_obs && (rho_min_obs = rho_eff)
+                    if cfg.fixed_umax <= 0.0
+                        ux = arr_m[i, j, k, iUx_]; uy = arr_m[i, j, k, iUy_]; uz = arr_m[i, j, k, iUz_]
+                        vth = sqrt(max(0.0, (arr_m[i, j, k, iPxx_] + arr_m[i, j, k, iPyy_] + arr_m[i, j, k, iPzz_]) / (3.0 * rho)))
+                        um = sqrt(ux * ux + uy * uy + uz * uz) + 3.0 * vth
+                        um > u_max && (u_max = um)
+                    end
+                end
+            end
+        end
+
+        if u_max > 1.0e-12
+            dt_macro = min(dt_macro, cfg.cfl * dx_min / u_max)
+        end
+
+        # 2. Whistler/Hall dispersion limit: ω_w ~ (π / dx)^2 * B / (4π ρ_eff)
+        if cfg.use_hall && b_max > 0.0 && isfinite(rho_min_obs)
+            k_nyq = π * inv_dx_max
+            omega_w = (b_max / (fourPI * rho_min_obs)) * k_nyq * k_nyq
+            if omega_w > 1.0e-12
+                dt_sub = min(dt_sub, safety * cfl_whistler / omega_w)
+            end
+        end
+
+        # 3. Resistive diffusion limit: ω_η ~ (η / 4π) * (2 / dx)^2 * ndim
+        if max_eta > 0.0
+            omega_eta = (max_eta * invFourPI) * 4.0 * grid.ndim * inv_dx_max^2
+            dt_sub = min(dt_sub, safety * cfl_real / omega_eta)
+        end
+
+        # 4. Hyper-resistive limit: ω_H ~ (η_H / 4π) * (2 / dx)^4 * ndim^2
+        if max_etah > 0.0
+            omega_h = (max_etah * invFourPI) * 16.0 * (grid.ndim^2) * inv_dx_max^4
+            dt_sub = min(dt_sub, safety * cfl_real / omega_h)
+        end
+    end
+
+    dt_use = dt_override > 0.0 ? dt_override : (isfinite(dt_macro) ? dt_macro : 0.01)
+    n_sub = isfinite(dt_sub) && dt_sub > 0.0 ? max(1, ceil(Int, dt_use / dt_sub)) : max(1, cfg.n_subcycle)
+    return (dt_use, n_sub)
 end
 
 """

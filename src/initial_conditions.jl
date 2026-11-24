@@ -732,3 +732,154 @@ function apply_initial_condition!(
     _init_fields!(sim; B_fn = B_fn, E_fn = E_fn)
     return ic
 end
+
+# ---------------------------------------------------------------------------
+# UniformStateIC & ShockTubeIC (mirrors #UNIFORMSTATE / #SHOCKTUBE / #SHOCKPOSITION)
+# ---------------------------------------------------------------------------
+
+"""
+    UniformStateIC(; B0=(0,0,1), u_bulk=(0,0,0), E0=nothing, density=1.0)
+
+Uniform background plasma & electromagnetic field initializer. If `E0 === nothing`, sets
+the ideal convective electric field `E0 = -u_bulk × B0`.
+"""
+Base.@kwdef struct UniformStateIC <: AbstractInitialCondition
+    B0::NTuple{3, Float64} = (0.0, 0.0, 1.0)
+    u_bulk::NTuple{3, Float64} = (0.0, 0.0, 0.0)
+    E0::Union{Nothing, NTuple{3, Float64}} = nothing
+    density::Float64 = 1.0
+end
+
+function ic_fields(ic::UniformStateIC, x::Float64, y::Float64, z::Float64)
+    B = ic.B0
+    E = if ic.E0 !== nothing
+        ic.E0
+    else
+        u = ic.u_bulk
+        (-(u[2] * B[3] - u[3] * B[2]), -(u[3] * B[1] - u[1] * B[3]), -(u[1] * B[2] - u[2] * B[1]))
+    end
+    return (E, B)
+end
+
+ic_density(ic::UniformStateIC, s::Int, cfg::SpeciesConfig, x::Float64, y::Float64, z::Float64) = ic.density
+ic_drift(ic::UniformStateIC, s::Int, cfg::SpeciesConfig, x::Float64, y::Float64, z::Float64) = ic.u_bulk
+
+"""
+    ShockTubeIC(; axis=1, shock_position=0.5, width=0.0,
+                  density_left=1.0, density_right=1.0,
+                  u_left=(0,0,0), u_right=(0,0,0),
+                  vth_scale_left=1.0, vth_scale_right=1.0,
+                  B_left=(0,0,1), B_right=(0,0,1))
+
+1D/2D/3D planar Riemann shock-tube initial condition across `x[axis] == shock_position`
+with optional smooth `tanh` transition `width`. Automatically sets convective `E = -u × B`.
+"""
+Base.@kwdef struct ShockTubeIC <: AbstractInitialCondition
+    axis::Int = 1
+    shock_position::Float64 = 0.5
+    width::Float64 = 0.0
+    density_left::Float64 = 1.0
+    density_right::Float64 = 1.0
+    u_left::NTuple{3, Float64} = (0.0, 0.0, 0.0)
+    u_right::NTuple{3, Float64} = (0.0, 0.0, 0.0)
+    vth_scale_left::Float64 = 1.0
+    vth_scale_right::Float64 = 1.0
+    B_left::NTuple{3, Float64} = (0.0, 0.0, 1.0)
+    B_right::NTuple{3, Float64} = (0.0, 0.0, 1.0)
+end
+
+@inline function _shock_alpha(ic::ShockTubeIC, x::Float64, y::Float64, z::Float64)::Float64
+    coord = ic.axis == 1 ? x : (ic.axis == 2 ? y : z)
+    s = coord - ic.shock_position
+    if ic.width <= 0.0
+        return s >= 0.0 ? 1.0 : 0.0
+    end
+    return 0.5 * (1.0 + tanh(s / ic.width))
+end
+
+function ic_fields(ic::ShockTubeIC, x::Float64, y::Float64, z::Float64)
+    a = _shock_alpha(ic, x, y, z)
+    om = 1.0 - a
+    B = (
+        om * ic.B_left[1] + a * ic.B_right[1],
+        om * ic.B_left[2] + a * ic.B_right[2],
+        om * ic.B_left[3] + a * ic.B_right[3],
+    )
+    u = (
+        om * ic.u_left[1] + a * ic.u_right[1],
+        om * ic.u_left[2] + a * ic.u_right[2],
+        om * ic.u_left[3] + a * ic.u_right[3],
+    )
+    E = (-(u[2] * B[3] - u[3] * B[2]), -(u[3] * B[1] - u[1] * B[3]), -(u[1] * B[2] - u[2] * B[1]))
+    return (E, B)
+end
+
+function ic_density(ic::ShockTubeIC, s::Int, cfg::SpeciesConfig, x::Float64, y::Float64, z::Float64)
+    a = _shock_alpha(ic, x, y, z)
+    return (1.0 - a) * ic.density_left + a * ic.density_right
+end
+
+function ic_drift(ic::ShockTubeIC, s::Int, cfg::SpeciesConfig, x::Float64, y::Float64, z::Float64)
+    a = _shock_alpha(ic, x, y, z)
+    om = 1.0 - a
+    return (
+        om * ic.u_left[1] + a * ic.u_right[1],
+        om * ic.u_left[2] + a * ic.u_right[2],
+        om * ic.u_left[3] + a * ic.u_right[3],
+    )
+end
+
+function ic_thermal_scale(ic::ShockTubeIC, s::Int, cfg::SpeciesConfig, x::Float64, y::Float64, z::Float64)
+    a = _shock_alpha(ic, x, y, z)
+    return sqrt(max(0.0, (1.0 - a) * ic.vth_scale_left^2 + a * ic.vth_scale_right^2))
+end
+
+"""
+    rankine_hugoniot_perp_shock(; n1=1.0, B1=1.0, T1=0.1, M_A=3.0, gamma=5/3,
+                                  shock_position=0.5, width=0.0, axis=1) -> ShockTubeIC
+
+Construct a stationary perpendicular MHD Rankine–Hugoniot shock in the shock rest frame
+(`B ⊥ n`, `u ∥ n`) with upstream density `n1`, magnetic field `B1`, temperature `T1` (`p1 = n1 * T1`),
+and upstream Alfvén Mach number `M_A = u1 / v_A1` (`v_A1 = B1 / sqrt(4π n1)`).
+"""
+function rankine_hugoniot_perp_shock(;
+        n1::Float64 = 1.0,
+        B1::Float64 = 1.0,
+        T1::Float64 = 0.1,
+        M_A::Float64 = 3.0,
+        gamma::Float64 = 5.0 / 3.0,
+        shock_position::Float64 = 0.5,
+        width::Float64 = 0.0,
+        axis::Int = 1
+    )::ShockTubeIC
+    va1 = B1 / sqrt(4.0 * π * n1)
+    u1 = M_A * va1
+    p1 = n1 * T1
+    beta1 = 8.0 * π * p1 / (B1 * B1)
+    # Solve quadratic for compression ratio r = n2/n1 = B2/B1 = u1/u2:
+    # 2(2 - γ) r^2 + [2 γ (β1 + 1) + (γ - 1) γ M_A^2] r - γ (γ + 1) M_A^2 = 0
+    A = 2.0 * (2.0 - gamma)
+    B = 2.0 * gamma * (beta1 + 1.0) + (gamma - 1.0) * gamma * M_A^2
+    C = -gamma * (gamma + 1.0) * M_A^2
+    r = (-B + sqrt(max(0.0, B * B - 4.0 * A * C))) / (2.0 * A)
+
+    n2 = r * n1
+    u2 = u1 / r
+    B2 = r * B1
+    # Momentum conservation: p2 + B2^2/(8π) + n2 u2^2 = p1 + B1^2/(8π) + n1 u1^2
+    p2 = p1 + (B1 * B1 - B2 * B2) / (8.0 * π) + n1 * u1 * u1 * (1.0 - 1.0 / r)
+    T2 = max(1.0e-12, p2 / n2)
+
+    uL = axis == 1 ? (u1, 0.0, 0.0) : (axis == 2 ? (0.0, u1, 0.0) : (0.0, 0.0, u1))
+    uR = axis == 1 ? (u2, 0.0, 0.0) : (axis == 2 ? (0.0, u2, 0.0) : (0.0, 0.0, u2))
+    BL = axis == 3 ? (B1, 0.0, 0.0) : (0.0, 0.0, B1)
+    BR = axis == 3 ? (B2, 0.0, 0.0) : (0.0, 0.0, B2)
+
+    return ShockTubeIC(
+        axis = axis, shock_position = shock_position, width = width,
+        density_left = n1, density_right = n2,
+        u_left = uL, u_right = uR,
+        vth_scale_left = 1.0, vth_scale_right = sqrt(T2 / max(T1, 1.0e-30)),
+        B_left = BL, B_right = BR
+    )
+end

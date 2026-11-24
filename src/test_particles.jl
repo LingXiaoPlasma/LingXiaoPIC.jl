@@ -340,3 +340,134 @@ function step_test_particles!(
     end
     return nothing
 end
+
+"""
+    init_test_particles_from_pic!(tracker::TestParticleTracker, sp::PicParticles, grid::FLEKSGrid;
+                                  region=nothing, stride=1, max_particles=typemax(Int)) -> Vector{Int64}
+
+Seed `tracker` directly from active macro-particles in `sp` (mirrors `#TPINITFROMPIC` / `#TPREGION`).
+Optional `region::AbstractGeoShape` filters positions, `stride` subsamples every `stride`-th
+matching particle, and `max_particles` caps the total inserted count.
+"""
+function init_test_particles_from_pic!(
+        tracker::TestParticleTracker, sp::PicParticles, grid::FLEKSGrid;
+        region::Union{Nothing, AbstractGeoShape} = nothing,
+        stride::Int = 1,
+        max_particles::Int = typemax(Int)
+    )::Vector{Int64}
+    stride >= 1 || throw(ArgumentError("stride must be >= 1"))
+    positions = NTuple{3, Float64}[]
+    velocities = NTuple{3, Float64}[]
+    weights = Float64[]
+    seen = 0
+
+    for lev in 0:(n_levels(grid) - 1)
+        AMReX.each_fab(grid.cell_status[lev + 1]) do mfi, vbx, _
+            gidx = Int(AMReX.grid_index(mfi))
+            tidx = Int(AMReX.local_tile_index(mfi))
+            np = Int(AMReX.tile_num_particles(sp.pc, Int32(lev), Int32(gidx), Int32(tidx)))
+            np == 0 && return
+            idv = AMReX.tile_idcpu_vec(sp.pc, lev, gidx, tidx)
+            pxv, pyv, pzv = AMReX.tile_pos_vecs(sp.pc, lev, gidx, tidx)
+            qpv = AMReX.tile_real_vec(sp.pc, lev, gidx, tidx, iqp_)
+            upv = AMReX.tile_real_vec(sp.pc, lev, gidx, tidx, iup_)
+            vpv = AMReX.tile_real_vec(sp.pc, lev, gidx, tidx, ivp_)
+            wpv = AMReX.tile_real_vec(sp.pc, lev, gidx, tidx, iwp_)
+            for p in 1:np
+                length(positions) >= max_particles && return
+                AMReX.is_valid_idcpu(idv[p]) || continue
+                x, y, z = pxv[p], pyv[p], pzv[p]
+                if region !== nothing && !contains_point(region, x, y, z)
+                    continue
+                end
+                seen += 1
+                if (seen - 1) % stride == 0
+                    push!(positions, (x, y, z))
+                    push!(velocities, (upv[p], vpv[p], wpv[p]))
+                    push!(weights, qpv[p])
+                end
+            end
+        end
+    end
+
+    return add_test_particles!(tracker, positions, velocities; weights = weights)
+end
+
+"""
+    save_test_particles(tracker::TestParticleTracker, filepath::AbstractString) -> String
+
+Save `tracker` trajectories and metadata (`time`, `step`, `charge`, `mass`, `relativistic`)
+to a plain-text CSV file (mirrors `#TPSAVE` / `#TPRESTART`).
+"""
+function save_test_particles(tracker::TestParticleTracker, filepath::AbstractString)::String
+    p = String(filepath)
+    if AMReX.mpi_rank() == 0
+        mkpath(dirname(abspath(p)))
+        open(p, "w") do io
+            println(io, "# time=$(repr(tracker.time)) step=$(tracker.step) charge=$(repr(tracker.charge)) mass=$(repr(tracker.mass)) relativistic=$(tracker.relativistic)")
+            println(io, "id,t,x,y,z,ux,uy,uz,mu")
+            for pid in sort!(collect(keys(tracker.trajectories)))
+                for st in tracker.trajectories[pid]
+                    @printf(io, "%d,%.15e,%.15e,%.15e,%.15e,%.15e,%.15e,%.15e,%.15e\n",
+                        pid, st.t, st.x, st.y, st.z, st.ux, st.uy, st.uz, st.mu)
+                end
+            end
+        end
+    end
+    return p
+end
+
+"""
+    load_test_particles!(tracker::TestParticleTracker, filepath::AbstractString) -> tracker
+
+Load test-particle trajectories saved by [`save_test_particles`](@ref) and re-insert each
+particle's latest state into `tracker.pc`.
+"""
+function load_test_particles!(tracker::TestParticleTracker, filepath::AbstractString)
+    isfile(filepath) || throw(ArgumentError("Test particle file not found: $filepath"))
+    empty!(tracker.trajectories)
+    for line in eachline(filepath)
+        s = strip(line)
+        isempty(s) && continue
+        if startswith(s, "#")
+            for tok in split(s[2:end])
+                kv = split(tok, '='; limit = 2)
+                length(kv) == 2 || continue
+                if kv[1] == "time"
+                    tracker.time = parse(Float64, kv[2])
+                elseif kv[1] == "step"
+                    tracker.step = parse(Int, kv[2])
+                end
+            end
+            continue
+        end
+        startswith(s, "id,") && continue
+        parts = split(s, ',')
+        length(parts) == 9 || continue
+        pid = parse(Int64, parts[1])
+        st = TestParticleState(
+            parse(Float64, parts[2]),
+            parse(Float64, parts[3]), parse(Float64, parts[4]), parse(Float64, parts[5]),
+            parse(Float64, parts[6]), parse(Float64, parts[7]), parse(Float64, parts[8]),
+            parse(Float64, parts[9])
+        )
+        push!(get!(Vector{TestParticleState}, tracker.trajectories, pid), st)
+    end
+
+    pids = sort!(collect(keys(tracker.trajectories)))
+    if !isempty(pids)
+        positions = NTuple{3, Float64}[]
+        velocities = NTuple{3, Float64}[]
+        for pid in pids
+            st = tracker.trajectories[pid][end]
+            push!(positions, (st.x, st.y, st.z))
+            push!(velocities, (st.ux, st.uy, st.uz))
+        end
+        old_rec = tracker.record_history
+        tracker.record_history = false
+        tracker.next_id = maximum(pids) + 1
+        add_test_particles!(tracker, positions, velocities)
+        tracker.record_history = old_rec
+    end
+    return tracker
+end

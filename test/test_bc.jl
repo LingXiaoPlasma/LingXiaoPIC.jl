@@ -214,4 +214,101 @@
             end
         end
     end
+
+    @testset "Absorbing Sponge Layer (BC_ABSORB)" begin
+        grid = FLEKSGrid(GridConfig(n_cells = (20, 4, 1), prob_lo = (0.0, 0.0, 0.0), prob_hi = (10.0, 2.0, 1.0), is_periodic = (false, true, true)))
+        fbc = FieldBCConfig(lo = (BC_OUTFLOW, BC_PERIODIC, BC_PERIODIC), hi = (BC_ABSORB, BC_PERIODIC, BC_PERIODIC))
+        acfg = AbsorbLayerConfig(thickness_hi = (2.0, 0.0, 0.0), sigma_max = 5.0, power = 2.0, B_ref = (1.0, 0.0, 0.0), E_ref = (0.0, 0.0, 0.0))
+        cB = allocate_cell_mf(grid, 0, 3; init_val = 0.0)
+        nE = allocate_node_mf(grid, 0, 3; init_val = 0.0)
+        AMReX.each_fab(cB) do mfi, vbx, arr
+            rx, ry, rz = AMReX.bounds(vbx)
+            for k in rz, j in ry, i in rx
+                arr[i, j, k, 1] = 1.0
+                arr[i, j, k, 2] = 0.5
+            end
+        end
+        apply_absorbing_layer!(grid, 0, cB, nE, fbc, acfg, 0.5)
+        AMReX.each_fab(cB) do mfi, vbx, arr
+            # Interior cell x < 8.0 untouched; sponge cell near x = 10.0 strongly damped toward 0
+            @test arr[5, 0, 0, 2] ≈ 0.5
+            @test arr[19, 0, 0, 2] < 0.15
+            @test arr[19, 0, 0, 1] ≈ 1.0
+        end
+    end
+
+    @testset "WaveWindow, WaveBoundaryManager & TurbulentInflow" begin
+        win = WaveWindow(direction = 1, lo = 2.0, hi = 8.0, taper_lo = 1.0, taper_hi = 1.0)
+        @test window_weight(win, (0.5, 0.0, 0.0)) == 0.0
+        @test window_weight(win, (5.0, 0.0, 0.0)) == 1.0
+        @test window_weight(win, (1.5, 0.0, 0.0)) ≈ 0.5 atol = 1e-12
+        w_mid, g_mid = window_weight_and_grad(win, (1.5, 0.0, 0.0))
+        @test w_mid ≈ 0.5 && g_mid[1] > 0.0
+
+        comp = WaveComponent(field = WAVE_FIELD_B, amplitude = 0.2, frequency = 2.0, wavelength = 4.0, pol = (0.0, 1.0, 0.0), profile = WAVE_PACKET, t_center = 1.0, t_width = 0.5)
+        mgr = WaveBoundaryManager(components = Dict((1, 1) => [comp]), window = win)
+        b_in = eval_wave_B(mgr, 1, 1, (5.0, 0.0, 0.0), 1.0)
+        b_out = eval_wave_B(mgr, 1, 1, (0.0, 0.0, 0.0), 1.0)
+        @test b_out == (0.0, 0.0, 0.0)
+        @test abs(b_in[2]) <= 0.2
+
+        ti = TurbulentInflow(n_mode = 32, lambda_min = 0.5, lambda_max = 4.0, dBrms_over_B0 = 0.2, b0 = (1.0, 0.0, 0.0), v0 = (2.0, 0.0, 0.0), polarization = :in_plane, is_fake_2d = true, seed = 42)
+        # Verify exact k ⋅ B = 0 for every mode
+        for m in 1:ti.n_mode
+            @test abs(ti.kx[m] * ti.Bx[m] + ti.ky[m] * ti.By[m] + ti.kz[m] * ti.Bz[m]) < 1e-13
+        end
+        # Verify spatial RMS matches target dBrms_over_B0 * |B0|
+        sum_b2 = 0.0
+        nsamp = 400
+        rng = MersenneTwister(123)
+        for _ in 1:nsamp
+            dB, _, _ = eval_turbulent_inflow(ti, (10.0 * rand(rng), 10.0 * rand(rng), 0.0), 0.3)
+            sum_b2 += dB[1]^2 + dB[2]^2 + dB[3]^2
+        end
+        @test isapprox(sqrt(sum_b2 / nsamp), 0.2; rtol = 0.25)
+    end
+
+    @testset "DiscontinuityBC (TD & RD)" begin
+        s1 = [DiscontinuitySpeciesState(density = 1.0, u_bulk = (2.0, 0.0, 0.0), vth = 0.1)]
+        s2 = [DiscontinuitySpeciesState(density = 1.5, u_bulk = (2.0, 0.5, 0.0), vth = 0.1)]
+        td = DiscontinuityBC(type = DISC_TD, normal = (1.0, 0.0, 0.0), width = 0.2, t_start = 0.0, d_min = 0.0, b1 = (0.0, 0.0, 1.0), b2 = (0.0, 0.0, -1.0), state1 = s1, state2 = s2)
+        @test td.vn ≈ 2.0
+        @test eval_disc_B(td, (5.0, 0.0, 0.0), 0.0)[3] ≈ 1.0 atol = 1e-4
+        @test eval_disc_B(td, (0.0, 0.0, 0.0), 2.0)[3] ≈ -1.0 atol = 1e-4
+
+        # Rotational discontinuity: constant |B_t| and Walén velocity jump
+        rd = DiscontinuityBC(type = DISC_RD, normal = (1.0, 0.0, 0.0), width = 0.5, t_start = 0.0, d_min = 0.0, b1 = (0.5, 1.0, 0.0), b2 = (0.5, 0.0, 1.0), state1 = s1, state2 = s1, walen_sign = 1.0)
+        b_mid = eval_disc_B(rd, (rd.vn * 1.0, 0.0, 0.0), 1.0)
+        @test b_mid[1] ≈ 0.5 atol = 1e-12
+        @test sqrt(b_mid[2]^2 + b_mid[3]^2) ≈ 1.0 atol = 1e-12
+        u_mid = eval_disc_u_bulk(rd, (rd.vn * 1.0, 0.0, 0.0), 1.0)
+        fac = 1.0 / sqrt(4.0 * π * 1.0)
+        @test u_mid[2] ≈ s1[1].u_bulk[2] + fac * (b_mid[2] - 1.0) atol = 1e-12
+        @test u_mid[3] ≈ s1[1].u_bulk[3] + fac * (b_mid[3] - 0.0) atol = 1e-12
+    end
+
+    @testset "Particle Flux Inflow (PBC_INFLOW) & Open Replenishment (PBC_OPEN)" begin
+        # Exact flux sampler mean check for supersonic flow
+        rng = MersenneTwister(555)
+        u_in = 3.0; vth = 0.5
+        samps = [sample_drifting_maxwellian_flux(u_in, vth, rng) for _ in 1:4000]
+        @test all(>(0.0), samps)
+        # For supersonic u_in >> vth, E[v] ≈ u_in + vth^2 / u_in
+        @test isapprox(sum(samps) / length(samps), u_in + vth^2 / u_in; rtol = 0.05)
+
+        grid = FLEKSGrid(GridConfig(n_cells = (8, 4, 1), prob_lo = (0.0, 0.0, 0.0), prob_hi = (4.0, 2.0, 1.0), is_periodic = (false, true, true)))
+        pbc = ParticleBCConfig(lo = (PBC_INFLOW, PBC_PERIODIC, PBC_PERIODIC), hi = (PBC_OUTFLOW, PBC_PERIODIC, PBC_PERIODIC))
+        sp = PicParticles(grid, SpeciesConfig(name = "ion", ppc = (4, 4, 1), density = 1.0, u_bulk = (2.0, 0.0, 0.0), u_th = (0.1, 0.1, 0.1)), 1)
+        icfg = InflowBCConfig(lo = ([InflowSpeciesState(density = 1.0, u_bulk = (2.0, 0.0, 0.0), u_th = (0.1, 0.1, 0.1))], nothing, nothing))
+        n_inj = inject_inflow_particles!(sp, grid, pbc, icfg, 0.1; rng = MersenneTwister(101))
+        @test n_inj > 0
+
+        # Open boundary replenishment
+        pbc_open = ParticleBCConfig(lo = (PBC_OPEN, PBC_PERIODIC, PBC_PERIODIC), hi = (PBC_OPEN, PBC_PERIODIC, PBC_PERIODIC))
+        sim = HybridSimulation(grid, [SpeciesConfig(name = "ion", ppc = (4, 4, 1), density = 1.0, u_th = (0.5, 0.5, 0.5))]; part_bc = pbc_open)
+        init_particles_maxwellian!(sim.species[1], grid; rng = MersenneTwister(202))
+        sum_all_species_moments!(sim)
+        n_open = inject_open_particles!(sim.species[1], grid, pbc_open, sim.node_plasma[1][1], 0.1; rng = MersenneTwister(203))
+        @test n_open > 0
+    end
 end

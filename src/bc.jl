@@ -36,7 +36,9 @@ to cell-centered magnetic field `center_B`.
 """
 function apply_center_B_bc!(
         grid::FLEKSGrid, lev::Int, center_B::AMReX.JlMultiFab, bc::FieldBCConfig;
-        time::Float64 = 0.0
+        time::Float64 = 0.0,
+        wave_bc::Union{Nothing, WaveBoundaryManager} = nothing,
+        disc_bc::Union{Nothing, DiscontinuityBC} = nothing
     )
     geom = geometry(grid, lev)
     AMReX.fill_boundary!(center_B, geom)
@@ -47,6 +49,8 @@ function apply_center_B_bc!(
         dlo = (first(rx_dom), first(ry_dom), first(rz_dom))
         dhi = (last(rx_dom), last(ry_dom), last(rz_dom))
         max_d = grid.is_fake_2d ? 2 : 3
+        plo = prob_lo(grid, lev)
+        dx = cell_size(grid, lev)
 
         AMReX.each_fab(center_B) do mfi, vbx, arr
             frx, fry, frz = axes(arr)[1:3]
@@ -64,7 +68,7 @@ function apply_center_B_bc!(
                                 i_edge = d == 1 ? dlo[1] : i
                                 j_edge = d == 2 ? dlo[2] : j
                                 k_edge = d == 3 ? dlo[3] : k
-                                if btype_lo == BC_OUTFLOW
+                                if btype_lo == BC_OUTFLOW || btype_lo == BC_ABSORB || btype_lo == BC_VACUUM
                                     for c in 1:3
                                         arr[i, j, k, c] = arr[i_edge, j_edge, k_edge, c]
                                     end
@@ -74,16 +78,26 @@ function apply_center_B_bc!(
                                         arr[i, j, k, c] = sgn * arr[i_mir, j_mir, k_mir, c]
                                     end
                                 elseif btype_lo == BC_FIXED || btype_lo == BC_INFLOW
-                                    fval = bc.fixed_B_lo[d]
-                                    arr[i, j, k, 1] = fval[1]
-                                    arr[i, j, k, 2] = fval[2]
-                                    arr[i, j, k, 3] = fval[3]
+                                    pos = (plo[1] + (i + 0.5) * dx[1], plo[2] + (j + 0.5) * dx[2], grid.is_fake_2d ? 0.0 : plo[3] + (k + 0.5) * dx[3])
+                                    fval = (btype_lo == BC_INFLOW && disc_bc !== nothing) ? eval_disc_B(disc_bc, pos, time) : bc.fixed_B_lo[d]
+                                    dB = (btype_lo == BC_INFLOW && wave_bc !== nothing) ? eval_wave_B(wave_bc, d, 1, pos, time) : (0.0, 0.0, 0.0)
+                                    arr[i, j, k, 1] = fval[1] + dB[1]
+                                    arr[i, j, k, 2] = fval[2] + dB[2]
+                                    arr[i, j, k, 3] = fval[3] + dB[3]
                                 elseif btype_lo == BC_WAVE
                                     fval = bc.fixed_B_lo[d]
-                                    ph = bc.wave_freq * time
-                                    arr[i, j, k, 1] = fval[1] + bc.wave_amp[1] * cos(ph)
-                                    arr[i, j, k, 2] = fval[2] + bc.wave_amp[2] * cos(ph)
-                                    arr[i, j, k, 3] = fval[3] + bc.wave_amp[3] * bc.wave_pol * sin(ph)
+                                    if wave_bc !== nothing
+                                        pos = (plo[1] + (i + 0.5) * dx[1], plo[2] + (j + 0.5) * dx[2], grid.is_fake_2d ? 0.0 : plo[3] + (k + 0.5) * dx[3])
+                                        dB = eval_wave_B(wave_bc, d, 1, pos, time)
+                                        arr[i, j, k, 1] = fval[1] + dB[1]
+                                        arr[i, j, k, 2] = fval[2] + dB[2]
+                                        arr[i, j, k, 3] = fval[3] + dB[3]
+                                    else
+                                        ph = bc.wave_freq * time
+                                        arr[i, j, k, 1] = fval[1] + bc.wave_amp[1] * cos(ph)
+                                        arr[i, j, k, 2] = fval[2] + bc.wave_amp[2] * cos(ph)
+                                        arr[i, j, k, 3] = fval[3] + bc.wave_amp[3] * bc.wave_pol * sin(ph)
+                                    end
                                 end
                             end
                         end
@@ -100,7 +114,7 @@ function apply_center_B_bc!(
                                 i_edge = d == 1 ? dhi[1] : i
                                 j_edge = d == 2 ? dhi[2] : j
                                 k_edge = d == 3 ? dhi[3] : k
-                                if btype_hi == BC_OUTFLOW
+                                if btype_hi == BC_OUTFLOW || btype_hi == BC_ABSORB || btype_hi == BC_VACUUM
                                     for c in 1:3
                                         arr[i, j, k, c] = arr[i_edge, j_edge, k_edge, c]
                                     end
@@ -110,16 +124,26 @@ function apply_center_B_bc!(
                                         arr[i, j, k, c] = sgn * arr[i_mir, j_mir, k_mir, c]
                                     end
                                 elseif btype_hi == BC_FIXED || btype_hi == BC_INFLOW
-                                    fval = bc.fixed_B_hi[d]
-                                    arr[i, j, k, 1] = fval[1]
-                                    arr[i, j, k, 2] = fval[2]
-                                    arr[i, j, k, 3] = fval[3]
+                                    pos = (plo[1] + (i + 0.5) * dx[1], plo[2] + (j + 0.5) * dx[2], grid.is_fake_2d ? 0.0 : plo[3] + (k + 0.5) * dx[3])
+                                    fval = (btype_hi == BC_INFLOW && disc_bc !== nothing) ? eval_disc_B(disc_bc, pos, time) : bc.fixed_B_hi[d]
+                                    dB = (btype_hi == BC_INFLOW && wave_bc !== nothing) ? eval_wave_B(wave_bc, d, 2, pos, time) : (0.0, 0.0, 0.0)
+                                    arr[i, j, k, 1] = fval[1] + dB[1]
+                                    arr[i, j, k, 2] = fval[2] + dB[2]
+                                    arr[i, j, k, 3] = fval[3] + dB[3]
                                 elseif btype_hi == BC_WAVE
                                     fval = bc.fixed_B_hi[d]
-                                    ph = bc.wave_freq * time
-                                    arr[i, j, k, 1] = fval[1] + bc.wave_amp[1] * cos(ph)
-                                    arr[i, j, k, 2] = fval[2] + bc.wave_amp[2] * cos(ph)
-                                    arr[i, j, k, 3] = fval[3] + bc.wave_amp[3] * bc.wave_pol * sin(ph)
+                                    if wave_bc !== nothing
+                                        pos = (plo[1] + (i + 0.5) * dx[1], plo[2] + (j + 0.5) * dx[2], grid.is_fake_2d ? 0.0 : plo[3] + (k + 0.5) * dx[3])
+                                        dB = eval_wave_B(wave_bc, d, 2, pos, time)
+                                        arr[i, j, k, 1] = fval[1] + dB[1]
+                                        arr[i, j, k, 2] = fval[2] + dB[2]
+                                        arr[i, j, k, 3] = fval[3] + dB[3]
+                                    else
+                                        ph = bc.wave_freq * time
+                                        arr[i, j, k, 1] = fval[1] + bc.wave_amp[1] * cos(ph)
+                                        arr[i, j, k, 2] = fval[2] + bc.wave_amp[2] * cos(ph)
+                                        arr[i, j, k, 3] = fval[3] + bc.wave_amp[3] * bc.wave_pol * sin(ph)
+                                    end
                                 end
                             end
                         end
@@ -339,7 +363,10 @@ Apply boundary conditions to node-centered electric field `node_E` (`CONDUCTING`
 `OUTFLOW`: zero gradient, `FIXED`/`INFLOW`: prescribed `E`).
 """
 function apply_node_E_bc!(
-        grid::FLEKSGrid, lev::Int, node_E::AMReX.JlMultiFab, bc::FieldBCConfig
+        grid::FLEKSGrid, lev::Int, node_E::AMReX.JlMultiFab, bc::FieldBCConfig;
+        time::Float64 = 0.0,
+        wave_bc::Union{Nothing, WaveBoundaryManager} = nothing,
+        disc_bc::Union{Nothing, DiscontinuityBC} = nothing
     )
     geom = geometry(grid, lev)
     AMReX.fill_boundary!(node_E, geom)
@@ -350,6 +377,8 @@ function apply_node_E_bc!(
         dlo = (first(rx_dom), first(ry_dom), first(rz_dom))
         dhi = (last(rx_dom) + 1, last(ry_dom) + 1, last(rz_dom) + 1)
         max_d = grid.is_fake_2d ? 2 : 3
+        plo = prob_lo(grid, lev)
+        dx = cell_size(grid, lev)
 
         AMReX.each_fab(node_E) do mfi, vbx, arr
             frx, fry, frz = axes(arr)[1:3]
@@ -363,7 +392,7 @@ function apply_node_E_bc!(
                                 i_edge = d == 1 ? dlo[1] : i
                                 j_edge = d == 2 ? dlo[2] : j
                                 k_edge = d == 3 ? dlo[3] : k
-                                if btype_lo == BC_OUTFLOW
+                                if btype_lo == BC_OUTFLOW || btype_lo == BC_ABSORB || btype_lo == BC_VACUUM
                                     if idx_d < dlo[d]
                                         for c in 1:3
                                             arr[i, j, k, c] = arr[i_edge, j_edge, k_edge, c]
@@ -377,11 +406,13 @@ function apply_node_E_bc!(
                                             arr[i, j, k, c] = arr[i_edge, j_edge, k_edge, c]
                                         end
                                     end
-                                elseif btype_lo == BC_FIXED || btype_lo == BC_INFLOW
-                                    fval = bc.fixed_E_lo[d]
-                                    arr[i, j, k, 1] = fval[1]
-                                    arr[i, j, k, 2] = fval[2]
-                                    arr[i, j, k, 3] = fval[3]
+                                elseif btype_lo == BC_FIXED || btype_lo == BC_INFLOW || btype_lo == BC_WAVE
+                                    pos = (plo[1] + i * dx[1], plo[2] + j * dx[2], grid.is_fake_2d ? 0.0 : plo[3] + k * dx[3])
+                                    fval = (btype_lo == BC_INFLOW && disc_bc !== nothing) ? eval_disc_E(disc_bc, pos, time) : bc.fixed_E_lo[d]
+                                    dE = ((btype_lo == BC_INFLOW || btype_lo == BC_WAVE) && wave_bc !== nothing) ? eval_wave_E(wave_bc, d, 1, pos, time) : (0.0, 0.0, 0.0)
+                                    arr[i, j, k, 1] = fval[1] + dE[1]
+                                    arr[i, j, k, 2] = fval[2] + dE[2]
+                                    arr[i, j, k, 3] = fval[3] + dE[3]
                                 end
                             end
                         end
@@ -395,7 +426,7 @@ function apply_node_E_bc!(
                                 i_edge = d == 1 ? dhi[1] : i
                                 j_edge = d == 2 ? dhi[2] : j
                                 k_edge = d == 3 ? dhi[3] : k
-                                if btype_hi == BC_OUTFLOW
+                                if btype_hi == BC_OUTFLOW || btype_hi == BC_ABSORB || btype_hi == BC_VACUUM
                                     if idx_d > dhi[d]
                                         for c in 1:3
                                             arr[i, j, k, c] = arr[i_edge, j_edge, k_edge, c]
@@ -409,11 +440,13 @@ function apply_node_E_bc!(
                                             arr[i, j, k, c] = arr[i_edge, j_edge, k_edge, c]
                                         end
                                     end
-                                elseif btype_hi == BC_FIXED || btype_hi == BC_INFLOW
-                                    fval = bc.fixed_E_hi[d]
-                                    arr[i, j, k, 1] = fval[1]
-                                    arr[i, j, k, 2] = fval[2]
-                                    arr[i, j, k, 3] = fval[3]
+                                elseif btype_hi == BC_FIXED || btype_hi == BC_INFLOW || btype_hi == BC_WAVE
+                                    pos = (plo[1] + i * dx[1], plo[2] + j * dx[2], grid.is_fake_2d ? 0.0 : plo[3] + k * dx[3])
+                                    fval = (btype_hi == BC_INFLOW && disc_bc !== nothing) ? eval_disc_E(disc_bc, pos, time) : bc.fixed_E_hi[d]
+                                    dE = ((btype_hi == BC_INFLOW || btype_hi == BC_WAVE) && wave_bc !== nothing) ? eval_wave_E(wave_bc, d, 2, pos, time) : (0.0, 0.0, 0.0)
+                                    arr[i, j, k, 1] = fval[1] + dE[1]
+                                    arr[i, j, k, 2] = fval[2] + dE[2]
+                                    arr[i, j, k, 3] = fval[3] + dE[3]
                                 end
                             end
                         end
@@ -666,4 +699,427 @@ to particle `p`. Marks `idcpu[p]` invalid if absorbed/exited.
         end
     end
     return nothing
+end
+
+# ---------------------------------------------------------------------------
+# Absorbing Sponge Layer (mirrors Pic::apply_absorbing_wall / #ABSORB)
+# ---------------------------------------------------------------------------
+
+@inline function _absorb_sigma(
+        pos::NTuple{3, Float64}, plo::NTuple{3, Float64}, phi::NTuple{3, Float64},
+        bc::FieldBCConfig, cfg::AbsorbLayerConfig, is_fake_2d::Bool
+    )::Float64
+    sigma = 0.0
+    max_d = is_fake_2d ? 2 : 3
+    for d in 1:max_d
+        if bc.lo[d] == BC_ABSORB && cfg.thickness_lo[d] > 0.0
+            dist_in = pos[d] - plo[d]
+            if dist_in < cfg.thickness_lo[d]
+                s = clamp(1.0 - dist_in / cfg.thickness_lo[d], 0.0, 1.0)
+                sigma += cfg.sigma_max * s^cfg.power
+            end
+        end
+        if bc.hi[d] == BC_ABSORB && cfg.thickness_hi[d] > 0.0
+            dist_in = phi[d] - pos[d]
+            if dist_in < cfg.thickness_hi[d]
+                s = clamp(1.0 - dist_in / cfg.thickness_hi[d], 0.0, 1.0)
+                sigma += cfg.sigma_max * s^cfg.power
+            end
+        end
+    end
+    return sigma
+end
+
+"""
+    apply_absorbing_layer!(grid::FLEKSGrid, lev::Int, center_B, node_E, bc::FieldBCConfig,
+                           cfg::AbsorbLayerConfig, dt::Float64)
+
+Smoothly relax electromagnetic perturbations `(B - B_ref, E - E_ref)` inside `BC_ABSORB`
+sponge layers using `exp(-sigma(x) * dt)`.
+"""
+function apply_absorbing_layer!(
+        grid::FLEKSGrid, lev::Int,
+        center_B::AMReX.JlMultiFab, node_E::AMReX.JlMultiFab,
+        bc::FieldBCConfig, cfg::AbsorbLayerConfig, dt::Float64
+    )
+    cfg.sigma_max <= 0.0 && return nothing
+    plo = prob_lo(grid, lev)
+    phi = prob_hi(grid, lev)
+    dx = cell_size(grid, lev)
+    is_fake_2d = grid.is_fake_2d
+    Bref = cfg.B_ref
+    Eref = cfg.E_ref
+
+    AMReX.each_fab(center_B) do mfi, vbx, arr
+        rx, ry, rz = AMReX.bounds(vbx)
+        @inbounds for k in rz, j in ry, i in rx
+            pos = (plo[1] + (i + 0.5) * dx[1], plo[2] + (j + 0.5) * dx[2], is_fake_2d ? 0.0 : plo[3] + (k + 0.5) * dx[3])
+            sig = _absorb_sigma(pos, plo, phi, bc, cfg, is_fake_2d)
+            if sig > 0.0
+                fac = exp(-sig * dt)
+                arr[i, j, k, 1] = Bref[1] + (arr[i, j, k, 1] - Bref[1]) * fac
+                arr[i, j, k, 2] = Bref[2] + (arr[i, j, k, 2] - Bref[2]) * fac
+                arr[i, j, k, 3] = Bref[3] + (arr[i, j, k, 3] - Bref[3]) * fac
+            end
+        end
+    end
+
+    AMReX.each_fab(node_E) do mfi, vbx, arr
+        rx, ry, rz = AMReX.bounds(vbx)
+        @inbounds for k in rz, j in ry, i in rx
+            pos = (plo[1] + i * dx[1], plo[2] + j * dx[2], is_fake_2d ? 0.0 : plo[3] + k * dx[3])
+            sig = _absorb_sigma(pos, plo, phi, bc, cfg, is_fake_2d)
+            if sig > 0.0
+                fac = exp(-sig * dt)
+                arr[i, j, k, 1] = Eref[1] + (arr[i, j, k, 1] - Eref[1]) * fac
+                arr[i, j, k, 2] = Eref[2] + (arr[i, j, k, 2] - Eref[2]) * fac
+                arr[i, j, k, 3] = Eref[3] + (arr[i, j, k, 3] - Eref[3]) * fac
+            end
+        end
+    end
+    return nothing
+end
+
+# ---------------------------------------------------------------------------
+# Flux-Weighted Particle Inflow & Open-Boundary Replenishment (ParticlesBC.cpp)
+# ---------------------------------------------------------------------------
+
+@inline function _erfc_approx(x::Float64)::Float64
+    # Abramowitz & Stegun 7.1.26 (max error 1.5e-7) — avoids SpecialFunctions dep
+    ax = abs(x)
+    t = 1.0 / (1.0 + 0.3275911 * ax)
+    poly = t * (0.254829592 + t * (-0.284496736 + t * (1.421413741 + t * (-1.453152027 + t * 1.061405429))))
+    r = poly * exp(-ax * ax)
+    return x >= 0.0 ? r : (2.0 - r)
+end
+
+"""
+    drifting_maxwellian_inward_flux(n::Float64, u_in::Float64, vth::Float64) -> Float64
+
+Exact one-sided inward particle number flux `Γ_in = ∫_0^∞ v f(v) dv` for a 1D Maxwellian
+with density `n`, inward bulk speed `u_in`, and thermal velocity `vth = sqrt(kT/m)`.
+"""
+@inline function drifting_maxwellian_inward_flux(n::Float64, u_in::Float64, vth::Float64)::Float64
+    n <= 0.0 && return 0.0
+    if vth <= 1.0e-30
+        return u_in > 0.0 ? n * u_in : 0.0
+    end
+    s = u_in / (sqrt(2.0) * vth)
+    return n * (0.5 * u_in * _erfc_approx(-s) + (vth / sqrt(2.0 * π)) * exp(-s * s))
+end
+
+"""
+    sample_drifting_maxwellian_flux(u_in::Float64, vth::Float64, rng::AbstractRNG) -> Float64
+
+Sample inward normal velocity `v > 0` from the flux distribution `p(v) ∝ v * exp(-(v - u_in)^2 / (2 vth^2))`
+using exact mixture / rejection sampling (Garcia & Wagner 2006 / FLEKS `ParticlesBC.cpp`).
+"""
+function sample_drifting_maxwellian_flux(u_in::Float64, vth::Float64, rng::AbstractRNG)::Float64
+    if vth <= 1.0e-30
+        return max(0.0, u_in)
+    end
+    # Exact mixture decomposition for u_in >= 0:
+    # v * N(u_in, vth^2) = u_in * N(u_in, vth^2) + (v - u_in) * N(u_in, vth^2)
+    if u_in >= 0.0
+        w_ray = vth / sqrt(2.0 * π)
+        w_gauss = u_in
+        p_ray = w_ray / (w_ray + w_gauss)
+        for _ in 1:64
+            if rand(rng) < p_ray
+                v = u_in + vth * sqrt(-2.0 * log(max(1.0e-30, rand(rng))))
+                return v
+            else
+                v = u_in + vth * randn(rng)
+                v > 0.0 && return v
+            end
+        end
+        return max(1.0e-12 * vth, u_in)
+    else
+        # Subsonic/backflow tail u_in < 0: shifted Rayleigh rejection
+        a = -u_in / vth
+        for _ in 1:128
+            z = sqrt(a * a - 2.0 * log(max(1.0e-30, rand(rng))))
+            if rand(rng) * z <= (z - a)
+                return (z - a) * vth
+            end
+        end
+        return vth * 0.1
+    end
+end
+
+"""
+    inject_inflow_particles!(sp, grid::FLEKSGrid, pbc::ParticleBCConfig,
+                             inflow_cfg::InflowBCConfig, dt::Float64;
+                             time=0.0, disc_bc=nothing, wave_bc=nothing, rng=Random.default_rng()) -> Int
+
+Inject macro-particles across all `PBC_INFLOW` faces on level 0 according to the exact
+drifting-Maxwellian inward flux `Γ_in * A_face * dt`, with fractional entry advance
+`x = x_face ± v_n * U(0,1) * dt`. Returns total injected particle count.
+"""
+function inject_inflow_particles!(
+        sp, grid::FLEKSGrid, pbc::ParticleBCConfig,
+        inflow_cfg::InflowBCConfig, dt::Float64;
+        time::Float64 = 0.0,
+        disc_bc::Union{Nothing, DiscontinuityBC} = nothing,
+        wave_bc::Union{Nothing, WaveBoundaryManager} = nothing,
+        rng::AbstractRNG = Random.default_rng()
+    )::Int
+    dt <= 0.0 && return 0
+    lev = 0
+    geom = geometry(grid, lev)
+    dom = AMReX.domain(geom)
+    rx_dom, ry_dom, rz_dom = AMReX.bounds(dom)
+    dlo = (first(rx_dom), first(ry_dom), first(rz_dom))
+    dhi = (last(rx_dom), last(ry_dom), last(rz_dom))
+    plo = prob_lo(grid, lev)
+    phi = prob_hi(grid, lev)
+    dx = cell_size(grid, lev)
+    vol_cell = cell_volume(grid, lev)
+    is_fake_2d = grid.is_fake_2d
+    max_d = is_fake_2d ? 2 : 3
+    my_rank = Int(AMReX.mpi_rank())
+    ppc_tot = max(1, sp.config.ppc[1] * sp.config.ppc[2] * (is_fake_2d ? 1 : sp.config.ppc[3]))
+    q_sign = sp.config.charge >= 0.0 ? 1.0 : -1.0
+    q_abs = abs(sp.config.charge == 0.0 ? 1.0 : sp.config.charge)
+    sp_idx = sp.species_id
+    n_added_total = 0
+
+    AMReX.each_fab(grid.cell_status[lev + 1]) do mfi, vbx, _
+        rx, ry, rz = AMReX.bounds(vbx)
+        gidx = Int(AMReX.grid_index(mfi))
+        tidx = Int(AMReX.local_tile_index(mfi))
+
+        new_x = Float64[]; new_y = Float64[]; new_z = Float64[]
+        new_u = Float64[]; new_v = Float64[]; new_w = Float64[]
+        new_q = Float64[]
+
+        for d in 1:max_d, side in 1:2
+            btype = side == 1 ? pbc.lo[d] : pbc.hi[d]
+            btype == PBC_INFLOW || continue
+            states = side == 1 ? inflow_cfg.lo[d] : inflow_cfg.hi[d]
+            (states === nothing || sp_idx > length(states)) && continue
+            st = states[sp_idx]
+
+            # Check if this FAB touches the domain face
+            face_idx = side == 1 ? dlo[d] : dhi[d]
+            r_d = d == 1 ? rx : (d == 2 ? ry : rz)
+            (face_idx in r_d) || continue
+
+            area_face = vol_cell / dx[d]
+            sgn_in = side == 1 ? 1.0 : -1.0
+            face_coord = side == 1 ? plo[d] : phi[d]
+
+            ir = d == 1 ? (face_idx:face_idx) : rx
+            jr = d == 2 ? (face_idx:face_idx) : ry
+            kr = d == 3 ? (face_idx:face_idx) : rz
+
+            for k in kr, j in jr, i in ir
+                xc = d == 1 ? face_coord : plo[1] + (i + 0.5) * dx[1]
+                yc = d == 2 ? face_coord : plo[2] + (j + 0.5) * dx[2]
+                zc = is_fake_2d ? 0.0 : (d == 3 ? face_coord : plo[3] + (k + 0.5) * dx[3])
+                pos = (xc, yc, zc)
+
+                n_loc = st.density
+                u_loc = st.u_bulk
+                vth_loc = st.u_th
+                if disc_bc !== nothing && sp_idx <= length(disc_bc.state1)
+                    n_d, u_d, vt_d = eval_disc_species(disc_bc, sp_idx, pos, time)
+                    n_loc = n_d
+                    u_loc = u_d
+                    vth_loc = (vt_d, vt_d, vt_d)
+                end
+                if wave_bc !== nothing
+                    dv = eval_wave_velocity_kick(wave_bc, d, side, sp_idx, pos, time)
+                    u_loc = (u_loc[1] + dv[1], u_loc[2] + dv[2], u_loc[3] + dv[3])
+                end
+
+                u_in = sgn_in * u_loc[d]
+                flux = drifting_maxwellian_inward_flux(n_loc, u_in, vth_loc[d])
+                flux <= 0.0 && continue
+
+                w_macro = (n_loc * vol_cell) / ppc_tot
+                w_macro <= 0.0 && continue
+                expected_np = (flux * area_face * dt) / (n_loc * vol_cell / ppc_tot)
+                np_inject = floor(Int, expected_np) + (rand(rng) < (expected_np - floor(expected_np)) ? 1 : 0)
+                qp_val = q_sign * q_abs * w_macro
+
+                for _ in 1:np_inject
+                    vn = sample_drifting_maxwellian_flux(u_in, vth_loc[d], rng)
+                    frac = rand(rng)
+                    dist = min(vn * frac * dt, 0.999 * dx[d])
+
+                    px = d == 1 ? clamp(face_coord + sgn_in * dist, plo[1], prevfloat(phi[1])) : (plo[1] + (i + rand(rng)) * dx[1])
+                    py = d == 2 ? clamp(face_coord + sgn_in * dist, plo[2], prevfloat(phi[2])) : (plo[2] + (j + rand(rng)) * dx[2])
+                    pz = is_fake_2d ? 0.0 : (d == 3 ? clamp(face_coord + sgn_in * dist, plo[3], prevfloat(phi[3])) : (plo[3] + (k + rand(rng)) * dx[3]))
+
+                    ux = d == 1 ? (sgn_in * vn) : (u_loc[1] + vth_loc[1] * randn(rng))
+                    uy = d == 2 ? (sgn_in * vn) : (u_loc[2] + vth_loc[2] * randn(rng))
+                    uz = d == 3 ? (sgn_in * vn) : (u_loc[3] + vth_loc[3] * randn(rng))
+
+                    push!(new_x, px); push!(new_y, py); push!(new_z, pz)
+                    push!(new_u, ux); push!(new_v, uy); push!(new_w, uz)
+                    push!(new_q, qp_val)
+                end
+            end
+        end
+
+        n_add = length(new_x)
+        if n_add > 0
+            AMReX.ensure_tile!(sp.pc, Int32(lev), Int32(gidx), Int32(tidx))
+            old_np = Int(AMReX.tile_num_particles(sp.pc, Int32(lev), Int32(gidx), Int32(tidx)))
+            AMReX.resize_tile!(sp.pc, Int32(lev), Int32(gidx), Int32(tidx), old_np + n_add)
+            idv = AMReX.tile_idcpu_vec(sp.pc, lev, gidx, tidx)
+            pxv, pyv, pzv = AMReX.tile_pos_vecs(sp.pc, lev, gidx, tidx)
+            qpv = AMReX.tile_real_vec(sp.pc, lev, gidx, tidx, iqp_)
+            upv = AMReX.tile_real_vec(sp.pc, lev, gidx, tidx, iup_)
+            vpv = AMReX.tile_real_vec(sp.pc, lev, gidx, tidx, ivp_)
+            wpv = AMReX.tile_real_vec(sp.pc, lev, gidx, tidx, iwp_)
+            supv = AMReX.tile_int_vec(sp.pc, lev, gidx, tidx, isupID_)
+            @inbounds for m in 1:n_add
+                dst = old_np + m
+                idv[dst] = AMReX.pack_idcpu(sp.next_id, my_rank)
+                sp.next_id += 1
+                pxv[dst] = new_x[m]; pyv[dst] = new_y[m]; pzv[dst] = new_z[m]
+                qpv[dst] = new_q[m]
+                upv[dst] = new_u[m]; vpv[dst] = new_v[m]; wpv[dst] = new_w[m]
+                supv[dst] = Int32(sp_idx)
+            end
+            n_added_total += n_add
+        end
+    end
+
+    if n_added_total > 0
+        AMReX.redistribute!(sp.pc)
+    end
+    return n_added_total
+end
+
+"""
+    inject_open_particles!(sp, grid::FLEKSGrid, pbc::ParticleBCConfig,
+                           node_plasma_sp::AMReX.JlMultiFab, dt::Float64;
+                           rng=Random.default_rng()) -> Int
+
+Replenish incoming thermal flux across `PBC_OPEN` faces using local boundary-cell moments
+from `node_plasma_sp` (mirrors `Particles::inject_flux_at_open_faces`).
+"""
+function inject_open_particles!(
+        sp, grid::FLEKSGrid, pbc::ParticleBCConfig,
+        node_plasma_sp::AMReX.JlMultiFab, dt::Float64;
+        rng::AbstractRNG = Random.default_rng()
+    )::Int
+    dt <= 0.0 && return 0
+    lev = 0
+    geom = geometry(grid, lev)
+    dom = AMReX.domain(geom)
+    rx_dom, ry_dom, rz_dom = AMReX.bounds(dom)
+    dlo = (first(rx_dom), first(ry_dom), first(rz_dom))
+    dhi = (last(rx_dom), last(ry_dom), last(rz_dom))
+    plo = prob_lo(grid, lev)
+    phi = prob_hi(grid, lev)
+    dx = cell_size(grid, lev)
+    vol_cell = cell_volume(grid, lev)
+    is_fake_2d = grid.is_fake_2d
+    max_d = is_fake_2d ? 2 : 3
+    my_rank = Int(AMReX.mpi_rank())
+    ppc_tot = max(1, sp.config.ppc[1] * sp.config.ppc[2] * (is_fake_2d ? 1 : sp.config.ppc[3]))
+    q_sign = sp.config.charge >= 0.0 ? 1.0 : -1.0
+    q_abs = abs(sp.config.charge == 0.0 ? 1.0 : sp.config.charge)
+    sp_idx = sp.species_id
+    n_added_total = 0
+
+    AMReX.each_fab(grid.cell_status[lev + 1]) do mfi, vbx, _
+        rx, ry, rz = AMReX.bounds(vbx)
+        gidx = Int(AMReX.grid_index(mfi))
+        tidx = Int(AMReX.local_tile_index(mfi))
+        arr_m = AMReX.array4(node_plasma_sp, mfi)
+
+        new_x = Float64[]; new_y = Float64[]; new_z = Float64[]
+        new_u = Float64[]; new_v = Float64[]; new_w = Float64[]
+        new_q = Float64[]
+
+        for d in 1:max_d, side in 1:2
+            btype = side == 1 ? pbc.lo[d] : pbc.hi[d]
+            btype == PBC_OPEN || continue
+            face_idx = side == 1 ? dlo[d] : dhi[d]
+            r_d = d == 1 ? rx : (d == 2 ? ry : rz)
+            (face_idx in r_d) || continue
+
+            area_face = vol_cell / dx[d]
+            sgn_in = side == 1 ? 1.0 : -1.0
+            face_coord = side == 1 ? plo[d] : phi[d]
+            ir = d == 1 ? (face_idx:face_idx) : rx
+            jr = d == 2 ? (face_idx:face_idx) : ry
+            kr = d == 3 ? (face_idx:face_idx) : rz
+
+            for k in kr, j in jr, i in ir
+                # Read local plasma state from adjacent interior node
+                in_i = d == 1 ? (side == 1 ? i + 1 : i) : i
+                in_j = d == 2 ? (side == 1 ? j + 1 : j) : j
+                in_k = is_fake_2d ? k : (d == 3 ? (side == 1 ? k + 1 : k) : k)
+                rho = abs(arr_m[in_i, in_j, in_k, iRho_])
+                rho <= 1.0e-12 && continue
+                n_loc = rho / max(sp.config.mass, 1.0e-30)
+                ux0 = arr_m[in_i, in_j, in_k, iUx_]
+                uy0 = arr_m[in_i, in_j, in_k, iUy_]
+                uz0 = arr_m[in_i, in_j, in_k, iUz_]
+                u_loc = (ux0, uy0, uz0)
+                vtx = sqrt(max(1.0e-12, arr_m[in_i, in_j, in_k, iPxx_] / rho))
+                vty = sqrt(max(1.0e-12, arr_m[in_i, in_j, in_k, iPyy_] / rho))
+                vtz = sqrt(max(1.0e-12, arr_m[in_i, in_j, in_k, iPzz_] / rho))
+                vth_loc = (vtx, vty, vtz)
+
+                u_in = sgn_in * u_loc[d]
+                flux = drifting_maxwellian_inward_flux(n_loc, u_in, vth_loc[d])
+                flux <= 0.0 && continue
+
+                w_macro = (n_loc * vol_cell) / ppc_tot
+                expected_np = (flux * area_face * dt) / w_macro
+                np_inject = floor(Int, expected_np) + (rand(rng) < (expected_np - floor(expected_np)) ? 1 : 0)
+                qp_val = q_sign * q_abs * w_macro
+
+                for _ in 1:np_inject
+                    vn = sample_drifting_maxwellian_flux(u_in, vth_loc[d], rng)
+                    dist = min(vn * rand(rng) * dt, 0.999 * dx[d])
+                    px = d == 1 ? clamp(face_coord + sgn_in * dist, plo[1], prevfloat(phi[1])) : (plo[1] + (i + rand(rng)) * dx[1])
+                    py = d == 2 ? clamp(face_coord + sgn_in * dist, plo[2], prevfloat(phi[2])) : (plo[2] + (j + rand(rng)) * dx[2])
+                    pz = is_fake_2d ? 0.0 : (d == 3 ? clamp(face_coord + sgn_in * dist, plo[3], prevfloat(phi[3])) : (plo[3] + (k + rand(rng)) * dx[3]))
+                    ux = d == 1 ? (sgn_in * vn) : (u_loc[1] + vth_loc[1] * randn(rng))
+                    uy = d == 2 ? (sgn_in * vn) : (u_loc[2] + vth_loc[2] * randn(rng))
+                    uz = d == 3 ? (sgn_in * vn) : (u_loc[3] + vth_loc[3] * randn(rng))
+                    push!(new_x, px); push!(new_y, py); push!(new_z, pz)
+                    push!(new_u, ux); push!(new_v, uy); push!(new_w, uz)
+                    push!(new_q, qp_val)
+                end
+            end
+        end
+
+        n_add = length(new_x)
+        if n_add > 0
+            AMReX.ensure_tile!(sp.pc, Int32(lev), Int32(gidx), Int32(tidx))
+            old_np = Int(AMReX.tile_num_particles(sp.pc, Int32(lev), Int32(gidx), Int32(tidx)))
+            AMReX.resize_tile!(sp.pc, Int32(lev), Int32(gidx), Int32(tidx), old_np + n_add)
+            idv = AMReX.tile_idcpu_vec(sp.pc, lev, gidx, tidx)
+            pxv, pyv, pzv = AMReX.tile_pos_vecs(sp.pc, lev, gidx, tidx)
+            qpv = AMReX.tile_real_vec(sp.pc, lev, gidx, tidx, iqp_)
+            upv = AMReX.tile_real_vec(sp.pc, lev, gidx, tidx, iup_)
+            vpv = AMReX.tile_real_vec(sp.pc, lev, gidx, tidx, ivp_)
+            wpv = AMReX.tile_real_vec(sp.pc, lev, gidx, tidx, iwp_)
+            supv = AMReX.tile_int_vec(sp.pc, lev, gidx, tidx, isupID_)
+            @inbounds for m in 1:n_add
+                dst = old_np + m
+                idv[dst] = AMReX.pack_idcpu(sp.next_id, my_rank)
+                sp.next_id += 1
+                pxv[dst] = new_x[m]; pyv[dst] = new_y[m]; pzv[dst] = new_z[m]
+                qpv[dst] = new_q[m]
+                upv[dst] = new_u[m]; vpv[dst] = new_v[m]; wpv[dst] = new_w[m]
+                supv[dst] = Int32(sp_idx)
+            end
+            n_added_total += n_add
+        end
+    end
+
+    if n_added_total > 0
+        AMReX.redistribute!(sp.pc)
+    end
+    return n_added_total
 end
