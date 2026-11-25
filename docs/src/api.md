@@ -51,7 +51,7 @@ plasma_frequency
 ## Grid, Shapes & B-Spline Weights
 
 ```@docs
-FLEKSGrid
+PICGrid
 find_node_interpolation_cic
 bspline_weights_1d
 ```

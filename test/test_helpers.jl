@@ -1,4 +1,4 @@
-# Shared in-memory diagnostics and physics validators for FLEKS.jl tests
+# Shared in-memory diagnostics and physics validators for LingXiaoPIC.jl tests
 # (Ported from C++ FLEKS tests/_shared/validators.py, hybrid.py, and hyper_resistivity/validate.py)
 
 struct EnergyLogEntry
@@ -128,13 +128,13 @@ function fit_exponential_decay(
 end
 
 """
-    measure_transverse_fourier_mode(grid::FLEKSGrid, mf_B::AMReX.JlMultiFab, k_wave::Real; lev::Int=0) -> ComplexF64
+    measure_transverse_fourier_mode(grid::PICGrid, mf_B::AMReX.JlMultiFab, k_wave::Real; lev::Int=0) -> ComplexF64
 
 Compute the complex spatial Fourier coefficient `<(By + i Bz) * exp(-i k_wave * x)>` across all
 owned cells on level `lev`.
 """
 function measure_transverse_fourier_mode(
-        grid::FLEKSGrid, mf_B::AMReX.JlMultiFab, k_wave::Real; lev::Int = 0
+        grid::PICGrid, mf_B::AMReX.JlMultiFab, k_wave::Real; lev::Int = 0
     )::ComplexF64
     plo = prob_lo(grid, lev)
     dx = cell_size(grid, lev)
@@ -158,7 +158,7 @@ function measure_transverse_fourier_mode(
     return n_owned > 0 ? (acc / n_owned) : ComplexF64(0.0, 0.0)
 end
 
-measure_transverse_fourier_mode(mf_B::AMReX.JlMultiFab, grid::FLEKSGrid, k_wave::Real; lev::Int = 0) =
+measure_transverse_fourier_mode(mf_B::AMReX.JlMultiFab, grid::PICGrid, k_wave::Real; lev::Int = 0) =
     measure_transverse_fourier_mode(grid, mf_B, k_wave; lev = lev)
 
 """
@@ -186,12 +186,12 @@ function measure_phase_frequency(
 end
 
 """
-    max_node_div_B(mf_B::AMReX.JlMultiFab, grid::FLEKSGrid; lev::Int=0) -> Float64
+    max_node_div_B(mf_B::AMReX.JlMultiFab, grid::PICGrid; lev::Int=0) -> Float64
 
 Compute `max |div_center_to_node(B)|` on owned interior nodes of level `lev`.
 """
 function max_node_div_B(
-        mf_B::AMReX.JlMultiFab, grid::FLEKSGrid; lev::Int = 0
+        mf_B::AMReX.JlMultiFab, grid::PICGrid; lev::Int = 0
     )::Float64
     nDivB = allocate_node_mf(grid, lev, 1)
     div_center_to_node!(mf_B, nDivB, inv_cell_size(grid, lev); is_fake_2d = grid.is_fake_2d)
@@ -210,15 +210,15 @@ function max_node_div_B(
     return max_d
 end
 
-max_node_div_B(grid::FLEKSGrid, center_B::AbstractVector{<:AMReX.JlMultiFab}; lev::Int = 0) =
+max_node_div_B(grid::PICGrid, center_B::AbstractVector{<:AMReX.JlMultiFab}; lev::Int = 0) =
     max_node_div_B(center_B[lev + 1], grid; lev = lev)
 
 """
-    total_particle_invariants(sp::PicParticles, grid::FLEKSGrid) -> (mass, px, py, pz, ke)
+    total_particle_invariants(sp::PicParticles, grid::PICGrid) -> (mass, px, py, pz, ke)
 
 Compute total mass weight `mass`, momentum `(px, py, pz)`, and kinetic energy `ke` across all levels.
 """
-function total_particle_invariants(sp::PicParticles, grid::FLEKSGrid)
+function total_particle_invariants(sp::PicParticles, grid::PICGrid)
     Q = 0.0
     Px, Py, Pz = 0.0, 0.0, 0.0
     K = 0.0
@@ -246,7 +246,7 @@ function total_particle_invariants(sp::PicParticles, grid::FLEKSGrid)
     return (mass = Q, px = Px, py = Py, pz = Pz, ke = K)
 end
 
-function total_particle_invariants(species::AbstractVector{PicParticles}, grid::FLEKSGrid)
+function total_particle_invariants(species::AbstractVector{PicParticles}, grid::PICGrid)
     Q = 0.0
     Px, Py, Pz = 0.0, 0.0, 0.0
     K = 0.0

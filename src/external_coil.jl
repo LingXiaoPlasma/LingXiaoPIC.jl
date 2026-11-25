@@ -423,14 +423,14 @@ end
     first(eval_coil_BE(field, x, y, z, t))
 
 """
-    populate_coil_fields!(grid::FLEKSGrid, field::ExternalCoilField,
+    populate_coil_fields!(grid::PICGrid, field::ExternalCoilField,
                           center_B_ext, node_B_ext, node_E_ext, t::Float64=0.0)
 
 Populate cell-centered `center_B_ext` and node-centered `node_B_ext`, `node_E_ext`
 `MultiFab` vectors across all AMR levels at time `t`.
 """
 function populate_coil_fields!(
-        grid::FLEKSGrid, field::ExternalCoilField,
+        grid::PICGrid, field::ExternalCoilField,
         center_B_ext::AbstractVector{<:AMReX.JlMultiFab},
         node_B_ext::AbstractVector{<:AMReX.JlMultiFab},
         node_E_ext::AbstractVector{<:AMReX.JlMultiFab},

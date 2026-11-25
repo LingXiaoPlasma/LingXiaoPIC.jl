@@ -27,7 +27,7 @@
             B_fn = (x, y, z) -> (1.0, 0.02 * cos(k * x), -0.02 * sin(k * x))
 
             # Reference run: 6 continuous steps
-            g_ref = FLEKSGrid(grid_cfg)
+            g_ref = PICGrid(grid_cfg)
             sim_ref = HybridSimulation(g_ref, [sp_cfg]; solver_cfg = scfg)
             init_particles_maxwellian!(sim_ref.species[1], g_ref; rng = MersenneTwister(1234))
             init_hybrid_fields!(sim_ref; B_fn = B_fn)
@@ -36,7 +36,7 @@
             end
 
             # Split run: 3 steps -> checkpoint -> reload -> 3 steps
-            g1 = FLEKSGrid(grid_cfg)
+            g1 = PICGrid(grid_cfg)
             sim1 = HybridSimulation(g1, [sp_cfg]; solver_cfg = scfg)
             init_particles_maxwellian!(sim1.species[1], g1; rng = MersenneTwister(1234))
             init_hybrid_fields!(sim1; B_fn = B_fn)
@@ -64,7 +64,7 @@
                 r1 = read(io, Int32)
                 @test r1 == 500
                 headline = String(read(io, 500))
-                @test startswith(headline, "FLEKS.jl")
+                @test startswith(headline, "LingXiaoPIC.jl")
                 @test read(io, Int32) == 500
 
                 r2 = read(io, Int32)
@@ -102,7 +102,7 @@
             save_checkpoint!(sim1, chk_dir)
             @test isfile(joinpath(chk_dir, "Header"))
 
-            g2 = FLEKSGrid(grid_cfg)
+            g2 = PICGrid(grid_cfg)
             sim2 = HybridSimulation(g2, [sp_cfg]; solver_cfg = scfg)
             load_checkpoint!(sim2, chk_dir)
             @test sim2.step == 3
@@ -130,7 +130,7 @@
             sp_e = SpeciesConfig(name = "ele", charge = -1.0, mass = 1.0, ppc = (2, 2, 1), density = 1.0, u_th = (0.05, 0.05, 0.05))
 
             # Implicit PIC round-trip
-            g_imp = FLEKSGrid(grid_cfg)
+            g_imp = PICGrid(grid_cfg)
             sim_imp = ImplicitPICSimulation(g_imp, [sp_i, sp_e])
             init_particles_maxwellian!(sim_imp.species[1], g_imp; rng = MersenneTwister(11))
             init_particles_maxwellian!(sim_imp.species[2], g_imp; rng = MersenneTwister(22))
@@ -139,14 +139,14 @@
 
             chk_imp = joinpath(tmpdir, "chk_imp")
             save_checkpoint!(sim_imp, chk_imp)
-            g_imp2 = FLEKSGrid(grid_cfg)
+            g_imp2 = PICGrid(grid_cfg)
             sim_imp2 = ImplicitPICSimulation(g_imp2, [sp_i, sp_e])
             load_checkpoint!(sim_imp2, chk_imp)
             @test sim_imp2.step == 1
             @test calc_B_energy(g_imp2, sim_imp2.center_B) ≈ calc_B_energy(g_imp, sim_imp.center_B) rtol = 1e-13
 
             # Explicit PIC + SimulationController
-            g_exp = FLEKSGrid(grid_cfg)
+            g_exp = PICGrid(grid_cfg)
             sim_exp = ExplicitPICSimulation(g_exp, [sp_i, sp_e])
             init_particles_maxwellian!(sim_exp.species[1], g_exp; rng = MersenneTwister(33))
             init_particles_maxwellian!(sim_exp.species[2], g_exp; rng = MersenneTwister(44))
@@ -168,7 +168,7 @@
     @testset "TestParticleTracker PIC Init & Save/Load" begin
         mktempdir() do tmpdir
             grid_cfg = GridConfig(n_cells = (8, 4, 1), prob_lo = (0.0, 0.0, 0.0), prob_hi = (2.0, 1.0, 1.0), is_periodic = (true, true, true))
-            grid = FLEKSGrid(grid_cfg)
+            grid = PICGrid(grid_cfg)
             sp = PicParticles(grid, SpeciesConfig(name = "ion", ppc = (2, 2, 1), density = 1.0, u_th = (0.01, 0.01, 0.01)), 1)
             init_particles_maxwellian!(sp, grid; rng = MersenneTwister(77))
 

@@ -2,7 +2,7 @@
 
 ## Multi-Level Adaptive Mesh Refinement
 
-`FLEKSGrid` supports static and dynamic multi-level block-structured meshes (`max_level >= 1`). Refined patches are specified via geometric shapes (`BoxShape`, `SphereShape`, `ShellShape`, `ParaboloidShape`) passed to `FLEKSGrid(cfg; refine_shapes=...)`.
+`PICGrid` supports static and dynamic multi-level block-structured meshes (`max_level >= 1`). Refined patches are specified via geometric shapes (`BoxShape`, `SphereShape`, `ShellShape`, `ParaboloidShape`) passed to `PICGrid(cfg; refine_shapes=...)`.
 
 ### Multi-Level Field Synchronization (`sync_amr_fields!`)
 
@@ -15,7 +15,7 @@
 
 ## Dynamic Particle Splitting & Merging
 
-In multi-scale or multi-level PIC simulations, macro-particle counts per cell can become either depleted (causing statistical noise) or overly dense (increasing memory and compute cost). `FLEKS.jl` provides cell-wise particle resampling in `src/split_merge.jl` configured by [`SplitMergeConfig`](@ref):
+In multi-scale or multi-level PIC simulations, macro-particle counts per cell can become either depleted (causing statistical noise) or overly dense (increasing memory and compute cost). `LingXiaoPIC.jl` provides cell-wise particle resampling in `src/split_merge.jl` configured by [`SplitMergeConfig`](@ref):
 
 ### 1. Octree Particle Splitting (`split_particles!`)
 

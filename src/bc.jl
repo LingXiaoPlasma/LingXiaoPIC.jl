@@ -29,13 +29,13 @@ function apply_fake2d_k_clamp!(mf::AMReX.JlMultiFab, is_fake_2d::Bool)
 end
 
 """
-    apply_center_B_bc!(grid::FLEKSGrid, lev::Int, center_B::AMReX.JlMultiFab, bc::FieldBCConfig)
+    apply_center_B_bc!(grid::PICGrid, lev::Int, center_B::AMReX.JlMultiFab, bc::FieldBCConfig)
 
 Fill periodic/internal ghost cells and apply physical boundary conditions (`OUTFLOW`, `CONDUCTING`, `FIXED`)
 to cell-centered magnetic field `center_B`.
 """
 function apply_center_B_bc!(
-        grid::FLEKSGrid, lev::Int, center_B::AMReX.JlMultiFab, bc::FieldBCConfig;
+        grid::PICGrid, lev::Int, center_B::AMReX.JlMultiFab, bc::FieldBCConfig;
         time::Float64 = 0.0,
         wave_bc::Union{Nothing, WaveBoundaryManager} = nothing,
         disc_bc::Union{Nothing, DiscontinuityBC} = nothing
@@ -195,10 +195,10 @@ function apply_center_B_bc!(
 end
 
 """
-    apply_node_B_bc!(grid::FLEKSGrid, lev::Int, node_B::AMReX.JlMultiFab, bc::FieldBCConfig)
+    apply_node_B_bc!(grid::PICGrid, lev::Int, node_B::AMReX.JlMultiFab, bc::FieldBCConfig)
 """
 function apply_node_B_bc!(
-        grid::FLEKSGrid, lev::Int, node_B::AMReX.JlMultiFab, bc::FieldBCConfig;
+        grid::PICGrid, lev::Int, node_B::AMReX.JlMultiFab, bc::FieldBCConfig;
         b0::Union{Nothing, IntrinsicB0Fields} = nothing
     )
     geom = geometry(grid, lev)
@@ -325,7 +325,7 @@ surface shell nodes (`is_body && !is_body_interior`) remove the normal component
 so that ``\mathbf B_\text{tot}\cdot\hat{\mathbf n} = 0`` there.
 """
 function project_conducting_body_B!(
-        grid::FLEKSGrid, lev::Int, node_B::AMReX.JlMultiFab, node_B0::AMReX.JlMultiFab
+        grid::PICGrid, lev::Int, node_B::AMReX.JlMultiFab, node_B0::AMReX.JlMultiFab
     )
     ns_mf = grid.node_status[lev + 1]
     plo = prob_lo(grid, lev)
@@ -357,13 +357,13 @@ function project_conducting_body_B!(
 end
 
 """
-    apply_node_E_bc!(grid::FLEKSGrid, lev::Int, node_E::AMReX.JlMultiFab, bc::FieldBCConfig)
+    apply_node_E_bc!(grid::PICGrid, lev::Int, node_E::AMReX.JlMultiFab, bc::FieldBCConfig)
 
 Apply boundary conditions to node-centered electric field `node_E` (`CONDUCTING`: zero tangential `E` on wall,
 `OUTFLOW`: zero gradient, `FIXED`/`INFLOW`: prescribed `E`).
 """
 function apply_node_E_bc!(
-        grid::FLEKSGrid, lev::Int, node_E::AMReX.JlMultiFab, bc::FieldBCConfig;
+        grid::PICGrid, lev::Int, node_E::AMReX.JlMultiFab, bc::FieldBCConfig;
         time::Float64 = 0.0,
         wave_bc::Union{Nothing, WaveBoundaryManager} = nothing,
         disc_bc::Union{Nothing, DiscontinuityBC} = nothing
@@ -497,11 +497,11 @@ function apply_node_E_bc!(
 end
 
 """
-    apply_pe_zero_gradient_bc!(grid::FLEKSGrid, lev::Int, pe_mf::AMReX.JlMultiFab)
+    apply_pe_zero_gradient_bc!(grid::PICGrid, lev::Int, pe_mf::AMReX.JlMultiFab)
 
 Zero-gradient (Neumann / foextrap) boundary condition across non-periodic domain faces for scalar `Pe`.
 """
-function apply_pe_zero_gradient_bc!(grid::FLEKSGrid, lev::Int, pe_mf::AMReX.JlMultiFab)
+function apply_pe_zero_gradient_bc!(grid::PICGrid, lev::Int, pe_mf::AMReX.JlMultiFab)
     geom = geometry(grid, lev)
     AMReX.fill_boundary!(pe_mf, geom)
 
@@ -542,12 +542,12 @@ function apply_pe_zero_gradient_bc!(grid::FLEKSGrid, lev::Int, pe_mf::AMReX.JlMu
 end
 
 """
-    fold_wall_ghost_nodes!(grid::FLEKSGrid, lev::Int, node_mf::AMReX.JlMultiFab, pbc::ParticleBCConfig)
+    fold_wall_ghost_nodes!(grid::PICGrid, lev::Int, node_mf::AMReX.JlMultiFab, pbc::ParticleBCConfig)
 
 Fold particle moments/current deposited into ghost nodes across reflecting/absorbing walls back into the domain.
 """
 function fold_wall_ghost_nodes!(
-        grid::FLEKSGrid, lev::Int, node_mf::AMReX.JlMultiFab, pbc::ParticleBCConfig
+        grid::PICGrid, lev::Int, node_mf::AMReX.JlMultiFab, pbc::ParticleBCConfig
     )
     if all(grid.config.is_periodic)
         return nothing
@@ -731,14 +731,14 @@ end
 end
 
 """
-    apply_absorbing_layer!(grid::FLEKSGrid, lev::Int, center_B, node_E, bc::FieldBCConfig,
+    apply_absorbing_layer!(grid::PICGrid, lev::Int, center_B, node_E, bc::FieldBCConfig,
                            cfg::AbsorbLayerConfig, dt::Float64)
 
 Smoothly relax electromagnetic perturbations `(B - B_ref, E - E_ref)` inside `BC_ABSORB`
 sponge layers using `exp(-sigma(x) * dt)`.
 """
 function apply_absorbing_layer!(
-        grid::FLEKSGrid, lev::Int,
+        grid::PICGrid, lev::Int,
         center_B::AMReX.JlMultiFab, node_E::AMReX.JlMultiFab,
         bc::FieldBCConfig, cfg::AbsorbLayerConfig, dt::Float64
     )
@@ -848,7 +848,7 @@ function sample_drifting_maxwellian_flux(u_in::Float64, vth::Float64, rng::Abstr
 end
 
 """
-    inject_inflow_particles!(sp, grid::FLEKSGrid, pbc::ParticleBCConfig,
+    inject_inflow_particles!(sp, grid::PICGrid, pbc::ParticleBCConfig,
                              inflow_cfg::InflowBCConfig, dt::Float64;
                              time=0.0, disc_bc=nothing, wave_bc=nothing, rng=Random.default_rng()) -> Int
 
@@ -857,7 +857,7 @@ drifting-Maxwellian inward flux `Γ_in * A_face * dt`, with fractional entry adv
 `x = x_face ± v_n * U(0,1) * dt`. Returns total injected particle count.
 """
 function inject_inflow_particles!(
-        sp, grid::FLEKSGrid, pbc::ParticleBCConfig,
+        sp, grid::PICGrid, pbc::ParticleBCConfig,
         inflow_cfg::InflowBCConfig, dt::Float64;
         time::Float64 = 0.0,
         disc_bc::Union{Nothing, DiscontinuityBC} = nothing,
@@ -995,7 +995,7 @@ function inject_inflow_particles!(
 end
 
 """
-    inject_open_particles!(sp, grid::FLEKSGrid, pbc::ParticleBCConfig,
+    inject_open_particles!(sp, grid::PICGrid, pbc::ParticleBCConfig,
                            node_plasma_sp::AMReX.JlMultiFab, dt::Float64;
                            rng=Random.default_rng()) -> Int
 
@@ -1003,7 +1003,7 @@ Replenish incoming thermal flux across `PBC_OPEN` faces using local boundary-cel
 from `node_plasma_sp` (mirrors `Particles::inject_flux_at_open_faces`).
 """
 function inject_open_particles!(
-        sp, grid::FLEKSGrid, pbc::ParticleBCConfig,
+        sp, grid::PICGrid, pbc::ParticleBCConfig,
         node_plasma_sp::AMReX.JlMultiFab, dt::Float64;
         rng::AbstractRNG = Random.default_rng()
     )::Int

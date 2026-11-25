@@ -4,7 +4,7 @@ using LinearAlgebra
 using OffsetArrays
 using TimerOutputs
 using AMReX
-using FLEKS
+using LingXiaoPIC
 using Unitful
 
 include("test_helpers.jl")
@@ -55,7 +55,7 @@ end
 const (TEST_FILTERS, INCLUDE_EXPENSIVE) = parse_test_args(ARGS)
 
 try
-    @testset "FLEKS.jl Modular & Ported Physics Test Suite" begin
+    @testset "LingXiaoPIC.jl Modular & Ported Physics Test Suite" begin
         for (suite_name, filename, aliases) in TEST_SUITES
             if should_run_suite(suite_name, aliases, TEST_FILTERS)
                 if suite_name != "hygiene_perf" && !AMReX.amrex_initialized()

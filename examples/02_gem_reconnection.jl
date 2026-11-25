@@ -1,6 +1,6 @@
 # # Magnetic Reconnection & Preset Initial Conditions (`GemIC`)
 #
-# This demo showcases **FLEKS.jl**'s preset initial condition framework (`src/initial_conditions.jl`)
+# This demo showcases **LingXiaoPIC.jl**'s preset initial condition framework (`src/initial_conditions.jl`)
 # and simulates a 2D **Geospace Environmental Modeling (GEM) / Double Harris current sheet** in
 # the Hybrid-PIC solver (`HybridSimulation`).
 #
@@ -20,7 +20,7 @@
 # ```
 
 using AMReX
-using FLEKS
+using LingXiaoPIC
 using Unitful
 using CairoMakie
 using UniformStreamlines
@@ -31,7 +31,7 @@ using Random
 
 # ## 1. Physical vs Normalized Unit Construction
 #
-# In `FLEKS.jl`, any preset initial condition can be specified directly in SI/space-plasma
+# In `LingXiaoPIC.jl`, any preset initial condition can be specified directly in SI/space-plasma
 # units (`nT`, `km`, `cm^-3`, `keV`) and converted once into normalized Gaussian code units:
 
 us_phys = PhysicalUnits(; L = 100u"km", c = 3000u"km/s")
@@ -43,7 +43,7 @@ ic_phys = GemIC(us_phys; b0 = 20u"nT", lambda = 500u"km", n_b = 0.2u"cm^-3", T_t
 
 # ## 2. Double Harris Sheet Equilibrium & Pressure Balance
 #
-# In `FLEKS.jl` Gaussian code units ($\nabla\times\mathbf{B} = 4\pi\mathbf{J}$, $P_{\text{mag}} = B^2 / 8\pi$),
+# In `LingXiaoPIC.jl` Gaussian code units ($\nabla\times\mathbf{B} = 4\pi\mathbf{J}$, $P_{\text{mag}} = B^2 / 8\pi$),
 # a reference field $B_0 = 1.0$ and density $n_0 = 1.0$ give an ion gyrofrequency $\Omega_{ci} = 1.0$,
 # an ion gyroperiod $T_{ci} = 2\pi / \Omega_{ci} \approx 6.283$, and an ion inertial length
 # $d_i = 1 / \sqrt{4\pi} \approx 0.2821$ code units.
@@ -64,7 +64,7 @@ Te = T_tot - Ti
 
 Lx = 16.0 * di
 Ly = 16.0 * di
-grid = FLEKSGrid(
+grid = PICGrid(
     GridConfig(
         n_cells = (64, 64, 1),
         prob_lo = (-0.5 * Lx, -0.5 * Ly, 0.0),
@@ -123,11 +123,11 @@ ric = apply_initial_condition!(sim, gem_ic; rng = MersenneTwister(2026));
 # (without perturbation) to verify exact pressure balance $P_{\text{mag}}(y) + P_{\text{th}}(y) = \text{const}$:
 
 ic_eq = resolve_ic(GemIC(nu; b0 = B0, lambda = 0.5 * di, n_b = nb, T_total = T_tot, variant = :double), grid)
-geom_eq = FLEKS._gem_geom(ic_eq)
+geom_eq = LingXiaoPIC._gem_geom(ic_eq)
 y_prof = range(-0.5 * Ly, 0.5 * Ly; length = 240)
 y_prof_di = collect(y_prof) ./ di
-n_prof = [FLEKS.gem_density(ic_eq, geom_eq, y) for y in y_prof]
-bx_prof = [last(FLEKS.ic_fields(ic_eq, 0.0, y, 0.0))[1] for y in y_prof]
+n_prof = [LingXiaoPIC.gem_density(ic_eq, geom_eq, y) for y in y_prof]
+bx_prof = [last(LingXiaoPIC.ic_fields(ic_eq, 0.0, y, 0.0))[1] for y in y_prof]
 p_th_prof = n_prof .* T_tot
 p_mag_prof = (bx_prof .^ 2) ./ (8π)
 p_tot_prof = p_th_prof .+ p_mag_prof

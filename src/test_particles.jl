@@ -18,13 +18,13 @@ struct TestParticleState
 end
 
 """
-    TestParticleTracker(grid::FLEKSGrid; charge=1.0, mass=1.0, relativistic=false, pbc=ParticleBCConfig(), record_history=true)
+    TestParticleTracker(grid::PICGrid; charge=1.0, mass=1.0, relativistic=false, pbc=ParticleBCConfig(), record_history=true)
 
 Test particle tracer advancing ensembles of charged particles in prescribed analytical or
 interpolated `MultiFab` electromagnetic fields using non-relativistic or relativistic Boris pushers.
 """
 mutable struct TestParticleTracker
-    grid::FLEKSGrid
+    grid::PICGrid
     charge::Float64
     mass::Float64
     qom::Float64
@@ -40,7 +40,7 @@ mutable struct TestParticleTracker
 end
 
 function TestParticleTracker(
-        grid::FLEKSGrid;
+        grid::PICGrid;
         charge::Float64 = 1.0,
         mass::Float64 = 1.0,
         relativistic::Bool = false,
@@ -52,7 +52,7 @@ function TestParticleTracker(
     return TestParticleTracker(
         grid, charge, mass, qom, relativistic, pbc, pc,
         Int64(1), record_history, Dict{Int64, Vector{TestParticleState}}(),
-        0.0, 0, TimerOutput("FLEKS TestParticles")
+        0.0, 0, TimerOutput("LingXiaoPIC TestParticles")
     )
 end
 
@@ -342,7 +342,7 @@ function step_test_particles!(
 end
 
 """
-    init_test_particles_from_pic!(tracker::TestParticleTracker, sp::PicParticles, grid::FLEKSGrid;
+    init_test_particles_from_pic!(tracker::TestParticleTracker, sp::PicParticles, grid::PICGrid;
                                   region=nothing, stride=1, max_particles=typemax(Int)) -> Vector{Int64}
 
 Seed `tracker` directly from active macro-particles in `sp` (mirrors `#TPINITFROMPIC` / `#TPREGION`).
@@ -350,7 +350,7 @@ Optional `region::AbstractGeoShape` filters positions, `stride` subsamples every
 matching particle, and `max_particles` caps the total inserted count.
 """
 function init_test_particles_from_pic!(
-        tracker::TestParticleTracker, sp::PicParticles, grid::FLEKSGrid;
+        tracker::TestParticleTracker, sp::PicParticles, grid::PICGrid;
         region::Union{Nothing, AbstractGeoShape} = nothing,
         stride::Int = 1,
         max_particles::Int = typemax(Int)

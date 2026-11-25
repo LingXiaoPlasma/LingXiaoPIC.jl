@@ -19,7 +19,7 @@ Esirkepov current `node_J`, saved fields for the predictor-corrector, optional s
 intrinsic field `b0`, and plasma moments.
 """
 mutable struct ExplicitPICSimulation
-    grid::FLEKSGrid
+    grid::PICGrid
     solver_cfg::ExplicitSolverConfig
     field_bc::FieldBCConfig
     part_bc::ParticleBCConfig
@@ -53,7 +53,7 @@ mutable struct ExplicitPICSimulation
 end
 
 function ExplicitPICSimulation(
-        grid::FLEKSGrid,
+        grid::PICGrid,
         species_cfgs::Vector{SpeciesConfig};
         solver_cfg::ExplicitSolverConfig = ExplicitSolverConfig(),
         field_bc::FieldBCConfig = FieldBCConfig(),
@@ -75,7 +75,7 @@ function ExplicitPICSimulation(
         cmf(3), nmf(3), nmf(3),
         cmf(3), nmf(3), nmf(3), nmf(1),
         node_plasma, zeros(Float64, nspec), 0.0,
-        0.0, 0, TimerOutput("FLEKS Explicit-PIC")
+        0.0, 0, TimerOutput("LingXiaoPIC Explicit-PIC")
     )
 end
 

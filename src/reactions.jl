@@ -495,7 +495,7 @@ Multiply every particle weight by the interpolated nodal survival factor ``e^{-\
 (survives with probability ``w/w_\\min`` at weight ``w_\\min``).
 """
 function apply_particle_loss!(
-        sp::PicParticles, grid::FLEKSGrid, node_loss::AbstractVector{<:AMReX.JlMultiFab},
+        sp::PicParticles, grid::PICGrid, node_loss::AbstractVector{<:AMReX.JlMultiFab},
         dt::Float64; step::Int = 0, min_loss_weight_ratio::Float64 = 1.0e-6
     )
     ppc = sp.config.ppc
@@ -552,7 +552,7 @@ Create Maxwellian source particles carrying the nodal source rates `S_n dt` of s
 Returns the number of created particles.
 """
 function add_particles_source!(
-        sp::PicParticles, grid::FLEKSGrid, node_source::AbstractVector{<:AMReX.JlMultiFab},
+        sp::PicParticles, grid::PICGrid, node_source::AbstractVector{<:AMReX.JlMultiFab},
         dt::Float64, opts::SourceParticles; n_ref::Float64, step::Int = 0
     )
     sp.config.is_neutral && return 0
@@ -663,7 +663,7 @@ end
 Cell weights (summing to one over the domain) of the one-cell emission shell just outside
 `em.radius`, proportional to the day/night profile times the cell volume.
 """
-function emission_shell_weights(grid::FLEKSGrid, em::IonosphereEmission, center)
+function emission_shell_weights(grid::PICGrid, em::IonosphereEmission, center)
     nlev = n_levels(grid)
     W = [allocate_cell_mf(grid, l, 1) for l in 0:(nlev - 1)]
     total = 0.0
@@ -709,7 +709,7 @@ outward half-Maxwellian; in full PIC co-located electrons with exactly the oppos
 (distributed over the electron species by their rates). Returns per-species particle counts.
 """
 function emit_ionosphere_particles!(
-        species::AbstractVector{PicParticles}, grid::FLEKSGrid, em::IonosphereEmission,
+        species::AbstractVector{PicParticles}, grid::PICGrid, em::IonosphereEmission,
         dt::Float64; center = (0.0, 0.0, 0.0), step::Int = 0,
         weights = emission_shell_weights(grid, em, center)
     )

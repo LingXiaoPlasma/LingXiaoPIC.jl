@@ -1,7 +1,7 @@
 # # Hybrid-PIC Proton Cyclotron Anisotropy Instability (PCAI)
 #
 # This demo ports the **Proton Cyclotron Anisotropy Instability (PCAI)** 1D-3V Hybrid-PIC
-# benchmark deck (`fleks_decks/pcai/PARAM.in`, `plot_pcai.jl`, and `compare_pcai.py`) to **FLEKS.jl**.
+# benchmark deck (`fleks_decks/pcai/PARAM.in`, `plot_pcai.jl`, and `compare_pcai.py`) to **LingXiaoPIC.jl**.
 #
 # Physical setup:
 # - **Bi-Maxwellian Temperature Anisotropy**: Kinetic protons are initialized with an anisotropic
@@ -27,7 +27,7 @@
 # ```
 
 using AMReX
-using FLEKS
+using LingXiaoPIC
 using Unitful
 using CairoMakie
 using Printf
@@ -49,7 +49,7 @@ dom_pcai = Domain(;
     periodic = (true, true, true),
     max_grid_size = 32,
 )
-grid_pcai = FLEKSGrid(us, dom_pcai)
+grid_pcai = PICGrid(us, dom_pcai)
 
 sp_pcai = Species(;
     name = "H+",
@@ -225,7 +225,7 @@ ax2 = Axis(
     yscale = log10
 )
 vspan!(ax2, 6.0, 28.0; color = (:seagreen, 0.1))
-lines!(ax2, t_hist, dUi_hist; color = :dodgerblue3, linewidth = 2.6, label = L"FLEKS.jl $\delta|U_i|$")
+lines!(ax2, t_hist, dUi_hist; color = :dodgerblue3, linewidth = 2.6, label = L"LingXiaoPIC.jl $\delta|U_i|$")
 lines!(
     ax2, t_growth, dUi_theory; color = :black, linestyle = :dash, linewidth = 2.6,
     label = L"Linear Theory ($\gamma / \Omega_{ci} = %$(gamma_th_str)$)"
@@ -245,7 +245,7 @@ hlines!(
     label = L"Marginal Stability $A_{\mathrm{marg}}(k_1) = %$(A_marg_str)$"
 )
 hlines!(ax3, [1.0]; color = :gray50, linestyle = :dashdot, linewidth = 1.6, label = L"Isotropic ($1.0$)")
-lines!(ax3, t_hist, aniso_hist; color = :crimson, linewidth = 3.0, label = L"FLEKS.jl $P_\perp / P_\parallel$")
+lines!(ax3, t_hist, aniso_hist; color = :crimson, linewidth = 3.0, label = L"LingXiaoPIC.jl $P_\perp / P_\parallel$")
 ylims!(ax3, 0.85, 3.35)
 axislegend(ax3; position = :rt, framevisible = true, backgroundcolor = (:white, 0.65), framecolor = (:black, 0.35), labelsize = 14)
 

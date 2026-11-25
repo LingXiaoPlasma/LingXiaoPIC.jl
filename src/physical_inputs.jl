@@ -121,7 +121,7 @@ function to_config(us::AbstractUnitSystem, d::Domain)::GridConfig
     )
 end
 
-FLEKSGrid(us::AbstractUnitSystem, d::Domain; kwargs...) = FLEKSGrid(to_config(us, d); kwargs...)
+PICGrid(us::AbstractUnitSystem, d::Domain; kwargs...) = PICGrid(to_config(us, d); kwargs...)
 
 """
     HybridOptions(; Te=0, n_ref=nothing, eta=0, eta_hyper=0, upwind_fixed_speed=0, kwargs...)
@@ -190,7 +190,7 @@ Build a [`HybridSimulation`](@ref) from physical species specs and options; `uni
 in the simulation for physical diagnostics.
 """
 function HybridSimulation(
-        grid::FLEKSGrid, species::AbstractVector{<:Species};
+        grid::PICGrid, species::AbstractVector{<:Species};
         units::AbstractUnitSystem, options::HybridOptions = HybridOptions(), kwargs...
     )
     cfgs = SpeciesConfig[to_config(units, s) for s in species]
@@ -203,7 +203,7 @@ end
 Build an [`ImplicitPICSimulation`](@ref) from physical species specs and options.
 """
 function ImplicitPICSimulation(
-        grid::FLEKSGrid, species::AbstractVector{<:Species};
+        grid::PICGrid, species::AbstractVector{<:Species};
         units::AbstractUnitSystem, options::ImplicitOptions = ImplicitOptions(), kwargs...
     )
     cfgs = SpeciesConfig[to_config(units, s) for s in species]
@@ -217,7 +217,7 @@ Build an [`ExplicitPICSimulation`](@ref) from physical species specs (`ExplicitS
 is purely dimensionless).
 """
 function ExplicitPICSimulation(
-        grid::FLEKSGrid, species::AbstractVector{<:Species};
+        grid::PICGrid, species::AbstractVector{<:Species};
         units::AbstractUnitSystem,
         options::ExplicitSolverConfig = ExplicitSolverConfig(), kwargs...
     )

@@ -38,7 +38,7 @@ bare numbers for dimensional quantities raise an `ArgumentError`.
 
 - `L`: length normalization (any length quantity). One code length unit equals `L`.
 - `c`: (possibly reduced) speed of light; it is the velocity normalization, so the
-  speed of light is exactly `1` in code units, as in C++ FLEKS.
+  speed of light is exactly `1` in code units, as in C++ LingXiaoPIC.
 - `scaling`: C++ FLEKS `ScalingFactor` (artificially increases the ion inertial length).
 
 The mass normalization is chosen so that the proton charge-to-mass ratio is `1` in code

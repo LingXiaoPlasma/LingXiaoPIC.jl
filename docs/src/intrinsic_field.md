@@ -22,7 +22,7 @@ A port of C++ FLEKS `IntrinsicBField`. A planetary field is split as $\mathbf B_
 **Crustal spherical harmonics** ([`CrustalField`](@ref) → [`CrustalB0`](@ref)) use Schmidt semi-normalized $g_n^m, h_n^m$, with the BATSRUS `ModUserMars` recurrence. The amplitude uses $r_\text{eff} = \max(r, R_p)$, which avoids the $(R_p/r)^{n+2}$ blow-up inside the planet, while the direction uses the true position. [`read_crustal_coefficients`](@ref) reads BATSRUS coefficient files, including the signed-order layout of the Morschhauser file.
 
 ```julia
-using FLEKS, Unitful
+using LingXiaoPIC, Unitful
 R  = 3389.5u"km"
 us = PlanetaryUnits(R; c=3000u"km/s")
 f  = intrinsic_field(us;

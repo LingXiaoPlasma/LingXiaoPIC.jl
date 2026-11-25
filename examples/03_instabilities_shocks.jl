@@ -1,7 +1,7 @@
 # # Kinetic Instabilities & Magnetized Shocks
 #
 # This tutorial demonstrates nonlinear kinetic plasma instabilities and compressional
-# structures across **FLEKS.jl**'s Semi-Implicit Full-PIC and Hybrid-PIC solvers:
+# structures across **LingXiaoPIC.jl**'s Semi-Implicit Full-PIC and Hybrid-PIC solvers:
 #
 # 1. **Counter-Streaming Electron Two-Stream Instability (`ImplicitPICSimulation`)**:
 #    Uses the $\theta$-implicit electromagnetic solver with `SOLVER_GMRES`, `PRECOND_BLOCK_JACOBI`,
@@ -18,7 +18,7 @@
 # ```
 
 using AMReX
-using FLEKS
+using LingXiaoPIC
 using CairoMakie
 using Printf
 using Random
@@ -33,7 +33,7 @@ using Random
 # two-stream mode:
 
 Lx_ts = 2π
-grid_ts = FLEKSGrid(
+grid_ts = PICGrid(
     GridConfig(
         n_cells = (32, 4, 1),
         prob_lo = (0.0, 0.0, 0.0),
@@ -80,7 +80,7 @@ init_implicit_fields!(
 
 # Helper to extract particle phase-space coordinates $(x_p, u_{x,p})$ from `PicParticles`:
 
-function extract_phase_space(sp::PicParticles, grid::FLEKSGrid)
+function extract_phase_space(sp::PicParticles, grid::PICGrid)
     xs = Float64[]
     uxs = Float64[]
     for lev in 0:(n_levels(grid) - 1)
@@ -124,7 +124,7 @@ x_b2, ux_b2 = extract_phase_space(sim_ts.species[2], grid_ts)
 # density compression $\rho(x)$, evolved with MUSCL-Rusanov upwind fluxes:
 
 Lx_sh = 4.0
-grid_sh = FLEKSGrid(
+grid_sh = PICGrid(
     GridConfig(
         n_cells = (48, 4, 1),
         prob_lo = (0.0, 0.0, 0.0),

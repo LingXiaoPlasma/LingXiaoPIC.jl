@@ -4,7 +4,7 @@ const fourPI = 4.0 * π
 const invFourPI = 1.0 / (4.0 * π)
 
 """
-    HybridSimulation(grid::FLEKSGrid, species_cfgs::Vector{SpeciesConfig};
+    HybridSimulation(grid::PICGrid, species_cfgs::Vector{SpeciesConfig};
                      solver_cfg=HybridSolverConfig(), field_bc=FieldBCConfig(), part_bc=ParticleBCConfig())
 
 Self-contained Hybrid-PIC simulation state holding kinetic ion species (`PicParticles`),
@@ -13,7 +13,7 @@ electron pressure `center_Pe`, species/total 14-component moment `MultiFab`s, pr
 RK4/SSPRK3 sub-cycling buffers, and a `TimerOutput` profiler.
 """
 mutable struct HybridSimulation
-    grid::FLEKSGrid
+    grid::PICGrid
     solver_cfg::HybridSolverConfig
     field_bc::FieldBCConfig
     part_bc::ParticleBCConfig
@@ -61,7 +61,7 @@ mutable struct HybridSimulation
 end
 
 function HybridSimulation(
-        grid::FLEKSGrid,
+        grid::PICGrid,
         species_cfgs::Vector{SpeciesConfig};
         solver_cfg::HybridSolverConfig = HybridSolverConfig(),
         field_bc::FieldBCConfig = FieldBCConfig(),
@@ -142,7 +142,7 @@ function HybridSimulation(
         node_ue, center_Pe_Te, center_Pe_rho,
         node_plasma, node_plasma_prev,
         zeros(Float64, nspec), 0.0, 0.0, 0,
-        TimerOutput("FLEKS Hybrid-PIC")
+        TimerOutput("LingXiaoPIC Hybrid-PIC")
     )
 end
 
@@ -1242,11 +1242,11 @@ function calc_hybrid_dt_and_subcycle(sim::HybridSimulation; dt_override::Float64
 end
 
 """
-    calc_B_energy(grid::FLEKSGrid, center_B::Vector{AMReX.JlMultiFab}) -> Float64
+    calc_B_energy(grid::PICGrid, center_B::Vector{AMReX.JlMultiFab}) -> Float64
 
 Compute total magnetic field energy `∫ B² / (8π) dV` over all unrefined cells.
 """
-function calc_B_energy(grid::FLEKSGrid, center_B::AbstractVector{<:AMReX.JlMultiFab})::Float64
+function calc_B_energy(grid::PICGrid, center_B::AbstractVector{<:AMReX.JlMultiFab})::Float64
     total = 0.0
     nlev = n_levels(grid)
     for lev in 0:(nlev - 1)
@@ -1269,11 +1269,11 @@ function calc_B_energy(grid::FLEKSGrid, center_B::AbstractVector{<:AMReX.JlMulti
 end
 
 """
-    calc_E_energy(grid::FLEKSGrid, node_E::Vector{AMReX.JlMultiFab}) -> Float64
+    calc_E_energy(grid::PICGrid, node_E::Vector{AMReX.JlMultiFab}) -> Float64
 
 Compute total electric field energy `∫ E² / (8π) dV` matching `Pic::calc_E_field_energy`.
 """
-function calc_E_energy(grid::FLEKSGrid, node_E::AbstractVector{<:AMReX.JlMultiFab})::Float64
+function calc_E_energy(grid::PICGrid, node_E::AbstractVector{<:AMReX.JlMultiFab})::Float64
     total = 0.0
     nlev = n_levels(grid)
     avg_w = grid.is_fake_2d ? 0.25 : 0.125

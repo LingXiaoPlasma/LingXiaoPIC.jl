@@ -2,7 +2,7 @@
 
 ## Simulation I/O, Plotfiles & Checkpointing (`src/io.jl`)
 
-`FLEKS.jl` provides native multi-level AMReX plotfiles, SWMF/BATSRUS `.out` IDL binary outputs, checkpoint/restart persistence, diagnostic log writers, and cadence scheduling for `HybridSimulation`, `ImplicitPICSimulation`, and `ExplicitPICSimulation`.
+`LingXiaoPIC.jl` provides native multi-level AMReX plotfiles, SWMF/BATSRUS `.out` IDL binary outputs, checkpoint/restart persistence, diagnostic log writers, and cadence scheduling for `HybridSimulation`, `ImplicitPICSimulation`, and `ExplicitPICSimulation`.
 
 ### Native AMReX & HDF5 Plotfiles
 
@@ -69,7 +69,7 @@ load_test_particles!(tracker2, "trajectories.csv")
 
 ## High-Order Spline Interpolation (`FastInterpolations.jl`)
 
-For post-processing, field-line tracing, and high-order test particle evaluation, `FLEKS.jl` integrates `FastInterpolations.jl` in `src/interpolation.jl`:
+For post-processing, field-line tracing, and high-order test particle evaluation, `LingXiaoPIC.jl` integrates `FastInterpolations.jl` in `src/interpolation.jl`:
 
 - **[`build_scalar_interpolant`](@ref)** & **[`build_vector_field_interpolant`](@ref)**: Build zero-allocation `:linear`, `:quadratic`, or `:cubic` spline interpolants from any cell-centered or nodal `MultiFab`.
 - **[`field_jacobian`](@ref)**: Evaluates the exact $3\times 3$ spatial Jacobian $\partial F_i / \partial x_j$ (`SMatrix{3, 3, Float64, 9}`) using analytic spline derivatives `FastInterpolations.deriv1` with **zero heap allocations**.
@@ -85,5 +85,5 @@ print_timer(sim)       # Pretty-print hierarchical timing & allocation table
 reset_timer!(sim)      # Reset counters before a benchmark window
 ```
 
-Both `AMReX.jl/benchmark/benchmarks.jl` and `FLEKS.jl/benchmark/benchmarks.jl` define a `BenchmarkGroup` (`const SUITE = BenchmarkGroup()`) compatible with `AirspeedVelocity.jl` (`benchpkg`) for continuous performance regression tracking.
+Both `AMReX.jl/benchmark/benchmarks.jl` and `LingXiaoPIC.jl/benchmark/benchmarks.jl` define a `BenchmarkGroup` (`const SUITE = BenchmarkGroup()`) compatible with `AirspeedVelocity.jl` (`benchpkg`) for continuous performance regression tracking.
 

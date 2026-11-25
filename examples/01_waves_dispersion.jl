@@ -1,7 +1,7 @@
 # # Waves & Dispersion: Whistler, Light & Langmuir Modes
 #
 # This runnable tutorial demonstrates electromagnetic and electrostatic wave propagation
-# across two core solvers in **FLEKS.jl**:
+# across two core solvers in **LingXiaoPIC.jl**:
 #
 # 1. **Hybrid-PIC (`HybridSimulation`)**: Right-hand circularly polarized parallel **Whistler wave**
 #    supported by the Hall term $\mathbf{J}\times\mathbf{B} / (e n_e)$ in the generalized Ohm's law.
@@ -15,7 +15,7 @@
 # ```
 
 using AMReX
-using FLEKS
+using LingXiaoPIC
 using CairoMakie
 using Printf
 using Random
@@ -38,7 +38,7 @@ k_wave = 2π / Lx
 B0 = 1.0
 dB = 0.01
 
-grid_w = FLEKSGrid(
+grid_w = PICGrid(
     GridConfig(
         n_cells = (32, 4, 1),
         prob_lo = (0.0, 0.0, 0.0),
@@ -80,7 +80,7 @@ init_hybrid_fields!(
 by_init = by_init_2d[:, 1]
 bz_init = bz_init_2d[:, 1]
 
-function whistler_mode_phase(grid::FLEKSGrid, sim::HybridSimulation, k::Float64)
+function whistler_mode_phase(grid::PICGrid, sim::HybridSimulation, k::Float64)
     (_, _), by2d = extract_level_grid_data(grid, sim.center_B[1]; comp = 2)
     (xr, _), bz2d = extract_level_grid_data(grid, sim.center_B[1]; comp = 3)
     mode = sum(ComplexF64(by2d[i, 1], bz2d[i, 1]) * cis(-k * xr[i]) for i in eachindex(xr))
@@ -130,7 +130,7 @@ bz_final = bz_final_2d[:, 1]
 # elliptic divergence cleaning:
 
 L_pic = 2π
-grid_l = FLEKSGrid(
+grid_l = PICGrid(
     GridConfig(
         n_cells = (32, 4, 1),
         prob_lo = (0.0, 0.0, 0.0),

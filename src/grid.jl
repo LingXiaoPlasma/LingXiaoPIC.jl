@@ -1,13 +1,13 @@
-# FLEKSGrid wrapping AMReX.JlAmrCore and managing cell_status / node_status bitmasks
+# PICGrid wrapping AMReX.JlAmrCore and managing cell_status / node_status bitmasks
 
 """
-    FLEKSGrid(cfg::GridConfig; refine_shapes=AbstractGeoShape[])
+    PICGrid(cfg::GridConfig; refine_shapes=AbstractGeoShape[])
 
 Multi-level block-structured grid manager wrapping `AMReX.JlAmrCoreAllocated` and maintaining
 cell-centered (`cell_status`) and node-centered (`node_status`) `iMultiFab` bitmasks across
 all AMR levels `0:finest_level(grid)`.
 """
-mutable struct FLEKSGrid
+mutable struct PICGrid
     config::GridConfig
     amr::AMReX.JlAmrCoreAllocated
     cell_status::Vector{AMReX.JliMultiFabAllocated}
@@ -17,7 +17,7 @@ mutable struct FLEKSGrid
     refine_shapes::Vector{AbstractGeoShape}
 end
 
-function FLEKSGrid(cfg::GridConfig; refine_shapes::Vector{AbstractGeoShape} = AbstractGeoShape[])
+function PICGrid(cfg::GridConfig; refine_shapes::Vector{AbstractGeoShape} = AbstractGeoShape[])
     nx, ny, nz = cfg.n_cells
     is_fake_2d = (nz == 1)
     ndim = is_fake_2d ? (ny == 1 ? 1 : 2) : 3
@@ -57,56 +57,56 @@ function FLEKSGrid(cfg::GridConfig; refine_shapes::Vector{AbstractGeoShape} = Ab
     cell_status = Vector{AMReX.JliMultiFabAllocated}(undef, nlev)
     node_status = Vector{AMReX.JliMultiFabAllocated}(undef, nlev)
 
-    grid = FLEKSGrid(cfg, amr, cell_status, node_status, is_fake_2d, ndim, refine_shapes)
+    grid = PICGrid(cfg, amr, cell_status, node_status, is_fake_2d, ndim, refine_shapes)
     rebuild_status_masks!(grid)
     return grid
 end
 
-@inline AMReX.finest_level(g::FLEKSGrid)::Int = Int(AMReX.finest_level(g.amr))
-@inline n_levels(g::FLEKSGrid)::Int = AMReX.finest_level(g) + 1
-@inline AMReX.geometry(g::FLEKSGrid, lev::Int = 0) = AMReX.geometry(g.amr, Int32(lev))
-@inline AMReX.box_array(g::FLEKSGrid, lev::Int = 0) = AMReX.box_array(g.amr, Int32(lev))
-@inline AMReX.node_box_array(g::FLEKSGrid, lev::Int = 0) = AMReX.nodal_box_array(AMReX.box_array(g, lev))
-@inline AMReX.dist_map(g::FLEKSGrid, lev::Int = 0) = AMReX.dist_map(g.amr, Int32(lev))
-@inline AMReX.cell_size(g::FLEKSGrid, lev::Int = 0) = AMReX.cell_sizes(AMReX.geometry(g, lev))
-@inline AMReX.inv_cell_size(g::FLEKSGrid, lev::Int = 0) = AMReX.inv_cell_sizes(AMReX.geometry(g, lev))
-@inline AMReX.prob_lo(g::FLEKSGrid, lev::Int = 0) = AMReX.prob_lo_tuple(AMReX.geometry(g, lev))
-@inline AMReX.prob_hi(g::FLEKSGrid, lev::Int = 0) = AMReX.prob_hi_tuple(AMReX.geometry(g, lev))
+@inline AMReX.finest_level(g::PICGrid)::Int = Int(AMReX.finest_level(g.amr))
+@inline n_levels(g::PICGrid)::Int = AMReX.finest_level(g) + 1
+@inline AMReX.geometry(g::PICGrid, lev::Int = 0) = AMReX.geometry(g.amr, Int32(lev))
+@inline AMReX.box_array(g::PICGrid, lev::Int = 0) = AMReX.box_array(g.amr, Int32(lev))
+@inline AMReX.node_box_array(g::PICGrid, lev::Int = 0) = AMReX.nodal_box_array(AMReX.box_array(g, lev))
+@inline AMReX.dist_map(g::PICGrid, lev::Int = 0) = AMReX.dist_map(g.amr, Int32(lev))
+@inline AMReX.cell_size(g::PICGrid, lev::Int = 0) = AMReX.cell_sizes(AMReX.geometry(g, lev))
+@inline AMReX.inv_cell_size(g::PICGrid, lev::Int = 0) = AMReX.inv_cell_sizes(AMReX.geometry(g, lev))
+@inline AMReX.prob_lo(g::PICGrid, lev::Int = 0) = AMReX.prob_lo_tuple(AMReX.geometry(g, lev))
+@inline AMReX.prob_hi(g::PICGrid, lev::Int = 0) = AMReX.prob_hi_tuple(AMReX.geometry(g, lev))
 
-@inline function cell_volume(g::FLEKSGrid, lev::Int = 0)::Float64
+@inline function cell_volume(g::PICGrid, lev::Int = 0)::Float64
     dx = cell_size(g, lev)
     return g.is_fake_2d ? (dx[1] * dx[2]) : (dx[1] * dx[2] * dx[3])
 end
 
-@inline function inv_cell_volume(g::FLEKSGrid, lev::Int = 0)::Float64
+@inline function inv_cell_volume(g::PICGrid, lev::Int = 0)::Float64
     return 1.0 / cell_volume(g, lev)
 end
 
-function allocate_cell_mf(g::FLEKSGrid, lev::Int, ncomp::Int, nghost::Int = g.config.n_ghost; init_val::Float64 = 0.0)::AMReX.JlMultiFabAllocated
+function allocate_cell_mf(g::PICGrid, lev::Int, ncomp::Int, nghost::Int = g.config.n_ghost; init_val::Float64 = 0.0)::AMReX.JlMultiFabAllocated
     mf = AMReX.MultiFab(box_array(g, lev), dist_map(g, lev), ncomp, nghost)
     AMReX.set_val!(mf, init_val)
     return mf
 end
 
-function allocate_node_mf(g::FLEKSGrid, lev::Int, ncomp::Int, nghost::Int = g.config.n_ghost; init_val::Float64 = 0.0)::AMReX.JlMultiFabAllocated
+function allocate_node_mf(g::PICGrid, lev::Int, ncomp::Int, nghost::Int = g.config.n_ghost; init_val::Float64 = 0.0)::AMReX.JlMultiFabAllocated
     mf = AMReX.MultiFab(node_box_array(g, lev), dist_map(g, lev), ncomp, nghost)
     AMReX.set_val!(mf, init_val)
     return mf
 end
 
-function allocate_cell_imf(g::FLEKSGrid, lev::Int, ncomp::Int, nghost::Int = g.config.n_ghost; init_val::Int32 = Int32(0))::AMReX.JliMultiFabAllocated
+function allocate_cell_imf(g::PICGrid, lev::Int, ncomp::Int, nghost::Int = g.config.n_ghost; init_val::Int32 = Int32(0))::AMReX.JliMultiFabAllocated
     imf = AMReX.iMultiFab(box_array(g, lev), dist_map(g, lev), ncomp, nghost)
     AMReX.set_val!(imf, init_val)
     return imf
 end
 
-function allocate_node_imf(g::FLEKSGrid, lev::Int, ncomp::Int, nghost::Int = g.config.n_ghost; init_val::Int32 = Int32(0))::AMReX.JliMultiFabAllocated
+function allocate_node_imf(g::PICGrid, lev::Int, ncomp::Int, nghost::Int = g.config.n_ghost; init_val::Int32 = Int32(0))::AMReX.JliMultiFabAllocated
     imf = AMReX.iMultiFab(node_box_array(g, lev), dist_map(g, lev), ncomp, nghost)
     AMReX.set_val!(imf, init_val)
     return imf
 end
 
-function rebuild_status_masks!(g::FLEKSGrid)
+function rebuild_status_masks!(g::PICGrid)
     nlev = n_levels(g)
     resize!(g.cell_status, nlev)
     resize!(g.node_status, nlev)
@@ -125,7 +125,7 @@ function rebuild_status_masks!(g::FLEKSGrid)
     return nothing
 end
 
-function update_cell_status!(g::FLEKSGrid, lev::Int)
+function update_cell_status!(g::PICGrid, lev::Int)
     cs = g.cell_status[lev + 1]
     geom = geometry(g, lev)
     dom = AMReX.domain(geom)
@@ -220,7 +220,7 @@ function update_cell_status!(g::FLEKSGrid, lev::Int)
     return nothing
 end
 
-function update_node_status!(g::FLEKSGrid, lev::Int)
+function update_node_status!(g::PICGrid, lev::Int)
     ns = g.node_status[lev + 1]
     geom = geometry(g, lev)
     dom = AMReX.domain(geom)
@@ -328,7 +328,7 @@ function update_node_status!(g::FLEKSGrid, lev::Int)
     return nothing
 end
 
-function mark_refined_cells!(g::FLEKSGrid)
+function mark_refined_cells!(g::PICGrid)
     nlev = n_levels(g)
     rr = g.config.ref_ratio
     for clev in 0:(nlev - 2)

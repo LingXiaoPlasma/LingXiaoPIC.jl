@@ -1,8 +1,8 @@
 # Grid, Staggered Operators & Boundary Conditions
 
-## Staggered Grid Layout (`FLEKSGrid`)
+## Staggered Grid Layout (`PICGrid`)
 
-`FLEKS.jl` employs a staggered electromagnetic grid arrangement matching C++ FLEKS:
+`LingXiaoPIC.jl` employs a staggered electromagnetic grid arrangement matching C++ FLEKS:
 
 - **Cell centers** `(i + 0.5, j + 0.5, k + 0.5)` store:
   - Primary magnetic field $\mathbf{B}_c$ (`center_B`)
@@ -20,7 +20,7 @@ When `n_cells[3] == 1`, `grid.is_fake_2d` is automatically enabled. All 3 vector
 
 ## Status Bitmasks (`Bit`)
 
-`FLEKSGrid` maintains integer status masks `cell_status[lev+1]` and `node_status[lev+1]` (`AMReX.JliMultiFabAllocated`) encoding geometric and AMR topological states via bitwise flags in the [`Bit`](@ref) submodule:
+`PICGrid` maintains integer status masks `cell_status[lev+1]` and `node_status[lev+1]` (`AMReX.JliMultiFabAllocated`) encoding geometric and AMR topological states via bitwise flags in the [`Bit`](@ref) submodule:
 
 | Flag | Query Helper | Meaning |
 | :--- | :--- | :--- |
@@ -33,7 +33,7 @@ When `n_cells[3] == 1`, `grid.is_fake_2d` is automatically enabled. All 3 vector
 
 ## Discrete Vector Calculus Operators
 
-`FLEKS.jl` provides allocation-free 2nd-order staggered finite-difference operators in `src/grid_utility.jl`:
+`LingXiaoPIC.jl` provides allocation-free 2nd-order staggered finite-difference operators in `src/grid_utility.jl`:
 
 - **Curl**: [`curl_center_to_node!`](@ref), [`curl_node_to_center!`](@ref)
 - **Gradient**: [`grad_center_to_node!`](@ref), [`grad_node_to_center!`](@ref)

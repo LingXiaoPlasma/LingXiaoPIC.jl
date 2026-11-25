@@ -112,9 +112,9 @@ _relerr(a, b) = sqrt(sum(abs2, a .- b)) / max(sqrt(sum(abs2, b)), 1.0e-300)
             C, D = read_crustal_coefficients(joinpath(IFIELD_DATA, "crustal_nm2.txt"), 3)
             cr = to_config(us, CrustalField(r_planet = Rp, C = C, D = D))
             f = IntrinsicBField(d, cr)
-            @test @inferred(eval_dipole_b(d, 1.0, 0.5, 0.2)) isa FLEKS.SVector{3, Float64}
-            @test @inferred(eval_crustal_b(cr, 1.0, 0.5, 0.2)) isa FLEKS.SVector{3, Float64}
-            @test @inferred(eval_b0(f, 1.0, 0.5, 0.2)) isa FLEKS.SVector{3, Float64}
+            @test @inferred(eval_dipole_b(d, 1.0, 0.5, 0.2)) isa LingXiaoPIC.SVector{3, Float64}
+            @test @inferred(eval_crustal_b(cr, 1.0, 0.5, 0.2)) isa LingXiaoPIC.SVector{3, Float64}
+            @test @inferred(eval_b0(f, 1.0, 0.5, 0.2)) isa LingXiaoPIC.SVector{3, Float64}
             eval_b0(f, 1.0, 0.5, 0.2)
             @test (@allocated eval_dipole_b(d, 1.0, 0.5, 0.2)) == 0
             @test (@allocated eval_crustal_b(cr, 1.0, 0.5, 0.2)) == 0
@@ -132,7 +132,7 @@ _relerr(a, b) = sqrt(sum(abs2, a .- b)) / max(sqrt(sum(abs2, b)), 1.0e-300)
         )
 
         @testset "grid B0: nodal & cell-centered values, static, never evolved" begin
-            grid = FLEKSGrid(us, dom())
+            grid = PICGrid(us, dom())
             f = intrinsic_field(us; dipole = dip)
             sim = HybridSimulation(grid, [plasma]; units = us, intrinsic_field = f)
             has_b0 = sim.b0 isa IntrinsicB0Fields
@@ -168,7 +168,7 @@ _relerr(a, b) = sqrt(sum(abs2, a .- b)) / max(sqrt(sum(abs2, b)), 1.0e-300)
             @test same_tot
             # B0 is static and never enters Faraday's law (stepped with the inner body:
             # a bare dipole is singular at the origin, exactly as in the C++ decks)
-            gb = FLEKSGrid(us, dom(body = true))
+            gb = PICGrid(us, dom(body = true))
             sb = HybridSimulation(gb, [plasma]; units = us, intrinsic_field = f)
             init_particles_maxwellian!(sb.species[1], gb; rng = MersenneTwister(8))
             init_hybrid_fields!(sb; B_fn = (x, y, z) -> (0.0, 0.0, 0.0))
@@ -184,7 +184,7 @@ _relerr(a, b) = sqrt(sum(abs2, a .- b)) / max(sqrt(sum(abs2, b)), 1.0e-300)
         end
 
         @testset "body_conducting: B_tot · n = 0 on the body shell" begin
-            grid = FLEKSGrid(us, dom(body = true))
+            grid = PICGrid(us, dom(body = true))
             sim = HybridSimulation(grid, [plasma]; units = us, intrinsic_field = intrinsic_field(us; dipole = dip))
             init_particles_maxwellian!(sim.species[1], grid; rng = MersenneTwister(6))
             init_hybrid_fields!(sim; B_fn = (x, y, z) -> (0.0, 0.0, 0.0))
@@ -197,7 +197,7 @@ _relerr(a, b) = sqrt(sum(abs2, a .- b)) / max(sqrt(sum(abs2, b)), 1.0e-300)
                 rx, ry, rz = AMReX.bounds(vbx)
                 for k in rz, j in ry, i in rx
                     st = ns[i, j, k, 1]
-                    (FLEKS.Bit.is_body(st) && !FLEKS.Bit.is_body_interior(st)) || continue
+                    (LingXiaoPIC.Bit.is_body(st) && !LingXiaoPIC.Bit.is_body_interior(st)) || continue
                     x, y = plo[1] + i * dx[1], plo[2] + j * dx[2]
                     r = hypot(x, y)
                     n = (x / r, y / r, 0.0)
@@ -211,12 +211,12 @@ _relerr(a, b) = sqrt(sum(abs2, a .- b)) / max(sqrt(sum(abs2, b)), 1.0e-300)
         end
 
         @testset "Lorentz force includes B0 in the explicit pusher" begin
-            gn = FLEKSGrid(GridConfig(n_cells = (16, 16, 1), prob_lo = (-2.0, -2.0, 0.0), prob_hi = (2.0, 2.0, 1.0)))
+            gn = PICGrid(GridConfig(n_cells = (16, 16, 1), prob_lo = (-2.0, -2.0, 0.0), prob_hi = (2.0, 2.0, 1.0)))
             sp = SpeciesConfig(
                 name = "p", charge = 1.0, mass = 1.0, ppc = (1, 1, 1), density = 1.0e-8,
                 u_bulk = (0.01, 0.0, 0.0), u_th = (0.0, 0.0, 0.0)
             )
-            fz = IntrinsicBField(DipoleB0(FLEKS.SVector(0.0, 0.0, 0.0), FLEKS.SVector(0.0, 0.0, 1.0)), nothing)
+            fz = IntrinsicBField(DipoleB0(LingXiaoPIC.SVector(0.0, 0.0, 0.0), LingXiaoPIC.SVector(0.0, 0.0, 1.0)), nothing)
             inv = map((nothing, fz)) do f
                 sim = ExplicitPICSimulation(gn, [sp]; intrinsic_field = f)
                 init_particles_maxwellian!(sim.species[1], gn; rng = MersenneTwister(7))

@@ -61,7 +61,7 @@ SplitMergeScratch() = SplitMergeScratch(
 )
 
 """
-    PicParticles(grid::FLEKSGrid, cfg::SpeciesConfig, species_id::Int=1)
+    PicParticles(grid::PICGrid, cfg::SpeciesConfig, species_id::Int=1)
 
 Pure-SoA kinetic particle species container backed by `AMReX.ParticleContainer`, storing
 3D coordinates `(x, y, z)`, 64-bit `idcpu`, particle charge weight `qp`, velocity `(up, vp, wp)`,
@@ -81,7 +81,7 @@ mutable struct PicParticles
     sm_scratch::SplitMergeScratch
 end
 
-function PicParticles(grid::FLEKSGrid, cfg::SpeciesConfig, species_id::Int = 1)
+function PicParticles(grid::PICGrid, cfg::SpeciesConfig, species_id::Int = 1)
     pc = AMReX.ParticleContainer(grid.amr; n_real = 4, n_int = 1)
     qom = cfg.is_neutral ? 0.0 : (cfg.charge / cfg.mass)
     qom_sign = qom >= 0.0 ? 1.0 : -1.0
@@ -181,7 +181,7 @@ Relativistic Boris velocity update (`c = 1` in normalized CGS units) matching `T
 end
 
 """
-    init_particles_maxwellian!(sp::PicParticles, grid::FLEKSGrid;
+    init_particles_maxwellian!(sp::PicParticles, grid::PICGrid;
                                density_fn=nothing, u_bulk_fn=nothing, u_th_fn=nothing,
                                weight_mod_fn=nothing, rng=Random.default_rng(), random_pos::Bool=false)
 
@@ -193,7 +193,7 @@ Populate `sp` across all unrefined cells on all AMR levels.
   at identical sub-cell positions so initial net thermal momentum is identically zero.
 """
 function init_particles_maxwellian!(
-        sp::PicParticles, grid::FLEKSGrid;
+        sp::PicParticles, grid::PICGrid;
         density_fn::FD = nothing, u_bulk_fn::FU = nothing, u_th_fn::FT = nothing,
         weight_mod_fn::FW = nothing, rng::AbstractRNG = Random.default_rng(),
         random_pos::Bool = false
@@ -367,11 +367,11 @@ function init_particles_maxwellian!(
 end
 
 """
-    save_particles_for_pc!(sp::PicParticles, grid::FLEKSGrid)
+    save_particles_for_pc!(sp::PicParticles, grid::PICGrid)
 
 Save particle positions, velocities, weights, and IDs across all tiles for predictor-corrector steps.
 """
-function save_particles_for_pc!(sp::PicParticles, grid::FLEKSGrid)
+function save_particles_for_pc!(sp::PicParticles, grid::PICGrid)
     empty!(sp.backups)
     nlev = n_levels(grid)
     for lev in 0:(nlev - 1)
@@ -394,11 +394,11 @@ function save_particles_for_pc!(sp::PicParticles, grid::FLEKSGrid)
 end
 
 """
-    restore_particles_from_pc!(sp::PicParticles, grid::FLEKSGrid)
+    restore_particles_from_pc!(sp::PicParticles, grid::PICGrid)
 
 Restore particle state from `sp.backups` before the corrector push.
 """
-function restore_particles_from_pc!(sp::PicParticles, grid::FLEKSGrid)
+function restore_particles_from_pc!(sp::PicParticles, grid::PICGrid)
     for ((lev, gidx, tidx), b) in sp.backups
         np = length(b.idcpu)
         AMReX.resize_tile!(sp.pc, Int32(lev), Int32(gidx), Int32(tidx), np)
@@ -881,7 +881,7 @@ cell crossings.
 end
 
 """
-    push_particles!(sp::PicParticles, grid::FLEKSGrid,
+    push_particles!(sp::PicParticles, grid::PICGrid,
                     node_E::Vector{AMReX.JlMultiFab}, node_B::Vector{AMReX.JlMultiFab},
                     dt::Float64; dt_next::Float64=dt, push_stage::Int=0,
                     pbc::ParticleBCConfig=ParticleBCConfig(),
@@ -1016,7 +1016,7 @@ Advance particle velocities and positions via the Boris pusher.
 end
 
 function push_particles!(
-        sp::PicParticles, grid::FLEKSGrid,
+        sp::PicParticles, grid::PICGrid,
         node_E::AbstractVector{<:AMReX.JlMultiFab}, node_B::AbstractVector{<:AMReX.JlMultiFab},
         dt::Float64; dt_next::Float64 = dt, push_stage::Int = 0,
         pbc::ParticleBCConfig = ParticleBCConfig(),
@@ -1125,12 +1125,12 @@ function push_particles!(
 end
 
 """
-    update_position_to_half_stage!(sp::PicParticles, grid::FLEKSGrid, dt::Float64; pbc=ParticleBCConfig())
+    update_position_to_half_stage!(sp::PicParticles, grid::PICGrid, dt::Float64; pbc=ParticleBCConfig())
 
 Advance particle positions by a half step `0.5 * dt * v` and redistribute.
 """
 function update_position_to_half_stage!(
-        sp::PicParticles, grid::FLEKSGrid, dt::Float64; pbc::ParticleBCConfig = ParticleBCConfig()
+        sp::PicParticles, grid::PICGrid, dt::Float64; pbc::ParticleBCConfig = ParticleBCConfig()
     )
     dt_loc = 0.5 * dt
     nlev = n_levels(grid)
@@ -1168,7 +1168,7 @@ function update_position_to_half_stage!(
 end
 
 """
-    sum_moments!(sp::PicParticles, grid::FLEKSGrid, node_moments::Vector{AMReX.JlMultiFab},
+    sum_moments!(sp::PicParticles, grid::PICGrid, node_moments::Vector{AMReX.JlMultiFab},
                  node_B::Vector{AMReX.JlMultiFab}; pbc::ParticleBCConfig=ParticleBCConfig(),
                  convert_to_fluid::Bool=true) -> Float64
 
@@ -1265,7 +1265,7 @@ function _sum_moments_tiles_threaded!(energies, tiles, plo, inv_dx, inv_vol, m_o
 end
 
 function sum_moments!(
-        sp::PicParticles, grid::FLEKSGrid,
+        sp::PicParticles, grid::PICGrid,
         node_moments::AbstractVector{<:AMReX.JlMultiFab},
         node_B::AbstractVector{<:AMReX.JlMultiFab};
         pbc::ParticleBCConfig = ParticleBCConfig(),

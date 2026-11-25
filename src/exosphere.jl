@@ -431,7 +431,7 @@ Per level nodal MultiFab with `3nC + 1` components: dual-cell averages ⟨n_c⟩
 body) volume fraction of the dual cell. This prevents an unresolved thin atmosphere from
 aliasing with the grid.
 """
-function build_neutral_average(grid::FLEKSGrid, exo::ExosphereModel)
+function build_neutral_average(grid::PICGrid, exo::ExosphereModel)
     nC = n_components(exo)
     out = [allocate_node_mf(grid, l, 3nC + 1) for l in 0:(n_levels(grid) - 1)]
     rcut = max(exo.inner_radius, exo.Rp)

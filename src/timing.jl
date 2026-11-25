@@ -2,7 +2,7 @@
 
 import TimerOutputs: get_timer, reset_timer!, print_timer
 
-const FLEKSTimedObject = Union{HybridSimulation, ImplicitPICSimulation, TestParticleTracker}
+const PICTimedObject = Union{HybridSimulation, ImplicitPICSimulation, TestParticleTracker}
 
 """
     get_timer(sim) -> TimerOutput
@@ -15,24 +15,24 @@ Return the `TimerOutput` instance associated with a simulation or tracker (`Hybr
 @inline TimerOutputs.get_timer(tracker::TestParticleTracker)::TimerOutput = tracker.timer
 
 """
-    reset_timer!(sim::FLEKSTimedObject)
+    reset_timer!(sim::PICTimedObject)
 
 Reset all accumulated timing and allocation statistics in `get_timer(sim)`.
 """
-function TimerOutputs.reset_timer!(sim::FLEKSTimedObject)
+function TimerOutputs.reset_timer!(sim::PICTimedObject)
     TimerOutputs.reset_timer!(get_timer(sim))
     return nothing
 end
 
 """
-    print_timer([io::IO], sim::FLEKSTimedObject; allocations::Bool=true, sortby::Symbol=:time)
+    print_timer([io::IO], sim::PICTimedObject; allocations::Bool=true, sortby::Symbol=:time)
 
 Print the hierarchical `TimerOutput` table for `sim`.
 """
-function TimerOutputs.print_timer(io::IO, sim::FLEKSTimedObject; allocations::Bool = true, sortby::Symbol = :time)
+function TimerOutputs.print_timer(io::IO, sim::PICTimedObject; allocations::Bool = true, sortby::Symbol = :time)
     TimerOutputs.print_timer(io, get_timer(sim); allocations = allocations, sortby = sortby)
     println(io)
     return nothing
 end
 
-TimerOutputs.print_timer(sim::FLEKSTimedObject; kwargs...) = TimerOutputs.print_timer(stdout, sim; kwargs...)
+TimerOutputs.print_timer(sim::PICTimedObject; kwargs...) = TimerOutputs.print_timer(stdout, sim; kwargs...)

@@ -1,6 +1,6 @@
 using BenchmarkTools
 using AMReX
-using FLEKS
+using LingXiaoPIC
 using OffsetArrays
 using Random
 
@@ -57,7 +57,7 @@ let
         prob_hi = (1.0, 1.0, 1.0),
         is_periodic = (true, true, true)
     )
-    grid = FLEKSGrid(cfg)
+    grid = PICGrid(cfg)
     c_vec = allocate_cell_mf(grid, 0, 3, 2)
     n_vec = allocate_node_mf(grid, 0, 3, 2)
     c_sca = allocate_cell_mf(grid, 0, 1, 2)
@@ -89,7 +89,7 @@ let
         prob_hi = (1.0, 1.0, 1.0),
         is_periodic = (true, true, true)
     )
-    grid = FLEKSGrid(cfg)
+    grid = PICGrid(cfg)
     sp_cfg = SpeciesConfig(
         name = "ions", charge = 1.0, mass = 1.0,
         ppc = (1, 1, 1), density = 1.0,
@@ -123,7 +123,7 @@ let
         prob_hi = (1.0, 1.0, 1.0),
         is_periodic = (true, true, true)
     )
-    grid = FLEKSGrid(cfg)
+    grid = PICGrid(cfg)
 
     # Hybrid-PIC
     sp_ion = SpeciesConfig(
@@ -181,7 +181,7 @@ end
 SUITE["explicit"] = BenchmarkGroup(["explicit", "pic", "b0"])
 
 let
-    grid = FLEKSGrid(GridConfig(n_cells = (32, 32, 1), prob_lo = (0.0, 0.0, 0.0), prob_hi = (1.0, 1.0, 1.0)))
+    grid = PICGrid(GridConfig(n_cells = (32, 32, 1), prob_lo = (0.0, 0.0, 0.0), prob_hi = (1.0, 1.0, 1.0)))
     sp_e = SpeciesConfig(
         name = "electrons", charge = -1.0, mass = 1.0, ppc = (2, 2, 1), density = 1.0,
         u_th = (0.05, 0.05, 0.05)
@@ -192,7 +192,7 @@ let
     dt = 0.5 * explicit_cfl_dt(esim)
     SUITE["explicit"]["step_explicit_pic"] = @benchmarkable step_explicit_pic!($esim, $dt)
 
-    d = DipoleB0(FLEKS.SVector(0.0, 0.0, 0.0), FLEKS.SVector(0.0, 0.0, 1.0))
+    d = DipoleB0(LingXiaoPIC.SVector(0.0, 0.0, 0.0), LingXiaoPIC.SVector(0.0, 0.0, 1.0))
     C = zeros(8, 8); D = zeros(8, 8); C[2, 1] = 1.0; C[3, 2] = 0.3; D[4, 3] = 0.1
     cr = CrustalB0((0.0, 0.0, 0.0), 1.0, C, D, 1.0)
     SUITE["explicit"]["eval_dipole_b"] = @benchmarkable eval_dipole_b($d, 1.3, -0.7, 0.4)
@@ -206,7 +206,7 @@ SUITE["reactions"] = BenchmarkGroup(["reactions", "exosphere", "source"])
 
 let
     us = NormalizedUnits()
-    grid = FLEKSGrid(GridConfig(n_cells = (32, 32, 1), prob_lo = (2.0, -1.0, 0.0), prob_hi = (4.0, 1.0, 1.0)))
+    grid = PICGrid(GridConfig(n_cells = (32, 32, 1), prob_lo = (2.0, -1.0, 0.0), prob_hi = (4.0, 1.0, 1.0)))
     sp = SpeciesConfig(name = "ion", charge = 1.0, mass = 1.0, ppc = (2, 2, 1), density = 1.0, u_th = (0.05, 0.05, 0.05))
     hsim = HybridSimulation(grid, [sp])
     init_particles_maxwellian!(hsim.species[1], grid; rng = MersenneTwister(9))

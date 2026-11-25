@@ -18,7 +18,7 @@
                 prob_hi = (Lx, 1.0, 1.0),
                 is_periodic = (true, true, true)
             )
-            grid = FLEKSGrid(cfg)
+            grid = PICGrid(cfg)
             # T_perp / T_par = 3 => u_th_perp = sqrt(3) * u_th_par
             u_par = 0.1
             u_perp = sqrt(3.0) * u_par
@@ -73,7 +73,7 @@
                 prob_hi = (4.0, 0.5, 1.0),
                 is_periodic = (true, true, true)
             )
-            grid = FLEKSGrid(cfg)
+            grid = PICGrid(cfg)
 
             sp_h = SpeciesConfig(
                 name = "protons", charge = 1.0, mass = 1.0,
@@ -153,7 +153,7 @@
                 prob_hi = (Lx, Ly, 1.0),
                 is_periodic = (true, true, true)
             )
-            grid = FLEKSGrid(cfg)
+            grid = PICGrid(cfg)
 
             # Periodic force-free current sheet: B_x(y) = B0 * sin(y), B_z(y) = B0 * cos(y)
             # with GEM-like island perturbation dA_z(x, y) = eps * cos(x) * sin(y)

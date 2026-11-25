@@ -1,11 +1,11 @@
 @doc raw"""
-    FLEKS
+    LingXiaoPIC
 
 Julia implementation of the **Flexible Exascale Kinetic Simulator (FLEKS)** built on
 `AMReX.jl`.
 
 Provides:
-- Block-structured staggered cell/node grids (`FLEKSGrid`) and status bitmasks (`Bit`).
+- Block-structured staggered cell/node grids (`PICGrid`) and status bitmasks (`Bit`).
 - Staggered 2nd-order discrete curl, divergence, gradient, Laplacian, and MUSCL operators.
 - Pure-SoA `PicParticles` with non-relativistic & relativistic Boris pushers, 14-moment
   deposition, and Esirkepov charge-conserving current deposition.
@@ -31,7 +31,7 @@ Provides:
 - Test particle tracing (`TestParticleTracker`), guiding-center drift diagnostics,
   `FastInterpolations.jl` cubic spline field evaluators, and `TimerOutputs.jl` profiling.
 """
-module FLEKS
+module LingXiaoPIC
 
 using AMReX
 using OffsetArrays
@@ -93,7 +93,7 @@ export AbstractGeoShape, BoxShape, SphereShape, ShellShape, ParaboloidShape, con
 export find_node_interpolation_cic, bspline_weights_1d
 export interpolate_node_vector_cic, deposit_node_vector_cic!, deposit_node_scalar_cic!
 
-export FLEKSGrid, finest_level, n_levels, geometry, box_array, node_box_array, dist_map
+export PICGrid, finest_level, n_levels, geometry, box_array, node_box_array, dist_map
 export cell_size, inv_cell_size, prob_lo, prob_hi, cell_volume, inv_cell_volume
 export allocate_cell_mf, allocate_node_mf, allocate_cell_imf, allocate_node_imf
 export rebuild_status_masks!, update_cell_status!, update_node_status!, mark_refined_cells!
@@ -198,4 +198,4 @@ export build_vector_field_interpolant, field_jacobian, grad_field_magnitude, int
     end
 end
 
-end # module FLEKS
+end # module LingXiaoPIC

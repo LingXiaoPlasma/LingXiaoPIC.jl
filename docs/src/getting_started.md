@@ -2,20 +2,20 @@
 
 ## Installation
 
-`FLEKS.jl` depends on `AMReX.jl` for block-structured AMR and SoA particle containers, alongside pure-Julia packages (`Krylov.jl`, `LinearOperators.jl`, `FastInterpolations.jl`, `StaticArrays.jl`, `OffsetArrays.jl`, `TimerOutputs.jl`, `PrecompileTools.jl`).
+`LingXiaoPIC.jl` depends on `AMReX.jl` for block-structured AMR and SoA particle containers, alongside pure-Julia packages (`Krylov.jl`, `LinearOperators.jl`, `FastInterpolations.jl`, `StaticArrays.jl`, `OffsetArrays.jl`, `TimerOutputs.jl`, `PrecompileTools.jl`).
 
 ```julia
 using Pkg
 Pkg.develop(path="/path/to/AMReX.jl")
-Pkg.develop(path="/path/to/FLEKS.jl")
+Pkg.develop(path="/path/to/LingXiaoPIC.jl")
 ```
 
 ## Simulation Workflow
 
-Every `FLEKS.jl` simulation follows a clean, declarative workflow:
+Every `LingXiaoPIC.jl` simulation follows a clean, declarative workflow:
 
 1. **Initialize AMReX**: Call `AMReX.amrex_init()`.
-2. **Build the Grid**: Construct a [`GridConfig`](@ref) and [`FLEKSGrid`](@ref) (optionally passing geometric refinement shapes `BoxShape`, `SphereShape`, etc.).
+2. **Build the Grid**: Construct a [`GridConfig`](@ref) and [`PICGrid`](@ref) (optionally passing geometric refinement shapes `BoxShape`, `SphereShape`, etc.).
 3. **Define Species & Boundary Conditions**: Construct one or more [`SpeciesConfig`](@ref) structs, [`FieldBCConfig`](@ref), and [`ParticleBCConfig`](@ref).
 4. **Construct the Solver**:
    - [`HybridSimulation`](@ref) for Hybrid-PIC (kinetic ions + fluid electrons).
@@ -30,18 +30,18 @@ Every `FLEKS.jl` simulation follows a clean, declarative workflow:
 
 ## Running the Test Suite
 
-`FLEKS.jl` includes a modular test suite ported from the C++ FLEKS standalone verification tests. You can run the entire suite or filter specific test modules via `test_args`:
+`LingXiaoPIC.jl` includes a modular test suite ported from the C++ FLEKS standalone verification tests. You can run the entire suite or filter specific test modules via `test_args`:
 
 ```julia
 using Pkg
 
 # Run all 11 test modules:
-Pkg.test("FLEKS")
+Pkg.test("LingXiaoPIC")
 
 # Run only Whistler & Ohm's law tests:
-Pkg.test("FLEKS"; test_args=["--test=whistler"])
+Pkg.test("LingXiaoPIC"; test_args=["--test=whistler"])
 
 # Run boundary condition and inner body tests:
-Pkg.test("FLEKS"; test_args=["bc", "body"])
+Pkg.test("LingXiaoPIC"; test_args=["bc", "body"])
 ```
 

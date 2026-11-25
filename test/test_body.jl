@@ -22,7 +22,7 @@
                 body_center = (0.0, 0.0, 0.0),
                 body_radius = 0.45
             )
-            grid = FLEKSGrid(cfg)
+            grid = PICGrid(cfg)
             B_bg = (0.0, 0.15, 1.0)
 
             for mode in (BODY_LINETIED, BODY_CONDUCTING, BODY_INSULATING)
@@ -103,7 +103,7 @@
                 body_center = (0.0, 0.0, 0.0),
                 body_radius = 0.45
             )
-            grid = FLEKSGrid(cfg)
+            grid = PICGrid(cfg)
 
             # 1. Absorbing lunar-like obstacle in streaming solar wind -> downstream wake cavity
             sp_cfg = SpeciesConfig(

@@ -105,7 +105,7 @@ function CCImplicitWorkspace(ndof::Int, m_aa::Int)
 end
 
 @doc raw"""
-    ImplicitPICSimulation(grid::FLEKSGrid, species_cfgs::Vector{SpeciesConfig};
+    ImplicitPICSimulation(grid::PICGrid, species_cfgs::Vector{SpeciesConfig};
                           solver_cfg=ImplicitSolverConfig(), field_bc=FieldBCConfig(), part_bc=ParticleBCConfig())
 
 Self-contained $\theta$-implicit full-PIC simulation state holding kinetic electron and ion
@@ -114,7 +114,7 @@ species (`PicParticles`), staggered `center_B`, `node_B`, `node_E`, `node_E_thet
 $\nabla\cdot\mathbf{E}$ cleaning buffers, and a `TimerOutput` profiler.
 """
 mutable struct ImplicitPICSimulation
-    grid::FLEKSGrid
+    grid::PICGrid
     solver_cfg::ImplicitSolverConfig
     field_bc::FieldBCConfig
     part_bc::ParticleBCConfig
@@ -186,7 +186,7 @@ mutable struct ImplicitPICSimulation
 end
 
 function ImplicitPICSimulation(
-        grid::FLEKSGrid,
+        grid::PICGrid,
         species_cfgs::Vector{SpeciesConfig};
         solver_cfg::ImplicitSolverConfig = ImplicitSolverConfig(),
         field_bc::FieldBCConfig = FieldBCConfig(),
@@ -252,7 +252,7 @@ function ImplicitPICSimulation(
         Float64[], Float64[], Float64[],
         nothing, nothing, nothing, nothing,
         0, 0.0, 0, 0.0, 0.0, 0,
-        TimerOutput("FLEKS Implicit-PIC")
+        TimerOutput("LingXiaoPIC Implicit-PIC")
     )
 end
 
@@ -385,7 +385,7 @@ end
 
 @inline function apply_ec_smooth!(
         mf::AMReX.JlMultiFab, scratch::AMReX.JlMultiFab,
-        grid::FLEKSGrid, lev::Int, n_passes::Int, coef::Float64
+        grid::PICGrid, lev::Int, n_passes::Int, coef::Float64
     )
     geom = geometry(grid, lev)
     AMReX.fill_boundary!(mf, geom)
@@ -888,7 +888,7 @@ function collect_owned_node_dofs(sim::ImplicitPICSimulation, dt::Float64)
     return dofs
 end
 
-function pack_node_mf_to_vec!(vec::AbstractVector{Float64}, mf_vec::AbstractVector{<:AMReX.JlMultiFab}, grid::FLEKSGrid)
+function pack_node_mf_to_vec!(vec::AbstractVector{Float64}, mf_vec::AbstractVector{<:AMReX.JlMultiFab}, grid::PICGrid)
     nlev = n_levels(grid)
     idx_ref = Ref(1)
     for lev in 0:(nlev - 1)
@@ -914,7 +914,7 @@ end
 
 function unpack_vec_to_node_mf!(
         mf_vec::AbstractVector{<:AMReX.JlMultiFab}, vec::AbstractVector{Float64},
-        grid::FLEKSGrid, field_bc::FieldBCConfig; apply_bc::Bool = true
+        grid::PICGrid, field_bc::FieldBCConfig; apply_bc::Bool = true
     )
     nlev = n_levels(grid)
     idx_ref = Ref(1)
@@ -1059,7 +1059,7 @@ function solve_implicit_E!(sim::ImplicitPICSimulation, dt::Float64)
 end
 
 """
-    push_particles_implicit_pc!(sp::PicParticles, grid::FLEKSGrid,
+    push_particles_implicit_pc!(sp::PicParticles, grid::PICGrid,
                                 node_E_theta::Vector{AMReX.JlMultiFab}, node_B::Vector{AMReX.JlMultiFab},
                                 dt::Float64; n_pc_iter::Int=2, pbc::ParticleBCConfig=ParticleBCConfig(),
                                 current_mf=nothing)
@@ -1164,7 +1164,7 @@ time-centered position `x_bar = x^n + 0.5 * v_bar * dt` and velocity `v^{n+1}` i
 end
 
 function push_particles_implicit_pc!(
-        sp::PicParticles, grid::FLEKSGrid,
+        sp::PicParticles, grid::PICGrid,
         node_E_theta::AbstractVector{<:AMReX.JlMultiFab}, node_B::AbstractVector{<:AMReX.JlMultiFab},
         dt::Float64; n_pc_iter::Int = 1, pbc::ParticleBCConfig = ParticleBCConfig(),
         current_mf::Union{Nothing, AbstractVector{<:AMReX.JlMultiFab}} = nothing
@@ -1496,7 +1496,7 @@ function _deposit_divE_charge_and_chi!(sim::ImplicitPICSimulation)::Float64
 end
 
 function _shift_particles_divE!(
-        sp::PicParticles, grid::FLEKSGrid,
+        sp::PicParticles, grid::PICGrid,
         node_grad_phi::AbstractVector{<:AMReX.JlMultiFab}
     )
     if sp.config.is_neutral
@@ -1825,7 +1825,7 @@ end
 # ---------------------------------------------------------------------------
 
 function _push_particles_esirkepov_subcycled!(
-        sp::PicParticles, grid::FLEKSGrid,
+        sp::PicParticles, grid::PICGrid,
         node_E_push::AbstractVector{<:AMReX.JlMultiFab},
         node_B_half::AbstractVector{<:AMReX.JlMultiFab},
         current_mf::AbstractVector{<:AMReX.JlMultiFab},

@@ -16,7 +16,7 @@
                 prob_hi = (1.0, 1.0, 1.0),
                 is_periodic = (true, true, true)
             )
-            grid = FLEKSGrid(cfg)
+            grid = PICGrid(cfg)
             u0 = (0.15, -0.08, 0.0)
             B0 = (0.0, 0.0, 0.5)
             # Convective electric field E0 = -u0 x B0 = (-u0_y B0_z, u0_x B0_z, 0)
@@ -95,7 +95,7 @@
                 prob_hi = (Lx, 1.0, 1.0),
                 is_periodic = (true, true, true)
             )
-            grid = FLEKSGrid(cfg)
+            grid = PICGrid(cfg)
 
             # Counter-streaming electron beams with neutralizing background ions
             v_beam = 0.15
@@ -284,7 +284,7 @@
                 if do_sm
                     AMReX.set_val!(sim_cc.node_smooth_E[1], 0.0)
                     AMReX.copy!(sim_cc.node_smooth_E[1], sim_cc.node_net_charge[1], 0, 0, 1, Int(AMReX.n_grow(sim_cc.node_smooth_E[1])))
-                    FLEKS.apply_ec_smooth!(sim_cc.node_smooth_E[1], sim_cc.smooth_scratch3[1], grid, 0, 1, 0.5)
+                    LingXiaoPIC.apply_ec_smooth!(sim_cc.node_smooth_E[1], sim_cc.smooth_scratch3[1], grid, 0, 1, 0.5)
                     average_node_to_center!(sim_cc.node_smooth_E[1], sim_cc.center_divE_rhs[1]; is_fake_2d = true)
                 else
                     average_node_to_center!(sim_cc.node_net_charge[1], sim_cc.center_divE_rhs[1]; is_fake_2d = true)
@@ -358,7 +358,7 @@
 
             # Mode 2: 3D magnetized exact Energy + Gauss's Law conservation
             let
-                grid3d = FLEKSGrid(GridConfig(
+                grid3d = PICGrid(GridConfig(
                     n_cells = (6, 4, 4),
                     prob_lo = (0.0, 0.0, 0.0),
                     prob_hi = (2π, 2.0, 2.0),
@@ -401,7 +401,7 @@
                 div_node_to_center!(sim3.node_E[1], sim3.center_div_E[1], inv_cell_size(grid3d, 0); is_fake_2d = false)
                 AMReX.set_val!(sim3.node_smooth_E[1], 0.0)
                 AMReX.copy!(sim3.node_smooth_E[1], sim3.node_net_charge[1], 0, 0, 1, Int(AMReX.n_grow(sim3.node_smooth_E[1])))
-                FLEKS.apply_ec_smooth!(sim3.node_smooth_E[1], sim3.smooth_scratch3[1], grid3d, 0, 1, 0.5)
+                LingXiaoPIC.apply_ec_smooth!(sim3.node_smooth_E[1], sim3.smooth_scratch3[1], grid3d, 0, 1, 0.5)
                 average_node_to_center!(sim3.node_smooth_E[1], sim3.center_divE_rhs[1]; is_fake_2d = false)
                 max_gauss_3d = 0.0
                 AMReX.each_fab(sim3.center_div_E[1]) do mfi, vbx, de_arr
@@ -422,7 +422,7 @@
                 prob_hi = (2π, 1.0, 1.0),
                 is_periodic = (true, true, true)
             )
-            grid = FLEKSGrid(cfg)
+            grid = PICGrid(cfg)
             sp1 = SpeciesConfig(
                 name = "beam_plus", charge = 1.0, mass = 1.0,
                 ppc = (2, 2, 1), density = 0.5,

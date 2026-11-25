@@ -4,7 +4,7 @@
     Bit
 
 Status bitmask flags and bitwise helper functions for cell (`cell_status`) and node
-(`node_status`) `iMultiFab` masks on a `FLEKSGrid`.
+(`node_status`) `iMultiFab` masks on a `PICGrid`.
 """
 module Bit
 

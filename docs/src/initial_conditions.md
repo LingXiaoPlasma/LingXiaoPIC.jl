@@ -3,7 +3,7 @@
 These presets port C++ FLEKS `src/ic/*`. Each one is an immutable struct of code-unit parameters. You build it from physical inputs through a constructor that takes the unit system first. Under [`NormalizedUnits`](@ref) the inputs are plain numbers.
 
 ```julia
-using FLEKS, Unitful
+using LingXiaoPIC, Unitful
 us  = PhysicalUnits(; L=100u"km", c=3000u"km/s")
 ic  = GemIC(us; b0=20u"nT", lambda=500u"km", n_b=0.2u"cm^-3", T_total=1u"keV", apert=0.1)
 ric = apply_initial_condition!(sim, ic; rng=MersenneTwister(1))

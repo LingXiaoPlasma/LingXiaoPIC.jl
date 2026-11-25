@@ -2,7 +2,7 @@
 
 ## $\theta$-Implicit Electromagnetic Formulation
 
-Explicit full-PIC algorithms must resolve both the electron plasma frequency $\omega_{pe}\Delta t < 2$ and the speed-of-light Courant condition $c\Delta t < \Delta x$. **FLEKS.jl** implements the semi-implicit Moment-Implicit / Energy-Conserving $\theta$-scheme ([`ImplicitPICSimulation`](@ref)), which eliminates the strict $\omega_{pe}$ and light-wave CFL constraints for large-scale kinetic plasma simulations.
+Explicit full-PIC algorithms must resolve both the electron plasma frequency $\omega_{pe}\Delta t < 2$ and the speed-of-light Courant condition $c\Delta t < \Delta x$. **LingXiaoPIC.jl** implements the semi-implicit Moment-Implicit / Energy-Conserving $\theta$-scheme ([`ImplicitPICSimulation`](@ref)), which eliminates the strict $\omega_{pe}$ and light-wave CFL constraints for large-scale kinetic plasma simulations.
 
 ### Time-Centered Field Equations
 
@@ -28,7 +28,7 @@ Substituting $\mathbf{J}_{\text{bar}}$ into Ampère's law yields the linear syst
 
 $$\mathcal{A}\mathbf{E}^{n+1/2} = \mathbf{E}^{n+1/2} + \sum_{g'} \mathbb{M}_{g, g'}\mathbf{E}^{n+1/2}_{g'} + (\theta \Delta t)^2 \nabla \times (\nabla \times \mathbf{E}^{n+1/2})$$
 
-`FLEKS.jl` wraps $\mathcal{A}$ in a zero-allocation `LinearOperator` from `LinearOperators.jl` and solves for $\mathbf{E}^\theta$ using preallocated `Krylov.GmresWorkspace` (`SOLVER_GMRES`) or `Krylov.BicgstabWorkspace` (`SOLVER_BICGSTAB`) in [`solve_implicit_E!`](@ref).
+`LingXiaoPIC.jl` wraps $\mathcal{A}$ in a zero-allocation `LinearOperator` from `LinearOperators.jl` and solves for $\mathbf{E}^\theta$ using preallocated `Krylov.GmresWorkspace` (`SOLVER_GMRES`) or `Krylov.BicgstabWorkspace` (`SOLVER_BICGSTAB`) in [`solve_implicit_E!`](@ref).
 
 Supported preconditioners (`PrecondType`):
 - `PRECOND_BLOCK_JACOBI`: Exact inversion of the $3\times 3$ nodal self-coupling block $(I_3 + \mathbb{M}_{00})^{-1}$ at every owned node via `StaticArrays.SMatrix{3,3}`.
@@ -37,7 +37,7 @@ Supported preconditioners (`PrecondType`):
 
 ### Energy-Conserving Spatial Smoothing (Lapenta 2023)
 
-When `smooth_E = true` (`n_smooth_E`, `coef_smooth_E`), `FLEKS.jl` applies a symmetric directional binomial smoothing operator $\mathbb{S} = \mathbb{S}^T$ consistently to both sides of the particle-field coupling (Lapenta 2023, *Physics* 5(1), 72–89):
+When `smooth_E = true` (`n_smooth_E`, `coef_smooth_E`), `LingXiaoPIC.jl` applies a symmetric directional binomial smoothing operator $\mathbb{S} = \mathbb{S}^T$ consistently to both sides of the particle-field coupling (Lapenta 2023, *Physics* 5(1), 72–89):
 - Particles are pushed with the smoothed half-step electric field $\tilde{\mathbf{E}}^{n+1/2} = \mathbb{S}\mathbf{E}^{n+1/2}$.
 - Ampère's law uses the adjoint-smoothed current $\tilde{\mathbf{J}} = \mathbb{S}\bar{\mathbf{J}}$, replacing $\hat{\mathbf{J}} \to \mathbb{S}\hat{\mathbf{J}}$ and $\mathbb{M}\mathbf{E}^{n+1/2} \to \mathbb{S}\mathbb{M}\mathbb{S}\mathbf{E}^{n+1/2}$ in the matrix-free operator.
 

@@ -72,7 +72,7 @@ Return the next scheduled simulation time (`Inf` if time-based triggering is ina
 """
     PlotSpec(; prefix="plt", format=:amrex, vars=["{fluid}"], real4=true,
                include_particles=false, lev=0, plot_min=nothing, plot_max=nothing,
-               headline="FLEKS.jl output")
+               headline="LingXiaoPIC.jl output")
 
 Specification for a simulation output stream (`format ∈ (:amrex, :amrex_hdf5, :idl_out)`).
 """
@@ -85,7 +85,7 @@ Base.@kwdef struct PlotSpec
     lev::Int = 0
     plot_min::Union{Nothing, NTuple{3, Float64}} = nothing
     plot_max::Union{Nothing, NTuple{3, Float64}} = nothing
-    headline::String = "FLEKS.jl output"
+    headline::String = "LingXiaoPIC.jl output"
 end
 
 """
@@ -436,7 +436,7 @@ end
     write_idl_out!(sim::AbstractSimulation, filepath::AbstractString;
                    vars=["{fluid}"], real4=true, lev=0,
                    plot_min=nothing, plot_max=nothing,
-                   headline="FLEKS.jl output") -> String
+                   headline="LingXiaoPIC.jl output") -> String
 
 Write a single-file SWMF/BATSRUS `.out` IDL Fortran-unformatted binary file (compatible with
 `Batsrus.jl`'s `load(filepath)` and `flekspy`) for AMR level `lev`.
@@ -450,7 +450,7 @@ function write_idl_out!(
         lev::Int = 0,
         plot_min::Union{Nothing, NTuple{3, Float64}} = nothing,
         plot_max::Union{Nothing, NTuple{3, Float64}} = nothing,
-        headline::AbstractString = "FLEKS.jl output"
+        headline::AbstractString = "LingXiaoPIC.jl output"
     )::String
     grid = sim.grid
     varnames = expand_plot_vars(vars, sim)
@@ -764,7 +764,7 @@ function _calc_max_divE(sim::AbstractSimulation)::Float64
     return max_val
 end
 
-function _species_kin_energy_and_count(sp::PicParticles, grid::FLEKSGrid)
+function _species_kin_energy_and_count(sp::PicParticles, grid::PICGrid)
     ke = 0.0
     npart = 0
     for lev in 0:(n_levels(grid) - 1)

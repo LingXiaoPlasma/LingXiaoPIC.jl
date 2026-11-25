@@ -34,8 +34,8 @@ Because the Esirkepov deposition conserves charge, $\nabla\cdot\mathbf E - 4\pi\
 ## Example: vacuum light wave
 
 ```julia
-using FLEKS
-grid = FLEKSGrid(GridConfig(n_cells=(32, 4, 1), prob_hi=(2π, π/4, 1.0)))
+using LingXiaoPIC
+grid = PICGrid(GridConfig(n_cells=(32, 4, 1), prob_hi=(2π, π/4, 1.0)))
 sim = ExplicitPICSimulation(grid, SpeciesConfig[];
                             solver_cfg=ExplicitSolverConfig(use_predictor_corrector=true))
 init_explicit_fields!(sim; E_fn=(x, y, z) -> (0.0, 0.1cos(x), 0.0),
@@ -52,7 +52,7 @@ Physical inputs work the same way as for the other solvers:
 using Unitful
 us  = PhysicalUnits(; L=1u"km")          # c = speed of light by default
 el  = Species(name="e", charge=-1, mass=9.109e-31u"kg", n=1u"cm^-3", temperature=1u"keV")
-sim = ExplicitPICSimulation(FLEKSGrid(us, dom), [el]; units=us,
+sim = ExplicitPICSimulation(PICGrid(us, dom), [el]; units=us,
                             options=ExplicitSolverConfig(relativistic=true))
 ```
 

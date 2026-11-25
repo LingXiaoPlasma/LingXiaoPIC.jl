@@ -17,7 +17,7 @@
                     prob_hi = (1.0, 1.0, 1.0),
                     is_periodic = (true, true, true)
                 )
-                grid = FLEKSGrid(cfg)
+                grid = PICGrid(cfg)
                 sp_cfg = SpeciesConfig(
                     name = "protons",
                     charge = 1.0,
@@ -63,7 +63,7 @@
                     prob_hi = (1.0, 1.0, 1.0),
                     is_periodic = (true, true, true)
                 )
-                grid = FLEKSGrid(cfg)
+                grid = PICGrid(cfg)
                 sp_e = SpeciesConfig(
                     name = "electrons", charge = -1.0, mass = 1.0,
                     ppc = (4, 4, 1), density = 1.0,
@@ -114,7 +114,7 @@
                 prob_hi = (Lx, 1.0, 1.0),
                 is_periodic = (true, true, true)
             )
-            grid = FLEKSGrid(cfg)
+            grid = PICGrid(cfg)
             sp_cfg = SpeciesConfig(
                 name = "protons",
                 charge = 1.0,

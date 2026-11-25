@@ -8,7 +8,7 @@ const RX_US = PhysicalUnits(; L = 100u"km", c = 100u"km/s")
 const RX_L = 100u"km"
 
 function _rx_grid(; nx = 16)
-    return FLEKSGrid(
+    return PICGrid(
         RX_US, Domain(
             lo = (100RX_L, -0.05RX_L, -0.05RX_L), hi = (106.4RX_L, 0.05RX_L, 0.05RX_L),
             n_cells = (nx, 2, 1)
@@ -246,7 +246,7 @@ end
             usx = PhysicalUnits(; L = 1.0e5u"m", c = 1.0e5u"m/s")
             P_exp = ν * n0 * 4π * (R^2 * H + 2R * H^2 + 2H^3)     # m^-3 s^-1 × m^3
             prod_rate(lo; comp, optical = nothing) = begin
-                g = FLEKSGrid(
+                g = PICGrid(
                     usx, Domain(
                         lo = (lo, lo, lo) .* 1.0e5u"m", hi = (lo + 8, lo + 8, lo + 8) .* 1.0e5u"m",
                         n_cells = (24, 24, 24), max_grid_size = 24
@@ -301,14 +301,14 @@ end
             for rr in (1.0005, 1.001, 1.002, 1.004)
                 r = rr                                             # code units (L = Rp)
                 τ = 1.0e17 * exp(-(rr - 1) * Rp / 1.0e4) * σ * 1.0e4
-                att = photo_attenuation(exo, FLEKS.SVector(r, 0.0, 0.0), r)
+                att = photo_attenuation(exo, LingXiaoPIC.SVector(r, 0.0, 0.0), r)
                 expect = τ >= 11.5 ? 1.0e-5 : max(exp(-max(τ, 6.0e-3)), 1.0e-5)
                 @test att ≈ expect rtol = 1.0e-6
                 # slanted (60° SZA): τ/μ
-                x = FLEKS.SVector(r * cosd(60), r * sind(60), 0.0)
+                x = LingXiaoPIC.SVector(r * cosd(60), r * sind(60), 0.0)
                 expect60 = τ / 0.5 >= 11.5 ? 1.0e-5 : max(exp(-max(τ, 6.0e-3) / 0.5), 1.0e-5)
                 @test photo_attenuation(exo, x, r) ≈ expect60 rtol = 1.0e-6
-                @test photo_attenuation(exo, FLEKS.SVector(-r, 0.0, 0.0), r) == 1.0e-5   # nightside
+                @test photo_attenuation(exo, LingXiaoPIC.SVector(-r, 0.0, 0.0), r) == 1.0e-5   # nightside
             end
             exoC = exosphere(
                 usx; planet_radius = Rp * u"m", components = [comp],
@@ -317,14 +317,14 @@ end
             r = 1.004
             τ = 1.0e17 * exp(-0.004 * Rp / 1.0e4) * σ * 1.0e4
             ch = chapman_function(r * Rp / 1.0e4, 1.0)
-            @test photo_attenuation(exoC, FLEKS.SVector(r, 0.0, 0.0), r) ≈ max(exp(-τ * ch), 1.0e-6) rtol = 1.0e-10
+            @test photo_attenuation(exoC, LingXiaoPIC.SVector(r, 0.0, 0.0), r) ≈ max(exp(-τ * ch), 1.0e-6) rtol = 1.0e-10
             @test chapman_function(1000.0, 1.0) ≈ 1.0 rtol = 0.03                      # overhead sun → ≈ 1/μ = 1 (fit accuracy)
-            @test photo_attenuation(exoC, FLEKS.SVector(-r, 0.0, 0.0), r) < 1.0e-5
+            @test photo_attenuation(exoC, LingXiaoPIC.SVector(-r, 0.0, 0.0), r) < 1.0e-5
             sc = ShadowCylinder(usx; solar_dir = (1, 0, 0), radius = Rp * u"m", half_height = 10Rp * u"m")
             exoS = exosphere(usx; planet_radius = Rp * u"m", components = [comp], shadow = sc)
-            @test photo_attenuation(exoS, FLEKS.SVector(-2.0, 0.5, 0.0), 2.06) == 0.0
-            @test photo_attenuation(exoS, FLEKS.SVector(-2.0, 1.5, 0.0), 2.5) == 1.0
-            @test photo_attenuation(exoS, FLEKS.SVector(2.0, 0.5, 0.0), 2.06) == 1.0
+            @test photo_attenuation(exoS, LingXiaoPIC.SVector(-2.0, 0.5, 0.0), 2.06) == 0.0
+            @test photo_attenuation(exoS, LingXiaoPIC.SVector(-2.0, 1.5, 0.0), 2.5) == 1.0
+            @test photo_attenuation(exoS, LingXiaoPIC.SVector(2.0, 0.5, 0.0), 2.06) == 1.0
             @test_throws ArgumentError exosphere(
                 usx; planet_radius = Rp * u"m", components = [comp], shadow = sc,
                 optical_depth = OpticalDepth(usx; cross_sections = [σ * u"m^2"], solar_dir = (1, 0, 0))
@@ -336,7 +336,7 @@ end
         @testset "ionosphereemission: shell mass, outward velocities, charge-neutral pairs" begin
             usx = PhysicalUnits(; L = 1000u"km", c = 3000u"km/s")
             R = 1000u"km"
-            g = FLEKSGrid(usx, Domain(lo = (-3R, -3R, -0.125R), hi = (3R, 3R, 0.125R), n_cells = (24, 24, 1)))
+            g = PICGrid(usx, Domain(lo = (-3R, -3R, -0.125R), hi = (3R, 3R, 0.125R), n_cells = (24, 24, 1)))
             ion = Species(name = "O+", mass = 16mp, n = 1u"cm^-3", ppc = (1, 1, 1))
             ele = Species(name = "e", charge = -1, mass = 9.109e-31u"kg", n = 1u"cm^-3", ppc = (1, 1, 1))
             sim = ExplicitPICSimulation(g, [ion, ele]; units = usx)

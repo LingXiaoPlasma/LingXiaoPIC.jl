@@ -1,16 +1,16 @@
 # Units & Physical Inputs
 
-FLEKS.jl takes **physical inputs**, in SI or in a convenient planetary unit set, and converts them **once**, when the simulation is built, into normalized code units. You never convert to code units by hand, and a dimensional number without units is rejected.
+LingXiaoPIC.jl takes **physical inputs**, in SI or in a convenient planetary unit set, and converts them **once**, when the simulation is built, into normalized code units. You never convert to code units by hand, and a dimensional number without units is rejected.
 
 ```julia
-using FLEKS, Unitful
+using LingXiaoPIC, Unitful
 
 R_M = 2439.7u"km"                          # Mercury radius
 us  = PlanetaryUnits(R_M; c=3000u"km/s")   # 1 code length = 1 R_M, reduced c
 
 dom = Domain(lo=(-4R_M, -4R_M, -0.5R_M), hi=(4R_M, 4R_M, 0.5R_M),
              n_cells=(64, 64, 1), body_radius=R_M)
-grid = FLEKSGrid(us, dom)
+grid = PICGrid(us, dom)
 
 sw = Species(name="H+", n=30u"cm^-3", velocity=(-400u"km/s", 0u"km/s", 0u"km/s"),
              temperature=10u"eV", ppc=(4, 4, 1))

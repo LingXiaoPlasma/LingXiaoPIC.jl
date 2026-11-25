@@ -1,6 +1,6 @@
 # # Planetary Magnetosphere, Intrinsic Field & Exosphere Interaction
 #
-# This showcase demonstrates **FLEKS.jl**'s space-physics modeling stack in physical
+# This showcase demonstrates **LingXiaoPIC.jl**'s space-physics modeling stack in physical
 # planetary coordinates ([`PlanetaryUnits`](@ref)):
 #
 # 1. **Unitful Planetary Configuration**: Expressing all domain bounds, plasma parameters,
@@ -22,7 +22,7 @@
 # ```
 
 using AMReX
-using FLEKS
+using LingXiaoPIC
 using Unitful
 using UniformStreamlines
 using CairoMakie
@@ -48,7 +48,7 @@ dom = Domain(
     periodic = (true, true, true),
     body_radius = 1.0R_p,
 )
-grid = FLEKSGrid(us, dom)
+grid = PICGrid(us, dom)
 
 # ## 2. Intrinsic Dipole + Crustal Anomaly Field
 #
@@ -56,7 +56,7 @@ grid = FLEKSGrid(us, dom)
 # representing a noon-midnight meridional cross-section with equatorial strength $B_{\text{eq}} = 35\text{ nT}$)
 # superposed with a degree-2 crustal anomaly loaded from the test coefficient table:
 
-crustal_file = joinpath(pkgdir(FLEKS), "test", "data", "crustal_nm2.txt")
+crustal_file = joinpath(pkgdir(LingXiaoPIC), "test", "data", "crustal_nm2.txt")
 b0_field = intrinsic_field(
     us;
     dipole = DipoleField(B_eq = 35.0u"nT", r_ref = R_p, theta_deg = 90.0, phi_deg = 90.0),

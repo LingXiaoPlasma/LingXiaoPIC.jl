@@ -1,14 +1,14 @@
 # High-Order Zero-Allocation Gridded Field Interpolation & Analytical Derivatives via FastInterpolations.jl
 
 """
-    extract_level_grid_data(grid::FLEKSGrid, mf::AMReX.JlMultiFab;
+    extract_level_grid_data(grid::PICGrid, mf::AMReX.JlMultiFab;
                             lev::Int=0, comp::Int=1, nodal::Union{Nothing, Bool}=nothing)
 
 Extract the physical coordinate ranges and a dense array for component `comp` (`1`-based)
 of `mf` on level `lev`. Returns `(axes_tuple, data_array)` suitable for `FastInterpolations`.
 """
 function extract_level_grid_data(
-        grid::FLEKSGrid, mf::AMReX.JlMultiFab;
+        grid::PICGrid, mf::AMReX.JlMultiFab;
         lev::Int = 0, comp::Int = 1, nodal::Union{Nothing, Bool} = nothing
     )
     geom = AMReX.geometry(grid, lev)
@@ -69,7 +69,7 @@ function extract_level_grid_data(
 end
 
 """
-    build_scalar_interpolant(grid::FLEKSGrid, mf::AMReX.JlMultiFab;
+    build_scalar_interpolant(grid::PICGrid, mf::AMReX.JlMultiFab;
                              lev::Int=0, comp::Int=1, method::Symbol=:cubic,
                              nodal::Union{Nothing, Bool}=nothing)
 
@@ -77,7 +77,7 @@ Construct a zero-allocation `FastInterpolations` 2D or 3D interpolant (`:linear`
 or `:cubic`) from component `comp` of `mf` on level `lev`.
 """
 function build_scalar_interpolant(
-        grid::FLEKSGrid, mf::AMReX.JlMultiFab;
+        grid::PICGrid, mf::AMReX.JlMultiFab;
         lev::Int = 0, comp::Int = 1, method::Symbol = :cubic,
         nodal::Union{Nothing, Bool} = nothing
     )
@@ -121,14 +121,14 @@ struct VectorFieldInterpolant{IT}
 end
 
 """
-    build_vector_field_interpolant(grid::FLEKSGrid, mf::AMReX.JlMultiFab;
+    build_vector_field_interpolant(grid::PICGrid, mf::AMReX.JlMultiFab;
                                    lev::Int=0, method::Symbol=:cubic,
                                    nodal::Union{Nothing, Bool}=nothing) -> VectorFieldInterpolant
 
 Build a 3-component `VectorFieldInterpolant` from a 3-component `MultiFab` (`node_B`, `center_B`, or `node_E`).
 """
 function build_vector_field_interpolant(
-        grid::FLEKSGrid, mf::AMReX.JlMultiFab;
+        grid::PICGrid, mf::AMReX.JlMultiFab;
         lev::Int = 0, method::Symbol = :cubic,
         nodal::Union{Nothing, Bool} = nothing
     )
@@ -139,7 +139,7 @@ function build_vector_field_interpolant(
 end
 
 function build_vector_field_interpolant(
-        grid::FLEKSGrid, mf::AMReX.JlMultiFab, lev::Int;
+        grid::PICGrid, mf::AMReX.JlMultiFab, lev::Int;
         method::Symbol = :cubic,
         is_node::Union{Nothing, Bool} = nothing,
         nodal::Union{Nothing, Bool} = is_node

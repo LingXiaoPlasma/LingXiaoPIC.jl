@@ -42,7 +42,7 @@ end
 @testset "Explicit full-PIC solver (lightwave, langmuir, Gauss's law)" begin
     let
         L = 2π
-        grid = FLEKSGrid(GridConfig(n_cells = (32, 4, 1), prob_lo = (0.0, 0.0, 0.0), prob_hi = (L, L / 8, 1.0)))
+        grid = PICGrid(GridConfig(n_cells = (32, 4, 1), prob_lo = (0.0, 0.0, 0.0), prob_hi = (L, L / 8, 1.0)))
 
         @testset "lightwave: vacuum EM wave, leapfrog & predictor-corrector" begin
             for pc in (false, true)
@@ -127,7 +127,7 @@ end
         @testset "relativistic pusher option & physical-units constructor" begin
             us = PhysicalUnits(; L = 1u"km")
             sp = Species(name = "e", charge = -1, mass = 9.1093837e-31u"kg", n = 1u"cm^-3", temperature = 1u"keV", ppc = (1, 1, 1))
-            gp = FLEKSGrid(us, Domain(lo = (0u"km", 0u"km", 0u"km"), hi = (8u"km", 8u"km", 1u"km"), n_cells = (8, 8, 1)))
+            gp = PICGrid(us, Domain(lo = (0u"km", 0u"km", 0u"km"), hi = (8u"km", 8u"km", 1u"km"), n_cells = (8, 8, 1)))
             sim = ExplicitPICSimulation(gp, [sp]; units = us, options = ExplicitSolverConfig(relativistic = true))
             @test sim.units === us
             init_particles_maxwellian!(sim.species[1], gp; rng = MersenneTwister(3))

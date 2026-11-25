@@ -68,7 +68,7 @@
         @test b_t[2] ≈ (3.0 / 2.0) * (2.0 * sin(1.5 * 0.4)) rtol = 1e-12
 
         # Populate MultiFabs
-        grid = FLEKSGrid(GridConfig(n_cells = (8, 8, 1), prob_lo = (-2.0, -2.0, 0.0), prob_hi = (2.0, 2.0, 1.0), is_periodic = (true, true, true)))
+        grid = PICGrid(GridConfig(n_cells = (8, 8, 1), prob_lo = (-2.0, -2.0, 0.0), prob_hi = (2.0, 2.0, 1.0), is_periodic = (true, true, true)))
         cB = [allocate_cell_mf(grid, 0, 3)]
         nB = [allocate_node_mf(grid, 0, 3)]
         nE = [allocate_node_mf(grid, 0, 3)]

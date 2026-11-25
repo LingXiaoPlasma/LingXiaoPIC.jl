@@ -18,7 +18,7 @@
                 prob_hi = (1.0, 1.0, 1.0),
                 is_periodic = (true, true, true)
             )
-            grid = FLEKSGrid(cfg)
+            grid = PICGrid(cfg)
             sp_cfg = SpeciesConfig(
                 name = "ions", charge = 1.0, mass = 2.0,
                 ppc = (4, 4, 1), density = 1.5,
@@ -74,7 +74,7 @@
                 ref_ratio = 2,
                 max_grid_size = 8
             )
-            grid = FLEKSGrid(cfg; refine_shapes = AbstractGeoShape[refine_patch])
+            grid = PICGrid(cfg; refine_shapes = AbstractGeoShape[refine_patch])
             @test finest_level(grid) == 1
             @test n_levels(grid) == 2
 
@@ -161,7 +161,7 @@
                 ref_ratio = 2,
                 max_grid_size = 8
             )
-            grid = FLEKSGrid(cfg; refine_shapes = AbstractGeoShape[refine_3d])
+            grid = PICGrid(cfg; refine_shapes = AbstractGeoShape[refine_3d])
             @test !grid.is_fake_2d
             @test grid.ndim == 3
             @test finest_level(grid) == 1

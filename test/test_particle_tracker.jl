@@ -14,7 +14,7 @@
             prob_hi = (10.0, 10.0, 10.0),
             is_periodic = (true, true, true)
         )
-        grid = FLEKSGrid(cfg)
+        grid = PICGrid(cfg)
 
         @testset "Non-relativistic gyromotion in uniform B_z = B0" begin
             q = 1.0

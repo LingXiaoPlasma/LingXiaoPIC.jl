@@ -627,7 +627,7 @@ end
 Apply the [`BeamIC`](@ref) split to freshly loaded particles of `sp` (particles of a cell
 are stored consecutively by `init_particles_maxwellian!`).
 """
-function apply_beam_split!(sp::PicParticles, grid::FLEKSGrid, ic::BeamIC)
+function apply_beam_split!(sp::PicParticles, grid::PICGrid, ic::BeamIC)
     ppc = sp.config.ppc
     npc = ppc[1] * ppc[2] * (grid.is_fake_2d ? 1 : ppc[3])
     nbeam = floor(Int, npc * ic.ratio)
@@ -676,7 +676,7 @@ Load the particles of species `sp` with the density, drift and thermal-speed pro
 `ic` (the IC must already be resolved with [`resolve_ic`](@ref)).
 """
 function load_species_ic!(
-        sp::PicParticles, grid::FLEKSGrid, ic::AbstractInitialCondition;
+        sp::PicParticles, grid::PICGrid, ic::AbstractInitialCondition;
         rng::AbstractRNG = Random.default_rng(), random_pos::Bool = false
     )
     cfg = sp.config

@@ -123,7 +123,7 @@ end
         d_e = uconvert(u"km", Unitful.c0 / ωpe_SI)
         us = PhysicalUnits(; L = d_e)                         # one code length = d_e
         dom = Domain(lo = (0u"km", 0u"km", 0u"km"), hi = (2π * d_e, d_e, d_e), n_cells = (32, 2, 1))
-        grid = FLEKSGrid(us, dom)
+        grid = PICGrid(us, dom)
         el = Species(name = "e", charge = -1, mass = m_e, n = n_e, ppc = (2, 2, 1), quiet_start = true)
         ion = Species(name = "p", charge = 1, mass = Unitful.mp * 1.0e4, n = n_e, ppc = (2, 2, 1), quiet_start = true)
         sim = ImplicitPICSimulation(

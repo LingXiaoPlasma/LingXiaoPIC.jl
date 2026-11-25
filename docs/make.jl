@@ -2,7 +2,7 @@ using Documenter
 using DocumenterVitepress
 using Literate
 using AMReX
-using FLEKS
+using LingXiaoPIC
 
 !AMReX.amrex_initialized() && AMReX.amrex_init(false)
 
@@ -29,16 +29,16 @@ for script in DEMO_SCRIPTS
     )
 end
 
-DocMeta.setdocmeta!(FLEKS, :DocTestSetup, :(using AMReX, FLEKS); recursive = true)
+DocMeta.setdocmeta!(LingXiaoPIC, :DocTestSetup, :(using AMReX, LingXiaoPIC); recursive = true)
 
 try
     makedocs(;
-        modules = [FLEKS],
+        modules = [LingXiaoPIC],
         authors = "Hongyang Zhou <hyzhou@umich.edu>",
-        repo = Remotes.GitHub("henry2004y", "FLEKS.jl"),
-        sitename = "FLEKS.jl",
+        repo = Remotes.GitHub("henry2004y", "LingXiaoPIC.jl"),
+        sitename = "LingXiaoPIC.jl",
         format = DocumenterVitepress.MarkdownVitepress(
-            repo = "github.com/henry2004y/FLEKS.jl",
+            repo = "github.com/henry2004y/LingXiaoPIC.jl",
             devbranch = "main",
             devurl = "dev",
             build_vitepress = get(ENV, "BUILD_VITEPRESS", "true") == "true",
@@ -76,7 +76,7 @@ try
     )
 
     DocumenterVitepress.deploydocs(;
-        repo = "github.com/henry2004y/FLEKS.jl",
+        repo = "github.com/henry2004y/LingXiaoPIC.jl",
         target = joinpath(@__DIR__, "build"),
         branch = "gh-pages",
         devbranch = "main",

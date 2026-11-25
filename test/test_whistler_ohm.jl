@@ -19,7 +19,7 @@
                 prob_hi = (Lx, Ly, 1.0),
                 is_periodic = (true, true, true)
             )
-            grid = FLEKSGrid(cfg)
+            grid = PICGrid(cfg)
             dx = cell_size(grid, 0)
 
             # 1. Polytropic closure unit test: polytropic_closure(rho, p0, inv_rho0, gamma, Te)
@@ -127,7 +127,7 @@
                     prob_hi = (Lx, 1.0, 1.0),
                     is_periodic = (true, true, true)
                 )
-                grid = FLEKSGrid(cfg)
+                grid = PICGrid(cfg)
                 sp_cfg = SpeciesConfig(
                     name = "ions", charge = 1.0, mass = 1.0e6,
                     ppc = (1, 1, 1), density = 1.0,

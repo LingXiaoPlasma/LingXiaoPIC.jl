@@ -2,7 +2,7 @@
 # Matching FLEKS ParticlesResample.cpp and Grid.cpp
 
 """
-    split_particles!(sp::PicParticles, grid::FLEKSGrid, cfg::SplitMergeConfig; rng=Random.default_rng()) -> Int
+    split_particles!(sp::PicParticles, grid::PICGrid, cfg::SplitMergeConfig; rng=Random.default_rng()) -> Int
 
 Split overweight particles cell-by-cell when a particle's weight `|qp|` exceeds `cfg.split_limit` times
 the target per-particle weight in that cell (or when cell particle count is below target).
@@ -10,7 +10,7 @@ Strictly conserves total mass/charge, 3-momentum, and kinetic energy.
 Returns the number of newly created child particles.
 """
 function split_particles!(
-        sp::PicParticles, grid::FLEKSGrid, cfg::SplitMergeConfig;
+        sp::PicParticles, grid::PICGrid, cfg::SplitMergeConfig;
         rng::AbstractRNG = Random.default_rng()
     )::Int
     if !cfg.enable_split
@@ -293,14 +293,14 @@ function merge_cluster_exact!(
 end
 
 """
-    merge_particles!(sp::PicParticles, grid::FLEKSGrid, cfg::SplitMergeConfig; rng=Random.default_rng()) -> Int
+    merge_particles!(sp::PicParticles, grid::PICGrid, cfg::SplitMergeConfig; rng=Random.default_rng()) -> Int
 
 Merge particles in cells where `N_cell > cfg.merge_limit * N_ppc` (e.g., 6-to-5 merging or general
 `n_part_combine -> n_part_new` merging) while strictly conserving cell mass/charge, 3-momentum, and
 kinetic energy. Returns the number of removed particles.
 """
 function merge_particles!(
-        sp::PicParticles, grid::FLEKSGrid, cfg::SplitMergeConfig;
+        sp::PicParticles, grid::PICGrid, cfg::SplitMergeConfig;
         rng::AbstractRNG = Random.default_rng()
     )::Int
     if !cfg.enable_merge
@@ -404,7 +404,7 @@ end
 # ---------------------------------------------------------------------------
 
 """
-    sync_amr_fields!(grid::FLEKSGrid, center_B::Vector{AMReX.JlMultiFab},
+    sync_amr_fields!(grid::PICGrid, center_B::Vector{AMReX.JlMultiFab},
                      node_B::Vector{AMReX.JlMultiFab}, node_E::Vector{AMReX.JlMultiFab},
                      field_bc::FieldBCConfig)
 
@@ -414,7 +414,7 @@ Synchronize multi-level electromagnetic fields across coarse-fine AMR interfaces
    and `NodeBilinear`).
 """
 function sync_amr_fields!(
-        grid::FLEKSGrid,
+        grid::PICGrid,
         center_B::AbstractVector{<:AMReX.JlMultiFab},
         node_B::AbstractVector{<:AMReX.JlMultiFab},
         node_E::AbstractVector{<:AMReX.JlMultiFab},

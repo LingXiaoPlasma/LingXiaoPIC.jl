@@ -43,7 +43,7 @@ Each step of [`apply_reactions!`](@ref) runs:
 [`step_with_reactions!`](@ref) is `apply_reactions!` followed by the regular solver step.
 
 ```julia
-using FLEKS, Unitful
+using LingXiaoPIC, Unitful
 us  = PhysicalUnits(; L=100u"km", c=100u"km/s")
 exo = exosphere(us; planet_radius=3389.5u"km", components=[
           NeutralComponent(profile=:exponential, n0=1e17u"m^-3", H=10u"km", T=300u"K", name="O")])

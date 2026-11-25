@@ -7,14 +7,14 @@ using Aqua
     let
         @testset "Code Quality & Hygiene (Aqua.jl)" begin
             Aqua.test_all(
-                FLEKS;
+                LingXiaoPIC;
                 ambiguities = false,
                 piracies = false,
                 stale_deps = false,
                 persistent_tasks = false,
                 deps_compat = (check_extras = false, ignore = [:AMReX, :LinearAlgebra, :Printf, :Random, :SparseArrays])
             )
-            own_piracies = filter(Aqua.Piracy.hunt(FLEKS)) do m
+            own_piracies = filter(Aqua.Piracy.hunt(LingXiaoPIC)) do m
                 !occursin("CxxWrap", string(m.sig))
             end
             @test isempty(own_piracies)
@@ -50,7 +50,7 @@ using Aqua
                 prob_hi = (1.0, 1.0, 1.0),
                 is_periodic = (true, true, true)
             )
-            grid = FLEKSGrid(cfg)
+            grid = PICGrid(cfg)
             sp_cfg = SpeciesConfig(
                 name = "ions", charge = 1.0, mass = 1.0,
                 ppc = (1, 1, 1), density = 1.0,
@@ -104,7 +104,7 @@ using Aqua
                 prob_hi = (1.0, 1.0, 1.0),
                 is_periodic = (true, true, true)
             )
-            grid = FLEKSGrid(cfg)
+            grid = PICGrid(cfg)
             sp_cfg = SpeciesConfig(
                 name = "ions", charge = 1.0, mass = 1.0,
                 ppc = (2, 2, 1), density = 1.0,

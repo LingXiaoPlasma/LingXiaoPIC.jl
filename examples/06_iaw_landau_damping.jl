@@ -1,7 +1,7 @@
 # # Hybrid-PIC Ion Acoustic Wave (IAW) & Landau Damping
 #
 # This demo ports the **Ion Acoustic Wave (IAW)** Hybrid-PIC benchmark deck
-# (`fleks_decks/iaw/PARAM.in`, matched to the Hybrid-VPIC reference setup) to **FLEKS.jl**.
+# (`fleks_decks/iaw/PARAM.in`, matched to the Hybrid-VPIC reference setup) to **LingXiaoPIC.jl**.
 #
 # Physical setup:
 # - **Unmagnetized Plasma ($\mathbf{B} = 0$)**: A single-wavelength ion density perturbation
@@ -23,7 +23,7 @@
 # ```
 
 using AMReX
-using FLEKS
+using LingXiaoPIC
 using Unitful
 using CairoMakie
 using Printf
@@ -46,7 +46,7 @@ dom_iaw = Domain(;
     periodic = (true, true, true),
     max_grid_size = 24,
 )
-grid_iaw = FLEKSGrid(us, dom_iaw)
+grid_iaw = PICGrid(us, dom_iaw)
 
 sp_iaw = Species(;
     name = "H+",
@@ -177,7 +177,7 @@ end
 
 # ## 4. Time Integration & Diagnostics
 #
-# We advance the `FLEKS.jl` Hybrid-PIC simulation for `1600` steps ($t_{\max} = 32.0\,\text{s}$)
+# We advance the `LingXiaoPIC.jl` Hybrid-PIC simulation for `1600` steps ($t_{\max} = 32.0\,\text{s}$)
 # and record the space-time density perturbation $\delta\rho(x, t)/\rho_0$, the fundamental
 # $\sin(kx)$ projection $\hat{n}_1(t)/\epsilon$, and the $L_2$ norm $\|\delta\rho/\rho_0\|_2$:
 
@@ -269,7 +269,7 @@ lines!(
 )
 scatter!(
     ax2, t_hist[1:2:end], sin_hist[1:2:end];
-    color = :dodgerblue3, markersize = 8, label = L"FLEKS.jl Hybrid-PIC ($\sin kx$)"
+    color = :dodgerblue3, markersize = 8, label = L"LingXiaoPIC.jl Hybrid-PIC ($\sin kx$)"
 )
 axislegend(ax2; position = :rt, framevisible = true, backgroundcolor = (:white, 0.7), framecolor = (:black, 0.35), labelsize = 14)
 
@@ -289,7 +289,7 @@ lines!(
 )
 lines!(
     ax3, t_hist, l2_hist;
-    color = :dodgerblue3, linewidth = 2.8, label = L"FLEKS.jl Hybrid-PIC $\|\delta\rho / \rho_0\|_2$"
+    color = :dodgerblue3, linewidth = 2.8, label = L"LingXiaoPIC.jl Hybrid-PIC $\|\delta\rho / \rho_0\|_2$"
 )
 lines!(
     ax3, t_vlasov, (pert_iaw * sqrt(nx_iaw / 2.0)) .* exp.(gamma_vpic_ref .* t_vlasov);

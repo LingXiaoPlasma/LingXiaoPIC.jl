@@ -365,7 +365,7 @@ end
 Allocate and populate nodal/cell-centered B0 on every level (including ghost cells,
 evaluated analytically so no boundary exchange is needed).
 """
-function IntrinsicB0Fields(grid::FLEKSGrid, field::IntrinsicBField)
+function IntrinsicB0Fields(grid::PICGrid, field::IntrinsicBField)
     nlev = n_levels(grid)
     node_B0 = [allocate_node_mf(grid, l, 3) for l in 0:(nlev - 1)]
     center_B0 = [allocate_cell_mf(grid, l, 3) for l in 0:(nlev - 1)]
@@ -380,7 +380,7 @@ end
 
 Evaluate the intrinsic field at every node and cell center (valid + ghost) of every level.
 """
-function populate_b0!(b0::IntrinsicB0Fields, grid::FLEKSGrid)
+function populate_b0!(b0::IntrinsicB0Fields, grid::PICGrid)
     f = b0.field
     zfix = _b0_center_z(f)
     for lev in 0:(n_levels(grid) - 1)
@@ -439,4 +439,4 @@ lorentz_node_B(sim) = total_node_B!(sim.b0, sim.node_B)
 Magnetic energy of the static intrinsic field, ``\\int B_0^2/8\\pi\\, dV`` (cell centers,
 valid region of level 0).
 """
-calc_B0_energy(grid::FLEKSGrid, b0::IntrinsicB0Fields) = calc_B_energy(grid, b0.center_B0)
+calc_B0_energy(grid::PICGrid, b0::IntrinsicB0Fields) = calc_B_energy(grid, b0.center_B0)

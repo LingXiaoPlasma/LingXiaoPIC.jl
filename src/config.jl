@@ -1,4 +1,4 @@
-# Pure-Julia Configuration Structs for FLEKS.jl
+# Pure-Julia Configuration Structs for LingXiaoPIC.jl
 
 """
     FieldBCType
@@ -157,7 +157,7 @@ end
 """
     GridConfig(; n_cells, prob_lo, prob_hi, is_periodic, max_level, ...)
 
-Configuration for the `FLEKSGrid` domain, resolution, AMR hierarchy, and optional internal spherical obstacle.
+Configuration for the `PICGrid` domain, resolution, AMR hierarchy, and optional internal spherical obstacle.
 """
 Base.@kwdef struct GridConfig
     n_cells::NTuple{3, Int} = (32, 32, 1)

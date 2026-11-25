@@ -1,9 +1,9 @@
-# FLEKS.jl
+# LingXiaoPIC.jl
 
-[![Stable](https://img.shields.io/badge/docs-stable-blue.svg)](https://henry2004y.github.io/FLEKS.jl/stable)
-[![Dev](https://img.shields.io/badge/docs-dev-blue.svg)](https://henry2004y.github.io/FLEKS.jl/dev)
-[![Build Status](https://github.com/henry2004y/FLEKS.jl/actions/workflows/CI.yml/badge.svg?branch=main)](https://github.com/henry2004y/FLEKS.jl/actions/workflows/CI.yml?query=branch%3Amain)
-[![Coverage](https://codecov.io/gh/henry2004y/FLEKS.jl/branch/main/graph/badge.svg)](https://codecov.io/gh/henry2004y/FLEKS.jl)
+[![Stable](https://img.shields.io/badge/docs-stable-blue.svg)](https://henry2004y.github.io/LingXiaoPIC.jl/stable)
+[![Dev](https://img.shields.io/badge/docs-dev-blue.svg)](https://henry2004y.github.io/LingXiaoPIC.jl/dev)
+[![Build Status](https://github.com/henry2004y/LingXiaoPIC.jl/actions/workflows/CI.yml/badge.svg?branch=main)](https://github.com/henry2004y/LingXiaoPIC.jl/actions/workflows/CI.yml?query=branch%3Amain)
+[![Coverage](https://codecov.io/gh/henry2004y/LingXiaoPIC.jl/branch/main/graph/badge.svg)](https://codecov.io/gh/henry2004y/LingXiaoPIC.jl)
 [![License](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](https://opensource.org/licenses/Apache-2.0)
 
 Pure-Julia implementation of the **Flexible Exascale Kinetic Simulator ([FLEKS](https://github.com/SWMFsoftware/FLEKS))** for space and astrophysical plasma simulations on block-structured Adaptive Mesh Refinement (AMR) grids, built on [`AMReX.jl`](https://github.com/henry2004y/AMReX.jl).
@@ -13,19 +13,19 @@ Pure-Julia implementation of the **Flexible Exascale Kinetic Simulator ([FLEKS](
 - **Hybrid-PIC Solver (`HybridSimulation`)**: Kinetic ion macro-particles coupled to a massless fluid electron closure with Predictor-Corrector RK4/SSPRK3 magnetic sub-cycling, generalized Ohm's law (convective, Hall, ambipolar electron pressure, resistive, and hyper-resistive dissipation), and internal planetary body obstacles (`BODY_INSULATING`, `BODY_LINETIED`, `BODY_CONDUCTING`).
 - **Semi-Implicit ($\theta$-Scheme) Full-PIC Solver (`ImplicitPICSimulation`)**: Unconditionally stable $\theta$-implicit Maxwell field solver with 81/243-component nodal particle mass matrix $M_{ij}$, Esirkepov charge-conserving current deposition, matrix-free `Krylov.jl` GMRES/BiCGSTAB solvers with preconditioners (`PRECOND_DIAG`, `PRECOND_BLOCK_JACOBI`, `PRECOND_DILU`, `PRECOND_MBILU`, `PRECOND_BILU`), and elliptic $\nabla\cdot\mathbf{E}$ cleaning.
 - **Explicit Full-PIC Solver (`ExplicitPICSimulation`)**: Leapfrog and 2nd-order predictor-corrector electromagnetic PIC integration with sub-cycled Maxwell updates and Esirkepov charge-conserving current deposition.
-- **Block-Structured AMR & Exact Particle Resampling**: Multi-level staggered cell/node grids (`FLEKSGrid`), status bitmasks (`Bit`), coarse-fine synchronization (`sync_amr_fields!`), cell-wise octree particle splitting (`split_particles!`), and exact mass-, momentum-, and energy-conserving 3-to-2 cluster merging (`merge_particles!`).
+- **Block-Structured AMR & Exact Particle Resampling**: Multi-level staggered cell/node grids (`PICGrid`), status bitmasks (`Bit`), coarse-fine synchronization (`sync_amr_fields!`), cell-wise octree particle splitting (`split_particles!`), and exact mass-, momentum-, and energy-conserving 3-to-2 cluster merging (`merge_particles!`).
 - **Space Physics, Exosphere & Reactions**: Static intrinsic magnetic fields (`DipoleB0`, spherical harmonic `CrustalB0`), neutral exosphere models (`ExosphereModel`) with EUV attenuation (`ShadowCylinder`, `OpticalDepth`, Chapman function), photo/electron-impact ionization, charge exchange, recombination, chemistry networks (`ReactionSet`), and ionospheric emission (`IonosphereEmission`).
 - **Consistent Unit Systems & Preset Initial Conditions**: `Unitful.jl`-backed unit systems (`PhysicalUnits`, `PlanetaryUnits`, `NormalizedUnits`) that convert physical inputs to code units once at setup, plus ready-to-use equilibrium and wave presets (`GemIC`, `FadeevIC`, `ForceFreeIC`, `WaveIC`, `TopHatIC`, `BeamIC`).
 - **Diagnostics & Post-Processing**: Relativistic and non-relativistic test particle tracing (`TestParticleTracker`), guiding-center drift decomposition (`calc_guiding_center_drifts`), cubic spline field interpolants (`FastInterpolations.jl`), and `TimerOutputs.jl` profiling.
 
 ## Installation
 
-`FLEKS.jl` requires `AMReX.jl`. Install both packages in development mode:
+`LingXiaoPIC.jl` requires `AMReX.jl`. Install both packages in development mode:
 
 ```julia
 using Pkg
 Pkg.develop(url="https://github.com/henry2004y/AMReX.jl")
-Pkg.develop(url="https://github.com/henry2004y/FLEKS.jl")
+Pkg.develop(url="https://github.com/henry2004y/LingXiaoPIC.jl")
 ```
 
 Or from local checkouts:
@@ -33,14 +33,14 @@ Or from local checkouts:
 ```julia
 using Pkg
 Pkg.develop(path="/path/to/AMReX.jl")
-Pkg.develop(path="/path/to/FLEKS.jl")
+Pkg.develop(path="/path/to/LingXiaoPIC.jl")
 ```
 
 ## Quick Start
 
 ```julia
 using AMReX
-using FLEKS
+using LingXiaoPIC
 
 AMReX.amrex_init()
 
@@ -51,7 +51,7 @@ grid_cfg = GridConfig(
     prob_hi     = (4.0, 0.5, 1.0),
     is_periodic = (true, true, true),
 )
-grid = FLEKSGrid(grid_cfg)
+grid = PICGrid(grid_cfg)
 
 # 2. Define a cold proton background species
 sp_cfg = SpeciesConfig(
@@ -109,16 +109,16 @@ Self-contained [`Literate.jl`](https://github.com/fredrikekre/Literate.jl) + [`C
 Run the full test suite (including `Aqua.jl` code quality checks and all 16 physics verification modules):
 
 ```bash
-julia --project=FLEKS.jl -e 'using Pkg; Pkg.test()'
+julia --project=LingXiaoPIC.jl -e 'using Pkg; Pkg.test()'
 ```
 
 You can also run specific test suites via `test_args`:
 
 ```bash
 # Run only Whistler & Ohm's law tests
-julia --project=FLEKS.jl -e 'using Pkg; Pkg.test(; test_args=["whistler"])'
+julia --project=LingXiaoPIC.jl -e 'using Pkg; Pkg.test(; test_args=["whistler"])'
 
 # Run boundary condition, inner body, and exosphere/reaction tests
-julia --project=FLEKS.jl -e 'using Pkg; Pkg.test(; test_args=["bc", "body", "reactions"])'
+julia --project=LingXiaoPIC.jl -e 'using Pkg; Pkg.test(; test_args=["bc", "body", "reactions"])'
 ```
 

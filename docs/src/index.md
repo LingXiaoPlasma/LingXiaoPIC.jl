@@ -3,7 +3,7 @@
 layout: home
 
 hero:
-  name: "FLEKS.jl"
+  name: "LingXiaoPIC.jl"
   text: "Flexible Exascale Kinetic Simulator in Julia"
   tagline: "High-performance Hybrid-PIC and Semi-Implicit Full-PIC space plasma simulations on block-structured AMReX meshes."
   actions:
@@ -34,13 +34,13 @@ features:
 
 # Overview
 
-**FLEKS.jl** is a pure-Julia port of the [SWMFsoftware/FLEKS](https://github.com/SWMFsoftware/FLEKS) C++ kinetic plasma code, built atop **AMReX.jl**. By combining AMReX's block-structured domain decomposition and Structure-of-Arrays (SoA) particle containers with idiomatic, zero-allocation Julia kernels, `FLEKS.jl` delivers high performance alongside interactive composability.
+**LingXiaoPIC.jl** is a pure-Julia port of the [SWMFsoftware/FLEKS](https://github.com/SWMFsoftware/FLEKS) C++ kinetic plasma code, built atop **AMReX.jl**. By combining AMReX's block-structured domain decomposition and Structure-of-Arrays (SoA) particle containers with idiomatic, zero-allocation Julia kernels, `LingXiaoPIC.jl` delivers high performance alongside interactive composability.
 
 ## Quick Example: Hybrid-PIC Whistler Wave
 
 ```julia
 using AMReX
-using FLEKS
+using LingXiaoPIC
 
 AMReX.amrex_init()
 
@@ -51,7 +51,7 @@ grid_cfg = GridConfig(
     prob_hi     = (4.0, 0.5, 1.0),
     is_periodic = (true, true, true),
 )
-grid = FLEKSGrid(grid_cfg)
+grid = PICGrid(grid_cfg)
 
 # 2. Define a cold proton background species
 sp_cfg = SpeciesConfig(

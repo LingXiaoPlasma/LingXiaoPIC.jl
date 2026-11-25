@@ -18,7 +18,7 @@
                 prob_hi = (2.0, 1.0, 1.0),
                 is_periodic = (false, true, true)
             )
-            grid = FLEKSGrid(cfg)
+            grid = PICGrid(cfg)
 
             # 1. Specular reflecting particle boundaries at x = 0 and x = 2
             pbc_ref = ParticleBCConfig(
@@ -101,7 +101,7 @@
                 prob_hi = (2.0, 1.0, 1.0),
                 is_periodic = (false, true, true)
             )
-            grid = FLEKSGrid(cfg)
+            grid = PICGrid(cfg)
 
             pbc_abs = ParticleBCConfig(
                 lo = (PBC_ABSORB, PBC_PERIODIC, PBC_PERIODIC),
@@ -157,7 +157,7 @@
                 prob_hi = (4.0, 1.0, 1.0),
                 is_periodic = (false, true, true)
             )
-            grid = FLEKSGrid(cfg)
+            grid = PICGrid(cfg)
 
             B0 = (1.0, 0.0, 0.0)
             wave_amp = (0.0, 0.15, 0.15)
@@ -216,7 +216,7 @@
     end
 
     @testset "Absorbing Sponge Layer (BC_ABSORB)" begin
-        grid = FLEKSGrid(GridConfig(n_cells = (20, 4, 1), prob_lo = (0.0, 0.0, 0.0), prob_hi = (10.0, 2.0, 1.0), is_periodic = (false, true, true)))
+        grid = PICGrid(GridConfig(n_cells = (20, 4, 1), prob_lo = (0.0, 0.0, 0.0), prob_hi = (10.0, 2.0, 1.0), is_periodic = (false, true, true)))
         fbc = FieldBCConfig(lo = (BC_OUTFLOW, BC_PERIODIC, BC_PERIODIC), hi = (BC_ABSORB, BC_PERIODIC, BC_PERIODIC))
         acfg = AbsorbLayerConfig(thickness_hi = (2.0, 0.0, 0.0), sigma_max = 5.0, power = 2.0, B_ref = (1.0, 0.0, 0.0), E_ref = (0.0, 0.0, 0.0))
         cB = allocate_cell_mf(grid, 0, 3; init_val = 0.0)
@@ -296,7 +296,7 @@
         # For supersonic u_in >> vth, E[v] ≈ u_in + vth^2 / u_in
         @test isapprox(sum(samps) / length(samps), u_in + vth^2 / u_in; rtol = 0.05)
 
-        grid = FLEKSGrid(GridConfig(n_cells = (8, 4, 1), prob_lo = (0.0, 0.0, 0.0), prob_hi = (4.0, 2.0, 1.0), is_periodic = (false, true, true)))
+        grid = PICGrid(GridConfig(n_cells = (8, 4, 1), prob_lo = (0.0, 0.0, 0.0), prob_hi = (4.0, 2.0, 1.0), is_periodic = (false, true, true)))
         pbc = ParticleBCConfig(lo = (PBC_INFLOW, PBC_PERIODIC, PBC_PERIODIC), hi = (PBC_OUTFLOW, PBC_PERIODIC, PBC_PERIODIC))
         sp = PicParticles(grid, SpeciesConfig(name = "ion", ppc = (4, 4, 1), density = 1.0, u_bulk = (2.0, 0.0, 0.0), u_th = (0.1, 0.1, 0.1)), 1)
         icfg = InflowBCConfig(lo = ([InflowSpeciesState(density = 1.0, u_bulk = (2.0, 0.0, 0.0), u_th = (0.1, 0.1, 0.1))], nothing, nothing))

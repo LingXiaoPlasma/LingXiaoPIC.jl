@@ -1,8 +1,8 @@
-# Unit & Operator Tests: Bit flags, FLEKSGrid masks, B-splines, Staggered Curl/Div/Grad/Lap identities,
+# Unit & Operator Tests: Bit flags, PICGrid masks, B-splines, Staggered Curl/Div/Grad/Lap identities,
 # Quiet-Start Maxwellian moments, and Exact Esirkepov Continuity
 
 @testset "Grid Masks, Shapes, Staggered Operators & Esirkepov Continuity" begin
-    @testset "Bit flags and FLEKSGrid cell/node status masks" begin
+    @testset "Bit flags and PICGrid cell/node status masks" begin
         st = Int32(0)
         st = Bit.set_owner(Bit.set_new(st))
         @test Bit.is_owner(st)
@@ -22,7 +22,7 @@
             body_center = (0.0, 0.0, 0.0),
             body_radius = 0.35
         )
-        grid = FLEKSGrid(cfg)
+        grid = PICGrid(cfg)
         @test grid.is_fake_2d
         @test grid.ndim == 2
         @test n_levels(grid) == 1
@@ -96,7 +96,7 @@
             prob_hi = (2π, 2π, 2π),
             is_periodic = (true, true, true)
         )
-        grid = FLEKSGrid(cfg)
+        grid = PICGrid(cfg)
         geom = geometry(grid, 0)
         inv_dx = inv_cell_size(grid, 0)
         dx = cell_size(grid, 0)
@@ -166,7 +166,7 @@
             prob_hi = (1.0, 1.0, 1.0),
             is_periodic = (true, true, true)
         )
-        grid = FLEKSGrid(cfg)
+        grid = PICGrid(cfg)
         sp_cfg = SpeciesConfig(
             name = "protons",
             charge = 1.0,

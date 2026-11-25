@@ -1,6 +1,6 @@
 @testset "Solver Physics Parity (Pe Eq, divB Cleaning, Regional Eta, Auto-Subcycle, Preconds)" begin
     @testset "Hybrid Electron Pressure Equation (Advection, Heat Conduction & Ohmic/e-i Heating)" begin
-        grid = FLEKSGrid(GridConfig(n_cells = (16, 4, 1), prob_lo = (0.0, 0.0, 0.0), prob_hi = (8.0, 2.0, 1.0), is_periodic = (true, true, true)))
+        grid = PICGrid(GridConfig(n_cells = (16, 4, 1), prob_lo = (0.0, 0.0, 0.0), prob_hi = (8.0, 2.0, 1.0), is_periodic = (true, true, true)))
         sp = SpeciesConfig(name = "ion", charge = 1.0, mass = 1.0, ppc = (2, 2, 1), density = 1.0, u_bulk = (1.0, 0.0, 0.0), u_th = (0.2, 0.2, 0.2), quiet_start = true)
         scfg = HybridSolverConfig(
             use_electron_pressure_eq = true,
@@ -38,7 +38,7 @@
     end
 
     @testset "Hybrid Hyperbolic div(B) Cleaning, Regional Resistivity & Auto-Subcycle" begin
-        grid = FLEKSGrid(GridConfig(n_cells = (16, 16, 1), prob_lo = (0.0, 0.0, 0.0), prob_hi = (4.0, 4.0, 1.0), is_periodic = (true, true, true)))
+        grid = PICGrid(GridConfig(n_cells = (16, 16, 1), prob_lo = (0.0, 0.0, 0.0), prob_hi = (4.0, 4.0, 1.0), is_periodic = (true, true, true)))
         sp = SpeciesConfig(name = "ion", charge = 1.0, mass = 1.0, ppc = (2, 2, 1), density = 1.0 / (4π), u_th = (0.05, 0.05, 0.05))
         reg = RegionalDissipation(shape = BoxShape((1.0, 1.0, -1.0), (3.0, 3.0, 1.0)), eta = 0.05)
         scfg = HybridSolverConfig(
@@ -71,7 +71,7 @@
     end
 
     @testset "Implicit PIC Preconditioners (DILU/MBILU/BILU), Upwind B, divB Cleaning, solve_em=false & CFL" begin
-        grid = FLEKSGrid(GridConfig(n_cells = (8, 4, 1), prob_lo = (0.0, 0.0, 0.0), prob_hi = (2.0, 1.0, 1.0), is_periodic = (true, true, true)))
+        grid = PICGrid(GridConfig(n_cells = (8, 4, 1), prob_lo = (0.0, 0.0, 0.0), prob_hi = (2.0, 1.0, 1.0), is_periodic = (true, true, true)))
         sp_i = SpeciesConfig(name = "ion", charge = 1.0, mass = 25.0, ppc = (2, 2, 1), density = 1.0, u_th = (0.01, 0.01, 0.01))
         sp_e = SpeciesConfig(name = "ele", charge = -1.0, mass = 1.0, ppc = (2, 2, 1), density = 1.0, u_th = (0.05, 0.05, 0.05))
 

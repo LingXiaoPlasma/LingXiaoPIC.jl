@@ -1,6 +1,6 @@
 # # Multi-Level AMR, Particle Resampling & Test Particle Tracing
 #
-# This tutorial showcases three advanced capabilities in **FLEKS.jl**:
+# This tutorial showcases three advanced capabilities in **LingXiaoPIC.jl**:
 #
 # 1. **Multi-Level Block-Structured AMR (`max_level = 1`)**: Refining a geometric region via
 #    `BoxShape`, evolving fields across coarse-fine interfaces with [`sync_amr_fields!`](@ref),
@@ -19,7 +19,7 @@
 # ```
 
 using AMReX
-using FLEKS
+using LingXiaoPIC
 using CairoMakie
 using Printf
 using Random
@@ -32,7 +32,7 @@ using Random
 # $[0.25, 0.75] \times [0.25, 0.75]$ (`ref_ratio = 2`):
 
 refine_patch = BoxShape((0.25, 0.25, 0.0), (0.75, 0.75, 1.0))
-grid_amr = FLEKSGrid(
+grid_amr = PICGrid(
     GridConfig(
         n_cells = (16, 16, 1),
         prob_lo = (0.0, 0.0, 0.0),
@@ -81,7 +81,7 @@ bz_diag = line_B[3, :];
 # Next, we test octree particle splitting (`split_particles!`) followed by exact 6-to-5
 # phase-space cluster merging (`merge_particles!`):
 
-function measure_invariants(sp::PicParticles, grid::FLEKSGrid)
+function measure_invariants(sp::PicParticles, grid::PICGrid)
     Q, Px, Py, Pz, K = 0.0, 0.0, 0.0, 0.0, 0.0
     for lev in 0:(n_levels(grid) - 1)
         AMReX.each_particle_tile(sp.pc, lev) do pti
@@ -107,7 +107,7 @@ function measure_invariants(sp::PicParticles, grid::FLEKSGrid)
     return (N = Int(AMReX.total_number_of_particles(sp.pc)), mass = Q, p = hypot(Px, Py, Pz), ke = K)
 end
 
-grid_sm = FLEKSGrid(GridConfig(n_cells = (4, 4, 1), prob_lo = (0.0, 0.0, 0.0), prob_hi = (1.0, 1.0, 1.0)))
+grid_sm = PICGrid(GridConfig(n_cells = (4, 4, 1), prob_lo = (0.0, 0.0, 0.0), prob_hi = (1.0, 1.0, 1.0)))
 sp_sm = PicParticles(
     grid_sm,
     SpeciesConfig(
@@ -149,7 +149,7 @@ inv_merge = measure_invariants(sp_sm, grid_sm)
 # cycloid drift trajectory against the analytical guiding-center $\mathbf{E}\times\mathbf{B}$
 # and $\nabla B$ drifts:
 
-grid_tp = FLEKSGrid(GridConfig(n_cells = (8, 8, 8), prob_lo = (-10.0, -10.0, -10.0), prob_hi = (10.0, 10.0, 10.0)))
+grid_tp = PICGrid(GridConfig(n_cells = (8, 8, 8), prob_lo = (-10.0, -10.0, -10.0), prob_hi = (10.0, 10.0, 10.0)))
 Ey_tp = 0.15
 B0_tp = 2.0
 alpha_grad = 0.04
