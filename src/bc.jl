@@ -614,9 +614,9 @@ Apply particle domain boundary conditions (`PBC_PERIODIC`, `PBC_REFLECT`, `PBC_A
 to particle `p`. Marks `idcpu[p]` invalid if absorbed/exited.
 """
 @inline function apply_particle_domain_bc!(
-        px::Vector{Float64}, py::Vector{Float64}, pz::Vector{Float64},
-        ux::Vector{Float64}, uy::Vector{Float64}, uz::Vector{Float64},
-        idcpu::Vector{UInt64}, p::Int,
+        px::AbstractVector{Float64}, py::AbstractVector{Float64}, pz::AbstractVector{Float64},
+        ux::AbstractVector{Float64}, uy::AbstractVector{Float64}, uz::AbstractVector{Float64},
+        idcpu::AbstractVector{UInt64}, p::Int,
         plo::NTuple{3, Float64}, phi::NTuple{3, Float64},
         is_per::NTuple{3, Bool}, pbc::ParticleBCConfig, is_fake_2d::Bool
     )

@@ -467,15 +467,35 @@ function write_idl_out!(
     ny_all = length(ry_dom)
     nz_all = length(rz_dom)
 
-    # Assemble full level-`lev` structured array on rank 0 (works for serial & MPI via reduce)
+    # Assemble full level-`lev` structured array across all MPI ranks via global sum-reduction
     full_data = zeros(Float64, nx_all, ny_all, nz_all, nvar)
+    counts = zeros(Float64, nx_all, ny_all, nz_all)
     i0 = first(rx_dom)
     j0 = first(ry_dom)
     k0 = first(rz_dom)
     AMReX.each_fab(mf) do mfi, vbx, arr
         rx, ry, rz = AMReX.bounds(vbx)
-        @inbounds for v in 1:nvar, k in rz, j in ry, i in rx
-            full_data[i - i0 + 1, j - j0 + 1, k - k0 + 1, v] = arr[i, j, k, v]
+        @inbounds for k in rz, j in ry, i in rx
+            ii = i - i0 + 1
+            jj = j - j0 + 1
+            kk = k - k0 + 1
+            counts[ii, jj, kk] += 1.0
+            for v in 1:nvar
+                full_data[ii, jj, kk, v] += arr[i, j, k, v]
+            end
+        end
+    end
+    if AMReX.parallel_nprocs() > 1
+        AMReX.parallel_reduce_sum_real_vec!(vec(full_data))
+        AMReX.parallel_reduce_sum_real_vec!(vec(counts))
+    end
+    @inbounds for k in 1:nz_all, j in 1:ny_all, i in 1:nx_all
+        c = counts[i, j, k]
+        if c > 1.0
+            inv_c = inv(c)
+            for v in 1:nvar
+                full_data[i, j, k, v] *= inv_c
+            end
         end
     end
 

@@ -195,9 +195,9 @@ to machine precision.
 """
 function merge_cluster_exact!(
         p_cluster::AbstractVector{Int},
-        pxv::Vector{Float64}, pyv::Vector{Float64}, pzv::Vector{Float64},
-        qpv::Vector{Float64}, upv::Vector{Float64}, vpv::Vector{Float64}, wpv::Vector{Float64},
-        idv::Vector{UInt64}, is_fake_2d::Bool, rng::AbstractRNG
+        pxv::AbstractVector{Float64}, pyv::AbstractVector{Float64}, pzv::AbstractVector{Float64},
+        qpv::AbstractVector{Float64}, upv::AbstractVector{Float64}, vpv::AbstractVector{Float64}, wpv::AbstractVector{Float64},
+        idv::AbstractVector{UInt64}, is_fake_2d::Bool, rng::AbstractRNG
     )
     m = length(p_cluster)
     @assert m >= 3 "Cluster merge requires at least 3 particles"

@@ -586,11 +586,11 @@ function calc_mass_matrix!(sim::ImplicitPICSimulation, dt::Float64)
                     )
                 end
             else
-                Arr4 = OffsetArray{Float64, 4, Array{Float64, 4}}
+                Arr4 = AMReX.Array4View{Float64}
                 TileDesc = Tuple{
                     Arr4, Arr4, Arr4,
-                    Vector{UInt64}, Vector{Float64}, Vector{Float64}, Vector{Float64},
-                    Vector{Float64}, Vector{Float64}, Vector{Float64}, Vector{Float64}, Int,
+                    AMReX.PtrVector{UInt64}, AMReX.PtrVector{Float64}, AMReX.PtrVector{Float64}, AMReX.PtrVector{Float64},
+                    AMReX.PtrVector{Float64}, AMReX.PtrVector{Float64}, AMReX.PtrVector{Float64}, AMReX.PtrVector{Float64}, Int,
                 }
                 tiles = TileDesc[]
                 AMReX.each_fab(J_mf) do mfi, vbx, j_arr
@@ -1215,11 +1215,11 @@ function push_particles_implicit_pc!(
                 )
             end
         else
-            Arr4 = OffsetArray{Float64, 4, Array{Float64, 4}}
+            Arr4 = AMReX.Array4View{Float64}
             TileDesc = Tuple{
                 Arr4, Arr4, Arr4,
-                Vector{UInt64}, Vector{Float64}, Vector{Float64}, Vector{Float64},
-                Vector{Float64}, Vector{Float64}, Vector{Float64}, Vector{Float64}, Int,
+                AMReX.PtrVector{UInt64}, AMReX.PtrVector{Float64}, AMReX.PtrVector{Float64}, AMReX.PtrVector{Float64},
+                AMReX.PtrVector{Float64}, AMReX.PtrVector{Float64}, AMReX.PtrVector{Float64}, AMReX.PtrVector{Float64}, Int,
             }
             tiles = TileDesc[]
             AMReX.each_fab(E_mf) do mfi, vbx, E_arr

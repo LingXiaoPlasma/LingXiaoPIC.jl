@@ -12,7 +12,9 @@ UniformStreamlines = "d45a1faf-ed48-5bcd-af90-6f9b3352014e"
 Unitful = "1986cc42-f94f-5a68-af5c-568840ba703d"
 
 [sources]
-AMReX = {path = "../../AMReX.jl"}
 LingXiaoPIC = {path = ".."}
+
+[compat]
+julia = "1.11"
 
 
