@@ -34,19 +34,23 @@ Provides:
 module LingXiaoPIC
 
 using AMReX
-using OffsetArrays
 using StaticArrays
 using LinearAlgebra
 using LinearOperators
 using Krylov
-using TimerOutputs
+using LingXiaoAMReX: AbstractAMReXGrid, MPIDistVector, n_levels, register_refine_shape!
+using LingXiaoBase: AbstractGeoShape, AbstractPlasmaUnits, AbstractTimedObject, Bit,
+    LingXiaoBase, contains_point
+using LingXiaoIO: LingXiaoIO
+using LingXiaoPhysics: BoxShape, C_SI, E_SI, EPS0_SI, KB_SI, ME_SI, MP_SI, MU0_SI,
+    ShellShape, SphereShape
+using TimerOutputs: TimerOutputs, TimerOutput, @timeit, get_timer, print_timer, reset_timer!
 import FastInterpolations
 using PrecompileTools: @setup_workload, @compile_workload
 using Printf
 using Random
 import Unitful
 
-include("bit.jl")
 include("config.jl")
 include("units.jl")
 include("shape.jl")
@@ -63,13 +67,18 @@ include("implicit_solver.jl")
 include("explicit_solver.jl")
 include("test_particles.jl")
 include("split_merge.jl")
-include("timing.jl")
 include("interpolation.jl")
 include("physical_inputs.jl")
 include("initial_conditions.jl")
 include("exosphere.jl")
 include("reactions.jl")
 include("io.jl")
+
+const _PICTimed = Union{HybridSimulation, ImplicitPICSimulation, ExplicitPICSimulation, TestParticleTracker}
+@inline TimerOutputs.get_timer(obj::_PICTimed)::TimerOutput = obj.timer
+@inline TimerOutputs.reset_timer!(obj::_PICTimed) = (TimerOutputs.reset_timer!(obj.timer); obj)
+@inline TimerOutputs.print_timer(obj::_PICTimed; kwargs...) = TimerOutputs.print_timer(obj.timer; kwargs...)
+@inline TimerOutputs.print_timer(io::IO, obj::_PICTimed; kwargs...) = TimerOutputs.print_timer(io, obj.timer; kwargs...)
 
 export Bit
 export FieldBCType, BC_PERIODIC, BC_FIXED, BC_INFLOW, BC_OUTFLOW, BC_CONDUCTING, BC_WAVE, BC_ABSORB, BC_VACUUM

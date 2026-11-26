@@ -30,33 +30,6 @@ end
     return SMatrix{3, 3, Float64, 9}(r11, r21, r31, r12, r22, r32, r13, r23, r33)
 end
 
-# MPI-distributed vector wrapper for Krylov.jl (global inner products via AMReX.parallel_reduce_sum)
-struct MPIDistVector <: AbstractVector{Float64}
-    data::Vector{Float64}
-end
-MPIDistVector(::UndefInitializer, n::Integer) = MPIDistVector(Vector{Float64}(undef, n))
-Base.size(v::MPIDistVector) = size(v.data)
-Base.length(v::MPIDistVector) = length(v.data)
-Base.IndexStyle(::Type{MPIDistVector}) = IndexLinear()
-Base.@propagate_inbounds Base.getindex(v::MPIDistVector, i::Int) = v.data[i]
-Base.@propagate_inbounds Base.setindex!(v::MPIDistVector, x, i::Int) = (v.data[i] = x)
-Base.similar(v::MPIDistVector, ::Type{Float64}, dims::Dims{1}) = MPIDistVector(Vector{Float64}(undef, dims[1]))
-Base.copyto!(dst::MPIDistVector, src::MPIDistVector) = (copyto!(dst.data, src.data); dst)
-Base.fill!(v::MPIDistVector, x) = (fill!(v.data, x); v)
-@inline function _mpi_sum(x::Float64)::Float64
-    return AMReX.parallel_nprocs() > 1 ? AMReX.parallel_reduce_sum(x) : x
-end
-LinearAlgebra.dot(a::MPIDistVector, b::MPIDistVector) = _mpi_sum(dot(a.data, b.data))
-LinearAlgebra.norm(a::MPIDistVector) = sqrt(_mpi_sum(dot(a.data, a.data)))
-Krylov.kdot(n::Integer, x::MPIDistVector, y::MPIDistVector) = _mpi_sum(Krylov.kdot(n, x.data, y.data))
-Krylov.knorm(n::Integer, x::MPIDistVector) = sqrt(_mpi_sum(Krylov.kdot(n, x.data, x.data)))
-Krylov.kaxpy!(n::Integer, s::Float64, x::MPIDistVector, y::MPIDistVector) = (Krylov.kaxpy!(n, s, x.data, y.data); y)
-Krylov.kaxpby!(n::Integer, s::Float64, x::MPIDistVector, t::Float64, y::MPIDistVector) = (Krylov.kaxpby!(n, s, x.data, t, y.data); y)
-Krylov.kscal!(n::Integer, s::Float64, x::MPIDistVector) = (Krylov.kscal!(n, s, x.data); x)
-Krylov.kcopy!(n::Integer, y::MPIDistVector, x::MPIDistVector) = (Krylov.kcopy!(n, y.data, x.data); y)
-Krylov.kfill!(x::MPIDistVector, val::Float64) = (Krylov.kfill!(x.data, val); x)
-Krylov.kdiv!(n::Integer, x::MPIDistVector, s::Float64) = (Krylov.kdiv!(n, x.data, s); x)
-
 # Lazily allocated workspace for Mode 2 (charge-conserving) nonlinear implicit PIC
 mutable struct CCImplicitWorkspace{V <: AbstractVector{Float64}, M <: AbstractMatrix{Float64}}
     b_field::V
@@ -113,7 +86,7 @@ species (`PicParticles`), staggered `center_B`, `node_B`, `node_E`, `node_E_thet
 81/243-component nodal mass matrix `node_mm`, preallocated `Krylov.jl` GMRES/BiCGSTAB workspaces,
 $\nabla\cdot\mathbf{E}$ cleaning buffers, and a `TimerOutput` profiler.
 """
-mutable struct ImplicitPICSimulation
+mutable struct ImplicitPICSimulation <: AbstractTimedObject
     grid::PICGrid
     solver_cfg::ImplicitSolverConfig
     field_bc::FieldBCConfig
@@ -1593,6 +1566,10 @@ function _shift_particles_divE!(
 
     AMReX.redistribute!(sp.pc)
     return nothing
+end
+
+@inline function _mpi_sum(x::Float64)::Float64
+    return AMReX.parallel_nprocs() > 1 ? Float64(AMReX.parallel_reduce_sum_real(x)) : x
 end
 
 """

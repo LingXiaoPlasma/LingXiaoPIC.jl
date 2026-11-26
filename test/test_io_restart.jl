@@ -1,3 +1,5 @@
+using LingXiaoTest
+
 @testset "Simulation I/O, Diagnostics & Restart" begin
     @testset "EventSchedule dn & dt triggers" begin
         sched = EventSchedule(; dn = 5, dt = 0.25)
@@ -58,6 +60,21 @@
             write_idl_out!(sim1, out_r8; vars = ["Bx", "By", "Bz", "Pe"], real4 = false)
             @test isfile(out_r4) && filesize(out_r4) > 1000
             @test isfile(out_r8) && filesize(out_r8) > 1000
+            LingXiaoTest.verify_batsrus_out(out_r4; expected_ndim = 2, expected_it = 3, expected_dims = (16, 4))
+            open(out_r8, "r") do io
+                @test read(io, Int32) == 500
+                headline_r8 = String(read(io, 500))
+                @test startswith(headline_r8, "LingXiaoPIC.jl")
+                @test read(io, Int32) == 500
+                r2 = read(io, Int32)
+                @test r2 == 4 * 4 + 8
+                @test read(io, Int32) == 3
+                @test read(io, Float64) ≈ 0.015 atol = 1e-12
+                @test read(io, Int32) == 2
+                @test read(io, Int32) == 1
+                @test read(io, Int32) == 4
+                @test read(io, Int32) == r2
+            end
 
             # Verify Fortran binary record structure of real4 .out file
             open(out_r4, "r") do io

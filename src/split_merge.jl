@@ -47,12 +47,14 @@ function split_particles!(
 
             # Bin active particle indices by cell (i, j, k) using a flat cell-linked-list
             rx, ry, rz = AMReX.bounds(vbx)
+            rx0 = first(rx) - 1
+            ry0 = first(ry) - 1
+            rz0 = first(rz) - 1
             sc = sp.sm_scratch
             ncells = length(rx) * length(ry) * length(rz)
             length(sc.cell_head_buf) < ncells && resize!(sc.cell_head_buf, ncells)
-            cell_head_raw = reshape(view(sc.cell_head_buf, 1:ncells), length(rx), length(ry), length(rz))
-            fill!(cell_head_raw, 0)
-            cell_head = OffsetArray(cell_head_raw, rx, ry, rz)
+            cell_head = reshape(view(sc.cell_head_buf, 1:ncells), length(rx), length(ry), length(rz))
+            fill!(cell_head, 0)
             p_next = sc.p_next
             length(p_next) < np && resize!(p_next, np)
             fill!(view(p_next, 1:np), 0)
@@ -63,8 +65,9 @@ function split_particles!(
                 ci = clamp(unsafe_trunc(Int, floor((pxv[p] - plo[1]) * inv_dx[1])), first(rx), last(rx))
                 cj = clamp(unsafe_trunc(Int, floor((pyv[p] - plo[2]) * inv_dx[2])), first(ry), last(ry))
                 ck = is_fake_2d ? 0 : clamp(unsafe_trunc(Int, floor((pzv[p] - plo[3]) * inv_dx[3])), first(rz), last(rz))
-                p_next[p] = cell_head[ci, cj, ck]
-                cell_head[ci, cj, ck] = p
+                cx, cy, cz = ci - rx0, cj - ry0, ck - rz0
+                p_next[p] = cell_head[cx, cy, cz]
+                cell_head[cx, cy, cz] = p
             end
 
             p_indices = sc.p_indices
@@ -80,7 +83,7 @@ function split_particles!(
             new_sup = empty!(sc.new_sup)
 
             for ck in rz, cj in ry, ci in rx
-                head = cell_head[ci, cj, ck]
+                head = cell_head[ci - rx0, cj - ry0, ck - rz0]
                 if head == 0
                     continue
                 end
@@ -337,12 +340,14 @@ function merge_particles!(
             wpv = AMReX.tile_real_vec(sp.pc, lev, gidx, tidx, iwp_)
 
             rx, ry, rz = AMReX.bounds(vbx)
+            rx0 = first(rx) - 1
+            ry0 = first(ry) - 1
+            rz0 = first(rz) - 1
             sc = sp.sm_scratch
             ncells = length(rx) * length(ry) * length(rz)
             length(sc.cell_head_buf) < ncells && resize!(sc.cell_head_buf, ncells)
-            cell_head_raw = reshape(view(sc.cell_head_buf, 1:ncells), length(rx), length(ry), length(rz))
-            fill!(cell_head_raw, 0)
-            cell_head = OffsetArray(cell_head_raw, rx, ry, rz)
+            cell_head = reshape(view(sc.cell_head_buf, 1:ncells), length(rx), length(ry), length(rz))
+            fill!(cell_head, 0)
             p_next = sc.p_next
             length(p_next) < np && resize!(p_next, np)
             fill!(view(p_next, 1:np), 0)
@@ -353,14 +358,15 @@ function merge_particles!(
                 ci = clamp(unsafe_trunc(Int, floor((pxv[p] - plo[1]) * inv_dx[1])), first(rx), last(rx))
                 cj = clamp(unsafe_trunc(Int, floor((pyv[p] - plo[2]) * inv_dx[2])), first(ry), last(ry))
                 ck = is_fake_2d ? 0 : clamp(unsafe_trunc(Int, floor((pzv[p] - plo[3]) * inv_dx[3])), first(rz), last(rz))
-                p_next[p] = cell_head[ci, cj, ck]
-                cell_head[ci, cj, ck] = p
+                cx, cy, cz = ci - rx0, cj - ry0, ck - rz0
+                p_next[p] = cell_head[cx, cy, cz]
+                cell_head[cx, cy, cz] = p
             end
 
             p_indices = sc.p_indices
             length(p_indices) < np && resize!(p_indices, np)
             for ck in rz, cj in ry, ci in rx
-                head = cell_head[ci, cj, ck]
+                head = cell_head[ci - rx0, cj - ry0, ck - rz0]
                 if head == 0
                     continue
                 end

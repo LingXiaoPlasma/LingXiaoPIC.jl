@@ -23,7 +23,7 @@ end
 Test particle tracer advancing ensembles of charged particles in prescribed analytical or
 interpolated `MultiFab` electromagnetic fields using non-relativistic or relativistic Boris pushers.
 """
-mutable struct TestParticleTracker
+mutable struct TestParticleTracker <: AbstractTimedObject
     grid::PICGrid
     charge::Float64
     mass::Float64

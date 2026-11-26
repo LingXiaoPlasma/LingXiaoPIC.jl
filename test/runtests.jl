@@ -1,7 +1,6 @@
 using Test
 using Random
 using LinearAlgebra
-using OffsetArrays
 using TimerOutputs
 using AMReX
 using LingXiaoPIC

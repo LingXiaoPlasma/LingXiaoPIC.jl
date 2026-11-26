@@ -6,19 +6,19 @@
 # The code-unit convention reproduces C++ FLEKS `NormalizationParams` (normalized
 # CGS-Gaussian, speed of light = 1 in code units, proton charge-to-mass ratio = 1).
 
-const _MP_SI = 1.67262192369e-27    # proton mass [kg]
-const _E_SI = 1.602176634e-19       # elementary charge [C]
-const _KB_SI = 1.380649e-23         # Boltzmann constant [J/K]
-const _C_SI = 2.99792458e8          # speed of light [m/s]
+const _MP_SI = MP_SI
+const _E_SI = E_SI
+const _KB_SI = KB_SI
+const _C_SI = C_SI
 
 """
     AbstractUnitSystem
 
-Supertype of the unit systems that translate user inputs into code units.
+Supertype of the unit systems that translate user inputs into code units (`LingXiaoBase.AbstractPlasmaUnits`).
 Concrete subtypes: [`PhysicalUnits`](@ref) (and its convenience constructor
 [`PlanetaryUnits`](@ref)) and [`NormalizedUnits`](@ref).
 """
-abstract type AbstractUnitSystem end
+abstract type AbstractUnitSystem <: AbstractPlasmaUnits end
 
 """
     NormalizedUnits()

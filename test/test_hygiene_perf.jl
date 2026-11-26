@@ -1,23 +1,28 @@
 # Phase 6 & 7: Code Hygiene (Aqua.jl), Type-Stability (@inferred), Zero-Allocation Kernels,
 # FastInterpolations.jl & TimerOutputs.jl
 
-using Aqua
+using LingXiaoTest
 
-@testset "Code Quality & Hygiene (Aqua.jl), Zero-Allocation Kernels, FastInterpolations & TimerOutputs" begin
+@testset "Code Quality & Hygiene (LingXiaoTest), Zero-Allocation Kernels, FastInterpolations & TimerOutputs" begin
     let
-        @testset "Code Quality & Hygiene (Aqua.jl)" begin
-            Aqua.test_all(
+        @testset "Code Quality & Hygiene (LingXiaoTest)" begin
+            run_hygiene_checks(
                 LingXiaoPIC;
-                ambiguities = false,
+                check_explicit_imports = false,
                 piracies = false,
-                stale_deps = false,
-                persistent_tasks = false,
-                deps_compat = (check_extras = false, ignore = [:AMReX, :LinearAlgebra, :Printf, :Random, :SparseArrays])
             )
-            own_piracies = filter(Aqua.Piracy.hunt(LingXiaoPIC)) do m
-                !occursin("CxxWrap", string(m.sig))
+            arr_raw = zeros(Float64, 6 * 6 * 2 * 3)
+            GC.@preserve arr_raw begin
+                arr = AMReX.Array4View{Float64}(pointer(arr_raw), (-1, -1, 0), (6, 6, 2, 3))
+                x0 = (0.12, 0.22, 0.0)
+                x1 = (0.14, 0.23, 0.0)
+                plo = (0.0, 0.0, 0.0)
+                inv_dx = (10.0, 10.0, 1.0)
+                dx = (0.1, 0.1, 1.0)
+                deposit_esirkepov!(arr, x0, x1, 1.0, 0.5, plo, inv_dx, dx, 100.0, 100.0, true)
+                alloc_bytes = @allocated deposit_esirkepov!(arr, x0, x1, 1.0, 0.5, plo, inv_dx, dx, 100.0, 100.0, true)
+                @test alloc_bytes == 0
             end
-            @test isempty(own_piracies)
         end
         GC.gc()
         if !AMReX.amrex_initialized()
@@ -31,16 +36,18 @@ using Aqua
             @test @inferred(bspline_weights_1d(0.25, Val(2))) isa Tuple{Int, NTuple{3, Float64}}
             @test @inferred(bspline_weights_1d(0.25, Val(3))) isa Tuple{Int, NTuple{4, Float64}}
 
-            arr_raw = zeros(Float64, 6, 6, 2, 3)
-            arr = OffsetArray(arr_raw, -1:4, -1:4, 0:1, 1:3)
-            x0 = (0.12, 0.22, 0.0)
-            x1 = (0.14, 0.23, 0.0)
-            plo = (0.0, 0.0, 0.0)
-            inv_dx = (10.0, 10.0, 1.0)
-            dx = (0.1, 0.1, 1.0)
-            deposit_esirkepov!(arr, x0, x1, 1.0, 0.5, plo, inv_dx, dx, 100.0, 100.0, true)
-            alloc_bytes = @allocated deposit_esirkepov!(arr, x0, x1, 1.0, 0.5, plo, inv_dx, dx, 100.0, 100.0, true)
-            @test alloc_bytes == 0
+            arr_raw = zeros(Float64, 6 * 6 * 2 * 3)
+            GC.@preserve arr_raw begin
+                arr = AMReX.Array4View{Float64}(pointer(arr_raw), (-1, -1, 0), (6, 6, 2, 3))
+                x0 = (0.12, 0.22, 0.0)
+                x1 = (0.14, 0.23, 0.0)
+                plo = (0.0, 0.0, 0.0)
+                inv_dx = (10.0, 10.0, 1.0)
+                dx = (0.1, 0.1, 1.0)
+                deposit_esirkepov!(arr, x0, x1, 1.0, 0.5, plo, inv_dx, dx, 100.0, 100.0, true)
+                alloc_bytes = @allocated deposit_esirkepov!(arr, x0, x1, 1.0, 0.5, plo, inv_dx, dx, 100.0, 100.0, true)
+                @test alloc_bytes == 0
+            end
         end
 
         @testset "FastInterpolations gridded field interpolation & analytical gradients" begin

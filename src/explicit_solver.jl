@@ -18,7 +18,7 @@ Explicit full-PIC simulation state: staggered `center_B` (evolved), node `node_B
 Esirkepov current `node_J`, saved fields for the predictor-corrector, optional static
 intrinsic field `b0`, and plasma moments.
 """
-mutable struct ExplicitPICSimulation
+mutable struct ExplicitPICSimulation <: AbstractTimedObject
     grid::PICGrid
     solver_cfg::ExplicitSolverConfig
     field_bc::FieldBCConfig

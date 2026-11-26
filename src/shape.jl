@@ -1,22 +1,4 @@
-# Geometric shapes and B-spline particle-grid interpolation weights matching Shape.h / GridUtility.h
-
-abstract type AbstractGeoShape end
-
-struct BoxShape <: AbstractGeoShape
-    lo::NTuple{3, Float64}
-    hi::NTuple{3, Float64}
-end
-
-struct SphereShape <: AbstractGeoShape
-    center::NTuple{3, Float64}
-    radius::Float64
-end
-
-struct ShellShape <: AbstractGeoShape
-    center::NTuple{3, Float64}
-    r_inner::Float64
-    r_outer::Float64
-end
+# Geometric shapes (imported from LingXiaoPhysics) & B-spline interpolation weights matching Shape.h / GridUtility.h
 
 struct ParaboloidShape <: AbstractGeoShape
     nose::NTuple{3, Float64}
@@ -26,32 +8,10 @@ struct ParaboloidShape <: AbstractGeoShape
     height::Float64
 end
 
-@inline function contains_point(s::BoxShape, x::Float64, y::Float64, z::Float64, ndim::Int = 3)::Bool
-    in_x = (x >= s.lo[1]) && (x <= s.hi[1])
-    in_y = ndim < 2 || ((y >= s.lo[2]) && (y <= s.hi[2]))
-    in_z = ndim < 3 || ((z >= s.lo[3]) && (z <= s.hi[3]))
-    return in_x && in_y && in_z
-end
-
-@inline function contains_point(s::SphereShape, x::Float64, y::Float64, z::Float64, ndim::Int = 3)::Bool
-    dx = x - s.center[1]
-    dy = ndim >= 2 ? (y - s.center[2]) : 0.0
-    dz = ndim >= 3 ? (z - s.center[3]) : 0.0
-    return (dx * dx + dy * dy + dz * dz) <= s.radius * s.radius
-end
-
-@inline function contains_point(s::ShellShape, x::Float64, y::Float64, z::Float64, ndim::Int = 3)::Bool
-    dx = x - s.center[1]
-    dy = ndim >= 2 ? (y - s.center[2]) : 0.0
-    dz = ndim >= 3 ? (z - s.center[3]) : 0.0
-    r2 = dx * dx + dy * dy + dz * dz
-    return (r2 >= s.r_inner * s.r_inner) && (r2 <= s.r_outer * s.r_outer)
-end
-
-@inline function contains_point(s::ParaboloidShape, x::Float64, y::Float64, z::Float64, ndim::Int = 3)::Bool
-    rx = x - s.nose[1]
-    ry = ndim >= 2 ? (y - s.nose[2]) : 0.0
-    rz = ndim >= 3 ? (z - s.nose[3]) : 0.0
+@inline function LingXiaoBase.contains_point(s::ParaboloidShape, x::Real, y::Real, z::Real, ndim::Integer = 3)::Bool
+    rx = Float64(x) - s.nose[1]
+    ry = ndim >= 2 ? (Float64(y) - s.nose[2]) : 0.0
+    rz = ndim >= 3 ? (Float64(z) - s.nose[3]) : 0.0
     proj = rx * s.axis[1] + ry * s.axis[2] + rz * s.axis[3]
     if proj < 0.0 || proj > s.height
         return false

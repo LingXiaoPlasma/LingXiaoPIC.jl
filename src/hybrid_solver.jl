@@ -12,7 +12,7 @@ staggered cell-centered magnetic field `center_B`, node-centered `node_B`, `node
 electron pressure `center_Pe`, species/total 14-component moment `MultiFab`s, preallocated
 RK4/SSPRK3 sub-cycling buffers, and a `TimerOutput` profiler.
 """
-mutable struct HybridSimulation
+mutable struct HybridSimulation <: AbstractTimedObject
     grid::PICGrid
     solver_cfg::HybridSolverConfig
     field_bc::FieldBCConfig

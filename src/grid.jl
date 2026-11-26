@@ -2,12 +2,13 @@
 
 """
     PICGrid(cfg::GridConfig; refine_shapes=AbstractGeoShape[])
+    PICGrid(amr::AMReX.JlAmrCoreAllocated, cfg::GridConfig; refine_shapes=AbstractGeoShape[])
 
 Multi-level block-structured grid manager wrapping `AMReX.JlAmrCoreAllocated` and maintaining
 cell-centered (`cell_status`) and node-centered (`node_status`) `iMultiFab` bitmasks across
 all AMR levels `0:finest_level(grid)`.
 """
-mutable struct PICGrid
+mutable struct PICGrid <: AbstractAMReXGrid{3}
     config::GridConfig
     amr::AMReX.JlAmrCoreAllocated
     cell_status::Vector{AMReX.JliMultiFabAllocated}
@@ -41,15 +42,7 @@ function PICGrid(cfg::GridConfig; refine_shapes::Vector{AbstractGeoShape} = Abst
     )
 
     for s in refine_shapes
-        if s isa BoxShape
-            AMReX.add_tag_box!(amr, s.lo[1], s.lo[2], s.lo[3], s.hi[1], s.hi[2], s.hi[3])
-        elseif s isa SphereShape
-            r = s.radius
-            AMReX.add_tag_box!(
-                amr, s.center[1] - r, s.center[2] - r, s.center[3] - r,
-                s.center[1] + r, s.center[2] + r, s.center[3] + r
-            )
-        end
+        register_refine_shape!(amr, s)
     end
     AMReX.init_from_scratch!(amr, 0.0)
 
@@ -57,13 +50,26 @@ function PICGrid(cfg::GridConfig; refine_shapes::Vector{AbstractGeoShape} = Abst
     cell_status = Vector{AMReX.JliMultiFabAllocated}(undef, nlev)
     node_status = Vector{AMReX.JliMultiFabAllocated}(undef, nlev)
 
-    grid = PICGrid(cfg, amr, cell_status, node_status, is_fake_2d, ndim, refine_shapes)
+    grid = PICGrid(cfg, amr, cell_status, node_status, is_fake_2d, ndim, copy(refine_shapes))
+    rebuild_status_masks!(grid)
+    return grid
+end
+
+function PICGrid(amr::AMReX.JlAmrCoreAllocated, cfg::GridConfig; refine_shapes::Vector{AbstractGeoShape} = AbstractGeoShape[])
+    nx, ny, nz = cfg.n_cells
+    is_fake_2d = (nz == 1)
+    ndim = is_fake_2d ? (ny == 1 ? 1 : 2) : 3
+
+    nlev = Int(AMReX.finest_level(amr)) + 1
+    cell_status = Vector{AMReX.JliMultiFabAllocated}(undef, nlev)
+    node_status = Vector{AMReX.JliMultiFabAllocated}(undef, nlev)
+
+    grid = PICGrid(cfg, amr, cell_status, node_status, is_fake_2d, ndim, copy(refine_shapes))
     rebuild_status_masks!(grid)
     return grid
 end
 
 @inline AMReX.finest_level(g::PICGrid)::Int = Int(AMReX.finest_level(g.amr))
-@inline n_levels(g::PICGrid)::Int = AMReX.finest_level(g) + 1
 @inline AMReX.geometry(g::PICGrid, lev::Int = 0) = AMReX.geometry(g.amr, Int32(lev))
 @inline AMReX.box_array(g::PICGrid, lev::Int = 0) = AMReX.box_array(g.amr, Int32(lev))
 @inline AMReX.node_box_array(g::PICGrid, lev::Int = 0) = AMReX.nodal_box_array(AMReX.box_array(g, lev))
