@@ -34,6 +34,159 @@ end
 Fill periodic/internal ghost cells and apply physical boundary conditions (`OUTFLOW`, `CONDUCTING`, `FIXED`)
 to cell-centered magnetic field `center_B`.
 """
+@noinline function _apply_lev_boundary_3c_bc!(mf::AMReX.JlMultiFab, status_mf::AMReX.JliMultiFab)
+    AMReX.each_fab(mf) do mfi, vbx, arr
+        st_arr = AMReX.iarray4(status_mf, mfi)
+        rx, ry, rz = AMReX.bounds(vbx)
+        vlo = (first(rx), first(ry), first(rz))
+        vhi = (last(rx), last(ry), last(rz))
+        frx, fry, frz = axes(arr)[1:3]
+        @inbounds for k in frz, j in fry, i in frx
+            if Bit.is_lev_boundary(st_arr[i, j, k, 1])
+                ic = clamp(i, vlo[1], vhi[1])
+                jc = clamp(j, vlo[2], vhi[2])
+                kc = clamp(k, vlo[3], vhi[3])
+                arr[i, j, k, 1] = arr[ic, jc, kc, 1]
+                arr[i, j, k, 2] = arr[ic, jc, kc, 2]
+                arr[i, j, k, 3] = arr[ic, jc, kc, 3]
+            end
+        end
+    end
+    return nothing
+end
+
+@noinline function _apply_center_B_outer_bc!(
+        grid::PICGrid, geom, center_B::AMReX.JlMultiFab, bc::FieldBCConfig,
+        time::Float64, wave_bc::Union{Nothing, WaveBoundaryManager},
+        disc_bc::Union{Nothing, DiscontinuityBC},
+    )
+    dom = AMReX.domain(geom)
+    rx_dom, ry_dom, rz_dom = AMReX.bounds(dom)
+    dlo = (first(rx_dom), first(ry_dom), first(rz_dom))
+    dhi = (last(rx_dom), last(ry_dom), last(rz_dom))
+    max_d = grid.is_fake_2d ? 2 : 3
+    plo = AMReX.prob_lo_tuple(geom)
+    dx = AMReX.cell_sizes(geom)
+
+    AMReX.each_fab(center_B) do _, _, arr
+        frx, fry, frz = axes(arr)[1:3]
+        for d in 1:max_d
+            if !grid.config.is_periodic[d]
+                btype_lo = bc.lo[d]
+                if btype_lo != BC_PERIODIC
+                    for k in frz, j in fry, i in frx
+                        idx_d = d == 1 ? i : (d == 2 ? j : k)
+                        if idx_d < dlo[d]
+                            i_mir = d == 1 ? (2 * dlo[1] - 1 - i) : i
+                            j_mir = d == 2 ? (2 * dlo[2] - 1 - j) : j
+                            k_mir = d == 3 ? (2 * dlo[3] - 1 - k) : k
+                            i_edge = d == 1 ? dlo[1] : i
+                            j_edge = d == 2 ? dlo[2] : j
+                            k_edge = d == 3 ? dlo[3] : k
+                            if btype_lo == BC_OUTFLOW || btype_lo == BC_ABSORB || btype_lo == BC_VACUUM
+                                for c in 1:3
+                                    arr[i, j, k, c] = arr[i_edge, j_edge, k_edge, c]
+                                end
+                            elseif btype_lo == BC_CONDUCTING
+                                for c in 1:3
+                                    sgn = (c == d) ? -1.0 : 1.0
+                                    arr[i, j, k, c] = sgn * arr[i_mir, j_mir, k_mir, c]
+                                end
+                            elseif btype_lo == BC_FIXED || btype_lo == BC_INFLOW
+                                pos = (plo[1] + (i + 0.5) * dx[1], plo[2] + (j + 0.5) * dx[2], grid.is_fake_2d ? 0.0 : plo[3] + (k + 0.5) * dx[3])
+                                fval = (btype_lo == BC_INFLOW && disc_bc !== nothing) ? eval_disc_B(disc_bc, pos, time) : bc.fixed_B_lo[d]
+                                dB = (btype_lo == BC_INFLOW && wave_bc !== nothing) ? eval_wave_B(wave_bc, d, 1, pos, time) : (0.0, 0.0, 0.0)
+                                arr[i, j, k, 1] = fval[1] + dB[1]
+                                arr[i, j, k, 2] = fval[2] + dB[2]
+                                arr[i, j, k, 3] = fval[3] + dB[3]
+                            elseif btype_lo == BC_WAVE
+                                fval = bc.fixed_B_lo[d]
+                                if wave_bc !== nothing
+                                    pos = (plo[1] + (i + 0.5) * dx[1], plo[2] + (j + 0.5) * dx[2], grid.is_fake_2d ? 0.0 : plo[3] + (k + 0.5) * dx[3])
+                                    dB = eval_wave_B(wave_bc, d, 1, pos, time)
+                                    arr[i, j, k, 1] = fval[1] + dB[1]
+                                    arr[i, j, k, 2] = fval[2] + dB[2]
+                                    arr[i, j, k, 3] = fval[3] + dB[3]
+                                else
+                                    ph = bc.wave_freq * time
+                                    arr[i, j, k, 1] = fval[1] + bc.wave_amp[1] * cos(ph)
+                                    arr[i, j, k, 2] = fval[2] + bc.wave_amp[2] * cos(ph)
+                                    arr[i, j, k, 3] = fval[3] + bc.wave_amp[3] * bc.wave_pol * sin(ph)
+                                end
+                            end
+                        end
+                    end
+                end
+                btype_hi = bc.hi[d]
+                if btype_hi != BC_PERIODIC
+                    for k in frz, j in fry, i in frx
+                        idx_d = d == 1 ? i : (d == 2 ? j : k)
+                        if idx_d > dhi[d]
+                            i_mir = d == 1 ? (2 * dhi[1] + 1 - i) : i
+                            j_mir = d == 2 ? (2 * dhi[2] + 1 - j) : j
+                            k_mir = d == 3 ? (2 * dhi[3] + 1 - k) : k
+                            i_edge = d == 1 ? dhi[1] : i
+                            j_edge = d == 2 ? dhi[2] : j
+                            k_edge = d == 3 ? dhi[3] : k
+                            if btype_hi == BC_OUTFLOW || btype_hi == BC_ABSORB || btype_hi == BC_VACUUM
+                                for c in 1:3
+                                    arr[i, j, k, c] = arr[i_edge, j_edge, k_edge, c]
+                                end
+                            elseif btype_hi == BC_CONDUCTING
+                                for c in 1:3
+                                    sgn = (c == d) ? -1.0 : 1.0
+                                    arr[i, j, k, c] = sgn * arr[i_mir, j_mir, k_mir, c]
+                                end
+                            elseif btype_hi == BC_FIXED || btype_hi == BC_INFLOW
+                                pos = (plo[1] + (i + 0.5) * dx[1], plo[2] + (j + 0.5) * dx[2], grid.is_fake_2d ? 0.0 : plo[3] + (k + 0.5) * dx[3])
+                                fval = (btype_hi == BC_INFLOW && disc_bc !== nothing) ? eval_disc_B(disc_bc, pos, time) : bc.fixed_B_hi[d]
+                                dB = (btype_hi == BC_INFLOW && wave_bc !== nothing) ? eval_wave_B(wave_bc, d, 2, pos, time) : (0.0, 0.0, 0.0)
+                                arr[i, j, k, 1] = fval[1] + dB[1]
+                                arr[i, j, k, 2] = fval[2] + dB[2]
+                                arr[i, j, k, 3] = fval[3] + dB[3]
+                            elseif btype_hi == BC_WAVE
+                                fval = bc.fixed_B_hi[d]
+                                if wave_bc !== nothing
+                                    pos = (plo[1] + (i + 0.5) * dx[1], plo[2] + (j + 0.5) * dx[2], grid.is_fake_2d ? 0.0 : plo[3] + (k + 0.5) * dx[3])
+                                    dB = eval_wave_B(wave_bc, d, 2, pos, time)
+                                    arr[i, j, k, 1] = fval[1] + dB[1]
+                                    arr[i, j, k, 2] = fval[2] + dB[2]
+                                    arr[i, j, k, 3] = fval[3] + dB[3]
+                                else
+                                    ph = bc.wave_freq * time
+                                    arr[i, j, k, 1] = fval[1] + bc.wave_amp[1] * cos(ph)
+                                    arr[i, j, k, 2] = fval[2] + bc.wave_amp[2] * cos(ph)
+                                    arr[i, j, k, 3] = fval[3] + bc.wave_amp[3] * bc.wave_pol * sin(ph)
+                                end
+                            end
+                        end
+                    end
+                end
+            end
+        end
+    end
+    return nothing
+end
+
+@noinline function _apply_body_B_bc!(
+        center_B::AMReX.JlMultiFab, cs_mf::AMReX.JliMultiFab,
+        b_body::NTuple{3, Float64}, geom,
+    )
+    AMReX.each_fab(center_B) do mfi, vbx, arr
+        cs_arr = AMReX.iarray4(cs_mf, mfi)
+        rx, ry, rz = AMReX.bounds(vbx)
+        @inbounds for k in rz, j in ry, i in rx
+            if Bit.is_body(cs_arr[i, j, k, 1])
+                arr[i, j, k, 1] = b_body[1]
+                arr[i, j, k, 2] = b_body[2]
+                arr[i, j, k, 3] = b_body[3]
+            end
+        end
+    end
+    AMReX.fill_boundary!(center_B, geom)
+    return nothing
+end
+
 function apply_center_B_bc!(
         grid::PICGrid, lev::Int, center_B::AMReX.JlMultiFab, bc::FieldBCConfig;
         time::Float64 = 0.0,
@@ -44,150 +197,14 @@ function apply_center_B_bc!(
     AMReX.fill_boundary!(center_B, geom)
 
     if lev == 0 && !all(grid.config.is_periodic)
-        dom = AMReX.domain(geom)
-        rx_dom, ry_dom, rz_dom = AMReX.bounds(dom)
-        dlo = (first(rx_dom), first(ry_dom), first(rz_dom))
-        dhi = (last(rx_dom), last(ry_dom), last(rz_dom))
-        max_d = grid.is_fake_2d ? 2 : 3
-        plo = prob_lo(grid, lev)
-        dx = cell_size(grid, lev)
-
-        AMReX.each_fab(center_B) do mfi, vbx, arr
-            frx, fry, frz = axes(arr)[1:3]
-            for d in 1:max_d
-                if !grid.config.is_periodic[d]
-                    # Low face
-                    btype_lo = bc.lo[d]
-                    if btype_lo != BC_PERIODIC
-                        for k in frz, j in fry, i in frx
-                            idx_d = d == 1 ? i : (d == 2 ? j : k)
-                            if idx_d < dlo[d]
-                                i_mir = d == 1 ? (2 * dlo[1] - 1 - i) : i
-                                j_mir = d == 2 ? (2 * dlo[2] - 1 - j) : j
-                                k_mir = d == 3 ? (2 * dlo[3] - 1 - k) : k
-                                i_edge = d == 1 ? dlo[1] : i
-                                j_edge = d == 2 ? dlo[2] : j
-                                k_edge = d == 3 ? dlo[3] : k
-                                if btype_lo == BC_OUTFLOW || btype_lo == BC_ABSORB || btype_lo == BC_VACUUM
-                                    for c in 1:3
-                                        arr[i, j, k, c] = arr[i_edge, j_edge, k_edge, c]
-                                    end
-                                elseif btype_lo == BC_CONDUCTING
-                                    for c in 1:3
-                                        sgn = (c == d) ? -1.0 : 1.0
-                                        arr[i, j, k, c] = sgn * arr[i_mir, j_mir, k_mir, c]
-                                    end
-                                elseif btype_lo == BC_FIXED || btype_lo == BC_INFLOW
-                                    pos = (plo[1] + (i + 0.5) * dx[1], plo[2] + (j + 0.5) * dx[2], grid.is_fake_2d ? 0.0 : plo[3] + (k + 0.5) * dx[3])
-                                    fval = (btype_lo == BC_INFLOW && disc_bc !== nothing) ? eval_disc_B(disc_bc, pos, time) : bc.fixed_B_lo[d]
-                                    dB = (btype_lo == BC_INFLOW && wave_bc !== nothing) ? eval_wave_B(wave_bc, d, 1, pos, time) : (0.0, 0.0, 0.0)
-                                    arr[i, j, k, 1] = fval[1] + dB[1]
-                                    arr[i, j, k, 2] = fval[2] + dB[2]
-                                    arr[i, j, k, 3] = fval[3] + dB[3]
-                                elseif btype_lo == BC_WAVE
-                                    fval = bc.fixed_B_lo[d]
-                                    if wave_bc !== nothing
-                                        pos = (plo[1] + (i + 0.5) * dx[1], plo[2] + (j + 0.5) * dx[2], grid.is_fake_2d ? 0.0 : plo[3] + (k + 0.5) * dx[3])
-                                        dB = eval_wave_B(wave_bc, d, 1, pos, time)
-                                        arr[i, j, k, 1] = fval[1] + dB[1]
-                                        arr[i, j, k, 2] = fval[2] + dB[2]
-                                        arr[i, j, k, 3] = fval[3] + dB[3]
-                                    else
-                                        ph = bc.wave_freq * time
-                                        arr[i, j, k, 1] = fval[1] + bc.wave_amp[1] * cos(ph)
-                                        arr[i, j, k, 2] = fval[2] + bc.wave_amp[2] * cos(ph)
-                                        arr[i, j, k, 3] = fval[3] + bc.wave_amp[3] * bc.wave_pol * sin(ph)
-                                    end
-                                end
-                            end
-                        end
-                    end
-                    # High face
-                    btype_hi = bc.hi[d]
-                    if btype_hi != BC_PERIODIC
-                        for k in frz, j in fry, i in frx
-                            idx_d = d == 1 ? i : (d == 2 ? j : k)
-                            if idx_d > dhi[d]
-                                i_mir = d == 1 ? (2 * dhi[1] + 1 - i) : i
-                                j_mir = d == 2 ? (2 * dhi[2] + 1 - j) : j
-                                k_mir = d == 3 ? (2 * dhi[3] + 1 - k) : k
-                                i_edge = d == 1 ? dhi[1] : i
-                                j_edge = d == 2 ? dhi[2] : j
-                                k_edge = d == 3 ? dhi[3] : k
-                                if btype_hi == BC_OUTFLOW || btype_hi == BC_ABSORB || btype_hi == BC_VACUUM
-                                    for c in 1:3
-                                        arr[i, j, k, c] = arr[i_edge, j_edge, k_edge, c]
-                                    end
-                                elseif btype_hi == BC_CONDUCTING
-                                    for c in 1:3
-                                        sgn = (c == d) ? -1.0 : 1.0
-                                        arr[i, j, k, c] = sgn * arr[i_mir, j_mir, k_mir, c]
-                                    end
-                                elseif btype_hi == BC_FIXED || btype_hi == BC_INFLOW
-                                    pos = (plo[1] + (i + 0.5) * dx[1], plo[2] + (j + 0.5) * dx[2], grid.is_fake_2d ? 0.0 : plo[3] + (k + 0.5) * dx[3])
-                                    fval = (btype_hi == BC_INFLOW && disc_bc !== nothing) ? eval_disc_B(disc_bc, pos, time) : bc.fixed_B_hi[d]
-                                    dB = (btype_hi == BC_INFLOW && wave_bc !== nothing) ? eval_wave_B(wave_bc, d, 2, pos, time) : (0.0, 0.0, 0.0)
-                                    arr[i, j, k, 1] = fval[1] + dB[1]
-                                    arr[i, j, k, 2] = fval[2] + dB[2]
-                                    arr[i, j, k, 3] = fval[3] + dB[3]
-                                elseif btype_hi == BC_WAVE
-                                    fval = bc.fixed_B_hi[d]
-                                    if wave_bc !== nothing
-                                        pos = (plo[1] + (i + 0.5) * dx[1], plo[2] + (j + 0.5) * dx[2], grid.is_fake_2d ? 0.0 : plo[3] + (k + 0.5) * dx[3])
-                                        dB = eval_wave_B(wave_bc, d, 2, pos, time)
-                                        arr[i, j, k, 1] = fval[1] + dB[1]
-                                        arr[i, j, k, 2] = fval[2] + dB[2]
-                                        arr[i, j, k, 3] = fval[3] + dB[3]
-                                    else
-                                        ph = bc.wave_freq * time
-                                        arr[i, j, k, 1] = fval[1] + bc.wave_amp[1] * cos(ph)
-                                        arr[i, j, k, 2] = fval[2] + bc.wave_amp[2] * cos(ph)
-                                        arr[i, j, k, 3] = fval[3] + bc.wave_amp[3] * bc.wave_pol * sin(ph)
-                                    end
-                                end
-                            end
-                        end
-                    end
-                end
-            end
-        end
+        _apply_center_B_outer_bc!(grid, geom, center_B, bc, time, wave_bc, disc_bc)
     elseif lev > 0
-        cs_mf = grid.cell_status[lev + 1]
-        AMReX.each_fab(center_B) do mfi, vbx, arr
-            cs_arr = AMReX.iarray4(cs_mf, mfi)
-            rx, ry, rz = AMReX.bounds(vbx)
-            vlo = (first(rx), first(ry), first(rz))
-            vhi = (last(rx), last(ry), last(rz))
-            frx, fry, frz = axes(arr)[1:3]
-            @inbounds for k in frz, j in fry, i in frx
-                if Bit.is_lev_boundary(cs_arr[i, j, k, 1])
-                    ic = clamp(i, vlo[1], vhi[1])
-                    jc = clamp(j, vlo[2], vhi[2])
-                    kc = clamp(k, vlo[3], vhi[3])
-                    arr[i, j, k, 1] = arr[ic, jc, kc, 1]
-                    arr[i, j, k, 2] = arr[ic, jc, kc, 2]
-                    arr[i, j, k, 3] = arr[ic, jc, kc, 3]
-                end
-            end
-        end
+        _apply_lev_boundary_3c_bc!(center_B, grid.cell_status[lev + 1])
     end
 
     bmode = bc.body_mode != BODY_NONE ? bc.body_mode : grid.config.body_field_bc
     if grid.config.use_body && bmode == BODY_LINETIED
-        cs_mf = grid.cell_status[lev + 1]
-        b_body = bc.B_body
-        AMReX.each_fab(center_B) do mfi, vbx, arr
-            cs_arr = AMReX.iarray4(cs_mf, mfi)
-            rx, ry, rz = AMReX.bounds(vbx)
-            @inbounds for k in rz, j in ry, i in rx
-                if Bit.is_body(cs_arr[i, j, k, 1])
-                    arr[i, j, k, 1] = b_body[1]
-                    arr[i, j, k, 2] = b_body[2]
-                    arr[i, j, k, 3] = b_body[3]
-                end
-            end
-        end
-        AMReX.fill_boundary!(center_B, geom)
+        _apply_body_B_bc!(center_B, grid.cell_status[lev + 1], bc.B_body, geom)
     end
 
     apply_fake2d_k_clamp!(center_B, grid.is_fake_2d)
@@ -197,6 +214,91 @@ end
 """
     apply_node_B_bc!(grid::PICGrid, lev::Int, node_B::AMReX.JlMultiFab, bc::FieldBCConfig)
 """
+@noinline function _apply_node_B_outer_bc!(
+        grid::PICGrid, geom, node_B::AMReX.JlMultiFab, bc::FieldBCConfig,
+    )
+    dom = AMReX.domain(geom)
+    rx_dom, ry_dom, rz_dom = AMReX.bounds(dom)
+    dlo = (first(rx_dom), first(ry_dom), first(rz_dom))
+    dhi = (last(rx_dom) + 1, last(ry_dom) + 1, last(rz_dom) + 1)
+    max_d = grid.is_fake_2d ? 2 : 3
+
+    AMReX.each_fab(node_B) do _, _, arr
+        frx, fry, frz = axes(arr)[1:3]
+        for d in 1:max_d
+            if !grid.config.is_periodic[d]
+                btype_lo = bc.lo[d]
+                if btype_lo != BC_PERIODIC
+                    for k in frz, j in fry, i in frx
+                        idx_d = d == 1 ? i : (d == 2 ? j : k)
+                        if idx_d <= dlo[d]
+                            i_edge = d == 1 ? dlo[1] : i
+                            j_edge = d == 2 ? dlo[2] : j
+                            k_edge = d == 3 ? dlo[3] : k
+                            i_in = d == 1 ? (dlo[1] + 1) : i
+                            j_in = d == 2 ? (dlo[2] + 1) : j
+                            k_in = d == 3 ? (dlo[3] + 1) : k
+                            if btype_lo == BC_OUTFLOW
+                                if idx_d < dlo[d]
+                                    for c in 1:3
+                                        arr[i, j, k, c] = arr[i_edge, j_edge, k_edge, c]
+                                    end
+                                end
+                            elseif btype_lo == BC_CONDUCTING
+                                arr[i_edge, j_edge, k_edge, d] = 0.0
+                                if idx_d < dlo[d]
+                                    for c in 1:3
+                                        arr[i, j, k, c] = (c == d) ? 0.0 : arr[i_in, j_in, k_in, c]
+                                    end
+                                end
+                            elseif btype_lo == BC_FIXED || btype_lo == BC_INFLOW
+                                fval = bc.fixed_B_lo[d]
+                                arr[i, j, k, 1] = fval[1]
+                                arr[i, j, k, 2] = fval[2]
+                                arr[i, j, k, 3] = fval[3]
+                            end
+                        end
+                    end
+                end
+                btype_hi = bc.hi[d]
+                if btype_hi != BC_PERIODIC
+                    for k in frz, j in fry, i in frx
+                        idx_d = d == 1 ? i : (d == 2 ? j : k)
+                        if idx_d >= dhi[d]
+                            i_edge = d == 1 ? dhi[1] : i
+                            j_edge = d == 2 ? dhi[2] : j
+                            k_edge = d == 3 ? dhi[3] : k
+                            i_in = d == 1 ? (dhi[1] - 1) : i
+                            j_in = d == 2 ? (dhi[2] - 1) : j
+                            k_in = d == 3 ? (dhi[3] - 1) : k
+                            if btype_hi == BC_OUTFLOW
+                                if idx_d > dhi[d]
+                                    for c in 1:3
+                                        arr[i, j, k, c] = arr[i_edge, j_edge, k_edge, c]
+                                    end
+                                end
+                            elseif btype_hi == BC_CONDUCTING
+                                arr[i_edge, j_edge, k_edge, d] = 0.0
+                                if idx_d > dhi[d]
+                                    for c in 1:3
+                                        arr[i, j, k, c] = (c == d) ? 0.0 : arr[i_in, j_in, k_in, c]
+                                    end
+                                end
+                            elseif btype_hi == BC_FIXED || btype_hi == BC_INFLOW
+                                fval = bc.fixed_B_hi[d]
+                                arr[i, j, k, 1] = fval[1]
+                                arr[i, j, k, 2] = fval[2]
+                                arr[i, j, k, 3] = fval[3]
+                            end
+                        end
+                    end
+                end
+            end
+        end
+    end
+    return nothing
+end
+
 function apply_node_B_bc!(
         grid::PICGrid, lev::Int, node_B::AMReX.JlMultiFab, bc::FieldBCConfig;
         b0::Union{Nothing, IntrinsicB0Fields} = nothing
@@ -205,104 +307,9 @@ function apply_node_B_bc!(
     AMReX.fill_boundary!(node_B, geom)
 
     if lev == 0 && !all(grid.config.is_periodic)
-        dom = AMReX.domain(geom)
-        rx_dom, ry_dom, rz_dom = AMReX.bounds(dom)
-        dlo = (first(rx_dom), first(ry_dom), first(rz_dom))
-        dhi = (last(rx_dom) + 1, last(ry_dom) + 1, last(rz_dom) + 1)
-        max_d = grid.is_fake_2d ? 2 : 3
-
-        AMReX.each_fab(node_B) do mfi, vbx, arr
-            frx, fry, frz = axes(arr)[1:3]
-            for d in 1:max_d
-                if !grid.config.is_periodic[d]
-                    btype_lo = bc.lo[d]
-                    if btype_lo != BC_PERIODIC
-                        for k in frz, j in fry, i in frx
-                            idx_d = d == 1 ? i : (d == 2 ? j : k)
-                            if idx_d <= dlo[d]
-                                i_edge = d == 1 ? dlo[1] : i
-                                j_edge = d == 2 ? dlo[2] : j
-                                k_edge = d == 3 ? dlo[3] : k
-                                i_in = d == 1 ? (dlo[1] + 1) : i
-                                j_in = d == 2 ? (dlo[2] + 1) : j
-                                k_in = d == 3 ? (dlo[3] + 1) : k
-                                if btype_lo == BC_OUTFLOW
-                                    if idx_d < dlo[d]
-                                        for c in 1:3
-                                            arr[i, j, k, c] = arr[i_edge, j_edge, k_edge, c]
-                                        end
-                                    end
-                                elseif btype_lo == BC_CONDUCTING
-                                    arr[i_edge, j_edge, k_edge, d] = 0.0
-                                    if idx_d < dlo[d]
-                                        for c in 1:3
-                                            arr[i, j, k, c] = (c == d) ? 0.0 : arr[i_in, j_in, k_in, c]
-                                        end
-                                    end
-                                elseif btype_lo == BC_FIXED || btype_lo == BC_INFLOW
-                                    fval = bc.fixed_B_lo[d]
-                                    arr[i, j, k, 1] = fval[1]
-                                    arr[i, j, k, 2] = fval[2]
-                                    arr[i, j, k, 3] = fval[3]
-                                end
-                            end
-                        end
-                    end
-                    btype_hi = bc.hi[d]
-                    if btype_hi != BC_PERIODIC
-                        for k in frz, j in fry, i in frx
-                            idx_d = d == 1 ? i : (d == 2 ? j : k)
-                            if idx_d >= dhi[d]
-                                i_edge = d == 1 ? dhi[1] : i
-                                j_edge = d == 2 ? dhi[2] : j
-                                k_edge = d == 3 ? dhi[3] : k
-                                i_in = d == 1 ? (dhi[1] - 1) : i
-                                j_in = d == 2 ? (dhi[2] - 1) : j
-                                k_in = d == 3 ? (dhi[3] - 1) : k
-                                if btype_hi == BC_OUTFLOW
-                                    if idx_d > dhi[d]
-                                        for c in 1:3
-                                            arr[i, j, k, c] = arr[i_edge, j_edge, k_edge, c]
-                                        end
-                                    end
-                                elseif btype_hi == BC_CONDUCTING
-                                    arr[i_edge, j_edge, k_edge, d] = 0.0
-                                    if idx_d > dhi[d]
-                                        for c in 1:3
-                                            arr[i, j, k, c] = (c == d) ? 0.0 : arr[i_in, j_in, k_in, c]
-                                        end
-                                    end
-                                elseif btype_hi == BC_FIXED || btype_hi == BC_INFLOW
-                                    fval = bc.fixed_B_hi[d]
-                                    arr[i, j, k, 1] = fval[1]
-                                    arr[i, j, k, 2] = fval[2]
-                                    arr[i, j, k, 3] = fval[3]
-                                end
-                            end
-                        end
-                    end
-                end
-            end
-        end
+        _apply_node_B_outer_bc!(grid, geom, node_B, bc)
     elseif lev > 0
-        ns_mf = grid.node_status[lev + 1]
-        AMReX.each_fab(node_B) do mfi, vbx, arr
-            ns_arr = AMReX.iarray4(ns_mf, mfi)
-            rx, ry, rz = AMReX.bounds(vbx)
-            vlo = (first(rx), first(ry), first(rz))
-            vhi = (last(rx), last(ry), last(rz))
-            frx, fry, frz = axes(arr)[1:3]
-            @inbounds for k in frz, j in fry, i in frx
-                if Bit.is_lev_boundary(ns_arr[i, j, k, 1])
-                    ic = clamp(i, vlo[1], vhi[1])
-                    jc = clamp(j, vlo[2], vhi[2])
-                    kc = clamp(k, vlo[3], vhi[3])
-                    arr[i, j, k, 1] = arr[ic, jc, kc, 1]
-                    arr[i, j, k, 2] = arr[ic, jc, kc, 2]
-                    arr[i, j, k, 3] = arr[ic, jc, kc, 3]
-                end
-            end
-        end
+        _apply_lev_boundary_3c_bc!(node_B, grid.node_status[lev + 1])
     end
 
     if b0 !== nothing
@@ -362,6 +369,112 @@ end
 Apply boundary conditions to node-centered electric field `node_E` (`CONDUCTING`: zero tangential `E` on wall,
 `OUTFLOW`: zero gradient, `FIXED`/`INFLOW`: prescribed `E`).
 """
+@noinline function _apply_node_E_outer_bc!(
+        grid::PICGrid, geom, node_E::AMReX.JlMultiFab, bc::FieldBCConfig,
+        time::Float64, wave_bc::Union{Nothing, WaveBoundaryManager},
+        disc_bc::Union{Nothing, DiscontinuityBC},
+    )
+    dom = AMReX.domain(geom)
+    rx_dom, ry_dom, rz_dom = AMReX.bounds(dom)
+    dlo = (first(rx_dom), first(ry_dom), first(rz_dom))
+    dhi = (last(rx_dom) + 1, last(ry_dom) + 1, last(rz_dom) + 1)
+    max_d = grid.is_fake_2d ? 2 : 3
+    plo = AMReX.prob_lo_tuple(geom)
+    dx = AMReX.cell_sizes(geom)
+
+    AMReX.each_fab(node_E) do _, _, arr
+        frx, fry, frz = axes(arr)[1:3]
+        for d in 1:max_d
+            if !grid.config.is_periodic[d]
+                btype_lo = bc.lo[d]
+                if btype_lo != BC_PERIODIC
+                    for k in frz, j in fry, i in frx
+                        idx_d = d == 1 ? i : (d == 2 ? j : k)
+                        if idx_d <= dlo[d]
+                            i_edge = d == 1 ? dlo[1] : i
+                            j_edge = d == 2 ? dlo[2] : j
+                            k_edge = d == 3 ? dlo[3] : k
+                            if btype_lo == BC_OUTFLOW || btype_lo == BC_ABSORB || btype_lo == BC_VACUUM
+                                if idx_d < dlo[d]
+                                    for c in 1:3
+                                        arr[i, j, k, c] = arr[i_edge, j_edge, k_edge, c]
+                                    end
+                                end
+                            elseif btype_lo == BC_CONDUCTING
+                                for c in 1:3
+                                    if c != d
+                                        arr[i, j, k, c] = 0.0
+                                    elseif idx_d < dlo[d]
+                                        arr[i, j, k, c] = arr[i_edge, j_edge, k_edge, c]
+                                    end
+                                end
+                            elseif btype_lo == BC_FIXED || btype_lo == BC_INFLOW || btype_lo == BC_WAVE
+                                pos = (plo[1] + i * dx[1], plo[2] + j * dx[2], grid.is_fake_2d ? 0.0 : plo[3] + k * dx[3])
+                                fval = (btype_lo == BC_INFLOW && disc_bc !== nothing) ? eval_disc_E(disc_bc, pos, time) : bc.fixed_E_lo[d]
+                                dE = ((btype_lo == BC_INFLOW || btype_lo == BC_WAVE) && wave_bc !== nothing) ? eval_wave_E(wave_bc, d, 1, pos, time) : (0.0, 0.0, 0.0)
+                                arr[i, j, k, 1] = fval[1] + dE[1]
+                                arr[i, j, k, 2] = fval[2] + dE[2]
+                                arr[i, j, k, 3] = fval[3] + dE[3]
+                            end
+                        end
+                    end
+                end
+
+                btype_hi = bc.hi[d]
+                if btype_hi != BC_PERIODIC
+                    for k in frz, j in fry, i in frx
+                        idx_d = d == 1 ? i : (d == 2 ? j : k)
+                        if idx_d >= dhi[d]
+                            i_edge = d == 1 ? dhi[1] : i
+                            j_edge = d == 2 ? dhi[2] : j
+                            k_edge = d == 3 ? dhi[3] : k
+                            if btype_hi == BC_OUTFLOW || btype_hi == BC_ABSORB || btype_hi == BC_VACUUM
+                                if idx_d > dhi[d]
+                                    for c in 1:3
+                                        arr[i, j, k, c] = arr[i_edge, j_edge, k_edge, c]
+                                    end
+                                end
+                            elseif btype_hi == BC_CONDUCTING
+                                for c in 1:3
+                                    if c != d
+                                        arr[i, j, k, c] = 0.0
+                                    elseif idx_d > dhi[d]
+                                        arr[i, j, k, c] = arr[i_edge, j_edge, k_edge, c]
+                                    end
+                                end
+                            elseif btype_hi == BC_FIXED || btype_hi == BC_INFLOW || btype_hi == BC_WAVE
+                                pos = (plo[1] + i * dx[1], plo[2] + j * dx[2], grid.is_fake_2d ? 0.0 : plo[3] + k * dx[3])
+                                fval = (btype_hi == BC_INFLOW && disc_bc !== nothing) ? eval_disc_E(disc_bc, pos, time) : bc.fixed_E_hi[d]
+                                dE = ((btype_hi == BC_INFLOW || btype_hi == BC_WAVE) && wave_bc !== nothing) ? eval_wave_E(wave_bc, d, 2, pos, time) : (0.0, 0.0, 0.0)
+                                arr[i, j, k, 1] = fval[1] + dE[1]
+                                arr[i, j, k, 2] = fval[2] + dE[2]
+                                arr[i, j, k, 3] = fval[3] + dE[3]
+                            end
+                        end
+                    end
+                end
+            end
+        end
+    end
+    return nothing
+end
+
+@noinline function _apply_body_E_bc!(node_E::AMReX.JlMultiFab, ns_mf::AMReX.JliMultiFab, geom)
+    AMReX.each_fab(node_E) do mfi, vbx, arr
+        ns_arr = AMReX.iarray4(ns_mf, mfi)
+        rx, ry, rz = AMReX.bounds(vbx)
+        @inbounds for k in rz, j in ry, i in rx
+            if Bit.is_body(ns_arr[i, j, k, 1])
+                arr[i, j, k, 1] = 0.0
+                arr[i, j, k, 2] = 0.0
+                arr[i, j, k, 3] = 0.0
+            end
+        end
+    end
+    AMReX.fill_boundary!(node_E, geom)
+    return nothing
+end
+
 function apply_node_E_bc!(
         grid::PICGrid, lev::Int, node_E::AMReX.JlMultiFab, bc::FieldBCConfig;
         time::Float64 = 0.0,
@@ -372,124 +485,14 @@ function apply_node_E_bc!(
     AMReX.fill_boundary!(node_E, geom)
 
     if lev == 0 && !all(grid.config.is_periodic)
-        dom = AMReX.domain(geom)
-        rx_dom, ry_dom, rz_dom = AMReX.bounds(dom)
-        dlo = (first(rx_dom), first(ry_dom), first(rz_dom))
-        dhi = (last(rx_dom) + 1, last(ry_dom) + 1, last(rz_dom) + 1)
-        max_d = grid.is_fake_2d ? 2 : 3
-        plo = prob_lo(grid, lev)
-        dx = cell_size(grid, lev)
-
-        AMReX.each_fab(node_E) do mfi, vbx, arr
-            frx, fry, frz = axes(arr)[1:3]
-            for d in 1:max_d
-                if !grid.config.is_periodic[d]
-                    btype_lo = bc.lo[d]
-                    if btype_lo != BC_PERIODIC
-                        for k in frz, j in fry, i in frx
-                            idx_d = d == 1 ? i : (d == 2 ? j : k)
-                            if idx_d <= dlo[d]
-                                i_edge = d == 1 ? dlo[1] : i
-                                j_edge = d == 2 ? dlo[2] : j
-                                k_edge = d == 3 ? dlo[3] : k
-                                if btype_lo == BC_OUTFLOW || btype_lo == BC_ABSORB || btype_lo == BC_VACUUM
-                                    if idx_d < dlo[d]
-                                        for c in 1:3
-                                            arr[i, j, k, c] = arr[i_edge, j_edge, k_edge, c]
-                                        end
-                                    end
-                                elseif btype_lo == BC_CONDUCTING
-                                    for c in 1:3
-                                        if c != d
-                                            arr[i, j, k, c] = 0.0
-                                        elseif idx_d < dlo[d]
-                                            arr[i, j, k, c] = arr[i_edge, j_edge, k_edge, c]
-                                        end
-                                    end
-                                elseif btype_lo == BC_FIXED || btype_lo == BC_INFLOW || btype_lo == BC_WAVE
-                                    pos = (plo[1] + i * dx[1], plo[2] + j * dx[2], grid.is_fake_2d ? 0.0 : plo[3] + k * dx[3])
-                                    fval = (btype_lo == BC_INFLOW && disc_bc !== nothing) ? eval_disc_E(disc_bc, pos, time) : bc.fixed_E_lo[d]
-                                    dE = ((btype_lo == BC_INFLOW || btype_lo == BC_WAVE) && wave_bc !== nothing) ? eval_wave_E(wave_bc, d, 1, pos, time) : (0.0, 0.0, 0.0)
-                                    arr[i, j, k, 1] = fval[1] + dE[1]
-                                    arr[i, j, k, 2] = fval[2] + dE[2]
-                                    arr[i, j, k, 3] = fval[3] + dE[3]
-                                end
-                            end
-                        end
-                    end
-
-                    btype_hi = bc.hi[d]
-                    if btype_hi != BC_PERIODIC
-                        for k in frz, j in fry, i in frx
-                            idx_d = d == 1 ? i : (d == 2 ? j : k)
-                            if idx_d >= dhi[d]
-                                i_edge = d == 1 ? dhi[1] : i
-                                j_edge = d == 2 ? dhi[2] : j
-                                k_edge = d == 3 ? dhi[3] : k
-                                if btype_hi == BC_OUTFLOW || btype_hi == BC_ABSORB || btype_hi == BC_VACUUM
-                                    if idx_d > dhi[d]
-                                        for c in 1:3
-                                            arr[i, j, k, c] = arr[i_edge, j_edge, k_edge, c]
-                                        end
-                                    end
-                                elseif btype_hi == BC_CONDUCTING
-                                    for c in 1:3
-                                        if c != d
-                                            arr[i, j, k, c] = 0.0
-                                        elseif idx_d > dhi[d]
-                                            arr[i, j, k, c] = arr[i_edge, j_edge, k_edge, c]
-                                        end
-                                    end
-                                elseif btype_hi == BC_FIXED || btype_hi == BC_INFLOW || btype_hi == BC_WAVE
-                                    pos = (plo[1] + i * dx[1], plo[2] + j * dx[2], grid.is_fake_2d ? 0.0 : plo[3] + k * dx[3])
-                                    fval = (btype_hi == BC_INFLOW && disc_bc !== nothing) ? eval_disc_E(disc_bc, pos, time) : bc.fixed_E_hi[d]
-                                    dE = ((btype_hi == BC_INFLOW || btype_hi == BC_WAVE) && wave_bc !== nothing) ? eval_wave_E(wave_bc, d, 2, pos, time) : (0.0, 0.0, 0.0)
-                                    arr[i, j, k, 1] = fval[1] + dE[1]
-                                    arr[i, j, k, 2] = fval[2] + dE[2]
-                                    arr[i, j, k, 3] = fval[3] + dE[3]
-                                end
-                            end
-                        end
-                    end
-                end
-            end
-        end
+        _apply_node_E_outer_bc!(grid, geom, node_E, bc, time, wave_bc, disc_bc)
     elseif lev > 0
-        ns_mf = grid.node_status[lev + 1]
-        AMReX.each_fab(node_E) do mfi, vbx, arr
-            ns_arr = AMReX.iarray4(ns_mf, mfi)
-            rx, ry, rz = AMReX.bounds(vbx)
-            vlo = (first(rx), first(ry), first(rz))
-            vhi = (last(rx), last(ry), last(rz))
-            frx, fry, frz = axes(arr)[1:3]
-            @inbounds for k in frz, j in fry, i in frx
-                if Bit.is_lev_boundary(ns_arr[i, j, k, 1])
-                    ic = clamp(i, vlo[1], vhi[1])
-                    jc = clamp(j, vlo[2], vhi[2])
-                    kc = clamp(k, vlo[3], vhi[3])
-                    arr[i, j, k, 1] = arr[ic, jc, kc, 1]
-                    arr[i, j, k, 2] = arr[ic, jc, kc, 2]
-                    arr[i, j, k, 3] = arr[ic, jc, kc, 3]
-                end
-            end
-        end
+        _apply_lev_boundary_3c_bc!(node_E, grid.node_status[lev + 1])
     end
 
     bmode = bc.body_mode != BODY_NONE ? bc.body_mode : grid.config.body_field_bc
     if grid.config.use_body && (bmode == BODY_LINETIED || bmode == BODY_CONDUCTING)
-        ns_mf = grid.node_status[lev + 1]
-        AMReX.each_fab(node_E) do mfi, vbx, arr
-            ns_arr = AMReX.iarray4(ns_mf, mfi)
-            rx, ry, rz = AMReX.bounds(vbx)
-            @inbounds for k in rz, j in ry, i in rx
-                if Bit.is_body(ns_arr[i, j, k, 1])
-                    arr[i, j, k, 1] = 0.0
-                    arr[i, j, k, 2] = 0.0
-                    arr[i, j, k, 3] = 0.0
-                end
-            end
-        end
-        AMReX.fill_boundary!(node_E, geom)
+        _apply_body_E_bc!(node_E, grid.node_status[lev + 1], geom)
     end
 
     apply_fake2d_k_clamp!(node_E, grid.is_fake_2d)

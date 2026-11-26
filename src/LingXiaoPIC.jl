@@ -38,7 +38,8 @@ using StaticArrays
 using LinearAlgebra
 using LinearOperators
 using Krylov
-using LingXiaoAMReX: AbstractAMReXGrid, MPIDistVector, n_levels, register_refine_shape!
+using LingXiaoAMReX: AbstractAMReXGrid, MPIDistVector, cache_level_geometries, n_levels,
+    register_refine_shape!
 using LingXiaoBase: AbstractGeoShape, AbstractPlasmaUnits, AbstractTimedObject, Bit,
     LingXiaoBase, contains_point
 using LingXiaoIO: LingXiaoIO
@@ -206,6 +207,18 @@ export build_vector_field_interpolant, field_jacobian, grad_field_magnitude, int
         cr = CrustalB0((0.0, 0.0, 0.0), 1.0, [0.0 0.0; 1.0 0.0], zeros(2, 2), 1.0)
         _ = eval_crustal_b(cr, 1.3, -0.7, 0.4)
         _ = eval_b0(IntrinsicBField(dip, cr), 1.3, -0.7, 0.4)
+
+        precompile(PICGrid, (GridConfig,))
+        precompile(HybridSimulation, (PICGrid, Vector{SpeciesConfig}))
+        precompile(init_particles_maxwellian!, (PicParticles, PICGrid))
+        precompile(init_hybrid_fields!, (HybridSimulation,))
+        precompile(step_hybrid!, (HybridSimulation, Float64))
+        precompile(assemble_ohm_E!, (HybridSimulation, AMReX.JlMultiFab, AMReX.JlMultiFab, Int, Float64))
+        precompile(update_B_hybrid!, (HybridSimulation, Float64))
+        precompile(push_particles!, (PicParticles, PICGrid, Vector{AMReX.JlMultiFabAllocated}, Vector{AMReX.JlMultiFabAllocated}, Float64))
+        precompile(sum_all_species_moments!, (HybridSimulation,))
+        precompile(ImplicitPICSimulation, (PICGrid, Vector{SpeciesConfig}))
+        precompile(step_implicit_pic!, (ImplicitPICSimulation, Float64))
     end
 end
 

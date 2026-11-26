@@ -1097,16 +1097,30 @@ function push_particles!(
                 wpv = AMReX.tile_real_vec(sp.pc, lev, gidx, tidx, iwp_)
                 push!(tiles, (E_arr, B_arr, j_arr, idv, pxv, pyv, pzv, qpv, upv, vpv, wpv, np))
             end
-            Threads.@threads :static for t in eachindex(tiles)
-                E_arr, B_arr, j_arr, idv, pxv, pyv, pzv, qpv, upv, vpv, wpv, np = tiles[t]
-                _push_particles_tile!(
-                    E_arr, B_arr, j_arr, has_current,
-                    idv, pxv, pyv, pzv, qpv, upv, vpv, wpv, np,
-                    plo, phi, dx, inv_dx, inv_vol,
-                    dt, dt_loc, inv_dt, qdto2mc, q_factor,
-                    push_stage, is_neutral, is_fake_2d, is_per,
-                    use_body, bcenter, body_radius, brad2, pbc, trial_only, relativistic
-                )
+            if Threads.nthreads() > 1 && length(tiles) > 1
+                Threads.@threads :static for t in eachindex(tiles)
+                    E_arr, B_arr, j_arr, idv, pxv, pyv, pzv, qpv, upv, vpv, wpv, np = tiles[t]
+                    _push_particles_tile!(
+                        E_arr, B_arr, j_arr, has_current,
+                        idv, pxv, pyv, pzv, qpv, upv, vpv, wpv, np,
+                        plo, phi, dx, inv_dx, inv_vol,
+                        dt, dt_loc, inv_dt, qdto2mc, q_factor,
+                        push_stage, is_neutral, is_fake_2d, is_per,
+                        use_body, bcenter, body_radius, brad2, pbc, trial_only, relativistic
+                    )
+                end
+            else
+                for t in eachindex(tiles)
+                    E_arr, B_arr, j_arr, idv, pxv, pyv, pzv, qpv, upv, vpv, wpv, np = tiles[t]
+                    _push_particles_tile!(
+                        E_arr, B_arr, j_arr, has_current,
+                        idv, pxv, pyv, pzv, qpv, upv, vpv, wpv, np,
+                        plo, phi, dx, inv_dx, inv_vol,
+                        dt, dt_loc, inv_dt, qdto2mc, q_factor,
+                        push_stage, is_neutral, is_fake_2d, is_per,
+                        use_body, bcenter, body_radius, brad2, pbc, trial_only, relativistic
+                    )
+                end
             end
         end
 
@@ -1250,12 +1264,22 @@ end
 
 function _sum_moments_tiles_threaded!(energies, tiles, plo, inv_dx, inv_vol, m_over_abs_q, is_fake_2d)
     ntiles = length(tiles)
-    Threads.@threads :static for t in 1:ntiles
-        mom_arr, B_arr, idv, pxv, pyv, pzv, qpv, upv, vpv, wpv, np = tiles[t]
-        energies[t] = _sum_moments_tile!(
-            mom_arr, B_arr, idv, pxv, pyv, pzv, qpv, upv, vpv, wpv, np,
-            plo, inv_dx, inv_vol, m_over_abs_q, is_fake_2d
-        )
+    if Threads.nthreads() > 1 && ntiles > 1
+        Threads.@threads :static for t in 1:ntiles
+            mom_arr, B_arr, idv, pxv, pyv, pzv, qpv, upv, vpv, wpv, np = tiles[t]
+            energies[t] = _sum_moments_tile!(
+                mom_arr, B_arr, idv, pxv, pyv, pzv, qpv, upv, vpv, wpv, np,
+                plo, inv_dx, inv_vol, m_over_abs_q, is_fake_2d
+            )
+        end
+    else
+        for t in 1:ntiles
+            mom_arr, B_arr, idv, pxv, pyv, pzv, qpv, upv, vpv, wpv, np = tiles[t]
+            energies[t] = _sum_moments_tile!(
+                mom_arr, B_arr, idv, pxv, pyv, pzv, qpv, upv, vpv, wpv, np,
+                plo, inv_dx, inv_vol, m_over_abs_q, is_fake_2d
+            )
+        end
     end
     s = 0.0
     @inbounds for t in 1:ntiles

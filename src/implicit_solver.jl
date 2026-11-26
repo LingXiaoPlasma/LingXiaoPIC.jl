@@ -583,12 +583,22 @@ function calc_mass_matrix!(sim::ImplicitPICSimulation, dt::Float64)
                     push!(tiles, (j_arr, B_arr, m_arr, idv, pxv, pyv, pzv, qpv, upv, vpv, wpv, np))
                 end
                 if !isempty(tiles)
-                    Threads.@threads :static for t in eachindex(tiles)
-                        j_arr, B_arr, m_arr, idv, pxv, pyv, pzv, qpv, upv, vpv, wpv, np = tiles[t]
-                        _calc_mass_matrix_tile!(
-                            j_arr, B_arr, m_arr, idv, pxv, pyv, pzv, qpv, upv, vpv, wpv, np,
-                            plo, inv_dx, inv_vol, qdto2mc, q_factor, is_fake_2d
-                        )
+                    if Threads.nthreads() > 1 && length(tiles) > 1
+                        Threads.@threads :static for t in eachindex(tiles)
+                            j_arr, B_arr, m_arr, idv, pxv, pyv, pzv, qpv, upv, vpv, wpv, np = tiles[t]
+                            _calc_mass_matrix_tile!(
+                                j_arr, B_arr, m_arr, idv, pxv, pyv, pzv, qpv, upv, vpv, wpv, np,
+                                plo, inv_dx, inv_vol, qdto2mc, q_factor, is_fake_2d
+                            )
+                        end
+                    else
+                        for t in eachindex(tiles)
+                            j_arr, B_arr, m_arr, idv, pxv, pyv, pzv, qpv, upv, vpv, wpv, np = tiles[t]
+                            _calc_mass_matrix_tile!(
+                                j_arr, B_arr, m_arr, idv, pxv, pyv, pzv, qpv, upv, vpv, wpv, np,
+                                plo, inv_dx, inv_vol, qdto2mc, q_factor, is_fake_2d
+                            )
+                        end
                     end
                 end
             end
@@ -1211,16 +1221,30 @@ function push_particles_implicit_pc!(
                 push!(tiles, (E_arr, B_arr, j_arr, idv, pxv, pyv, pzv, qpv, upv, vpv, wpv, np))
             end
             if !isempty(tiles)
-                Threads.@threads :static for t in eachindex(tiles)
-                    E_arr, B_arr, j_arr, idv, pxv, pyv, pzv, qpv, upv, vpv, wpv, np = tiles[t]
-                    _push_particles_implicit_tile!(
-                        E_arr, B_arr, j_arr, has_current,
-                        idv, pxv, pyv, pzv, qpv, upv, vpv, wpv, np,
-                        plo, phi, dx, inv_dx, inv_vol,
-                        dt, inv_dt, qdto2mc, q_factor,
-                        n_pc_iter, is_neutral, is_fake_2d, is_per,
-                        use_body, bcenter, brad2, pbc
-                    )
+                if Threads.nthreads() > 1 && length(tiles) > 1
+                    Threads.@threads :static for t in eachindex(tiles)
+                        E_arr, B_arr, j_arr, idv, pxv, pyv, pzv, qpv, upv, vpv, wpv, np = tiles[t]
+                        _push_particles_implicit_tile!(
+                            E_arr, B_arr, j_arr, has_current,
+                            idv, pxv, pyv, pzv, qpv, upv, vpv, wpv, np,
+                            plo, phi, dx, inv_dx, inv_vol,
+                            dt, inv_dt, qdto2mc, q_factor,
+                            n_pc_iter, is_neutral, is_fake_2d, is_per,
+                            use_body, bcenter, brad2, pbc
+                        )
+                    end
+                else
+                    for t in eachindex(tiles)
+                        E_arr, B_arr, j_arr, idv, pxv, pyv, pzv, qpv, upv, vpv, wpv, np = tiles[t]
+                        _push_particles_implicit_tile!(
+                            E_arr, B_arr, j_arr, has_current,
+                            idv, pxv, pyv, pzv, qpv, upv, vpv, wpv, np,
+                            plo, phi, dx, inv_dx, inv_vol,
+                            dt, inv_dt, qdto2mc, q_factor,
+                            n_pc_iter, is_neutral, is_fake_2d, is_per,
+                            use_body, bcenter, brad2, pbc
+                        )
+                    end
                 end
             end
         end

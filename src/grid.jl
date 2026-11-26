@@ -11,6 +11,7 @@ all AMR levels `0:finest_level(grid)`.
 mutable struct PICGrid <: AbstractAMReXGrid{3}
     config::GridConfig
     amr::AMReX.JlAmrCoreAllocated
+    geoms::Vector{AMReX.JlGeometryAllocated}
     cell_status::Vector{AMReX.JliMultiFabAllocated}
     node_status::Vector{AMReX.JliMultiFabAllocated}
     is_fake_2d::Bool
@@ -47,10 +48,11 @@ function PICGrid(cfg::GridConfig; refine_shapes::Vector{AbstractGeoShape} = Abst
     AMReX.init_from_scratch!(amr, 0.0)
 
     nlev = Int(AMReX.finest_level(amr)) + 1
+    geoms = cache_level_geometries(amr)
     cell_status = Vector{AMReX.JliMultiFabAllocated}(undef, nlev)
     node_status = Vector{AMReX.JliMultiFabAllocated}(undef, nlev)
 
-    grid = PICGrid(cfg, amr, cell_status, node_status, is_fake_2d, ndim, copy(refine_shapes))
+    grid = PICGrid(cfg, amr, geoms, cell_status, node_status, is_fake_2d, ndim, copy(refine_shapes))
     rebuild_status_masks!(grid)
     return grid
 end
@@ -61,16 +63,17 @@ function PICGrid(amr::AMReX.JlAmrCoreAllocated, cfg::GridConfig; refine_shapes::
     ndim = is_fake_2d ? (ny == 1 ? 1 : 2) : 3
 
     nlev = Int(AMReX.finest_level(amr)) + 1
+    geoms = cache_level_geometries(amr)
     cell_status = Vector{AMReX.JliMultiFabAllocated}(undef, nlev)
     node_status = Vector{AMReX.JliMultiFabAllocated}(undef, nlev)
 
-    grid = PICGrid(cfg, amr, cell_status, node_status, is_fake_2d, ndim, copy(refine_shapes))
+    grid = PICGrid(cfg, amr, geoms, cell_status, node_status, is_fake_2d, ndim, copy(refine_shapes))
     rebuild_status_masks!(grid)
     return grid
 end
 
 @inline AMReX.finest_level(g::PICGrid)::Int = Int(AMReX.finest_level(g.amr))
-@inline AMReX.geometry(g::PICGrid, lev::Int = 0) = AMReX.geometry(g.amr, Int32(lev))
+@inline AMReX.geometry(g::PICGrid, lev::Int = 0) = g.geoms[lev + 1]
 @inline AMReX.box_array(g::PICGrid, lev::Int = 0) = AMReX.box_array(g.amr, Int32(lev))
 @inline AMReX.node_box_array(g::PICGrid, lev::Int = 0) = AMReX.nodal_box_array(AMReX.box_array(g, lev))
 @inline AMReX.dist_map(g::PICGrid, lev::Int = 0) = AMReX.dist_map(g.amr, Int32(lev))
