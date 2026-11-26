@@ -1,11 +1,11 @@
 @testset "External Coil & Toroidal Magnetic Fields (ExternalCoilField)" begin
     @testset "AGM Complete Elliptic Integrals K(m), E(m)" begin
         K0, E0 = eval_elliptic_ke(0.0)
-        @test K0 ≈ π / 2 atol = 1e-14
-        @test E0 ≈ π / 2 atol = 1e-14
+        @test K0 ≈ π / 2 atol = 1.0e-14
+        @test E0 ≈ π / 2 atol = 1.0e-14
         K5, E5 = eval_elliptic_ke(0.5)
-        @test K5 ≈ 1.8540746773013719 atol = 1e-13
-        @test E5 ≈ 1.3506438810476755 atol = 1e-13
+        @test K5 ≈ 1.8540746773013719 atol = 1.0e-13
+        @test E5 ≈ 1.3506438810476755 atol = 1.0e-13
     end
 
     @testset "CoilLoop On-Axis Biot-Savart, div(B)=0, curl(A)=B & Inductive Faraday" begin
@@ -16,9 +16,9 @@
         for z in (0.0, 0.5, -1.2, 3.0)
             b, _ = eval_coil_loop_BE(loop, 1.0, 0.0, 0.0, 0.0, z)
             bz_exact = 2.0 * π * kI0 * R^2 / (R^2 + z^2 + eps^2)^1.5
-            @test b[1] ≈ 0.0 atol = 1e-13
-            @test b[2] ≈ 0.0 atol = 1e-13
-            @test b[3] ≈ bz_exact rtol = 1e-11
+            @test b[1] ≈ 0.0 atol = 1.0e-13
+            @test b[2] ≈ 0.0 atol = 1.0e-13
+            @test b[3] ≈ bz_exact rtol = 1.0e-11
         end
 
         # Off-axis numerical div(B) == 0 and curl(A) == B
@@ -32,7 +32,7 @@
         bzp, _ = eval_coil_loop_BE(loop, 1.0, 0.0, x0, y0, z0 + h)
         bzm, _ = eval_coil_loop_BE(loop, 1.0, 0.0, x0, y0, z0 - h)
         divB = (bxp[1] - bxm[1] + byp[2] - bym[2] + bzp[3] - bzm[3]) / (2h)
-        @test abs(divB) < 1e-8
+        @test abs(divB) < 1.0e-8
 
         # Check curl(A) == B via scale_E = 1.0 (returns A)
         _, axp = eval_coil_loop_BE(loop, 0.0, 1.0, x0 + h, y0, z0)
@@ -46,9 +46,9 @@
             (azp[1] - azm[1] - (axp[3] - axm[3])) / (2h),
             (axp[2] - axm[2] - (ayp[1] - aym[1])) / (2h),
         )
-        @test curlA[1] ≈ b0[1] rtol = 1e-6
-        @test curlA[2] ≈ b0[2] rtol = 1e-6
-        @test curlA[3] ≈ b0[3] rtol = 1e-6
+        @test curlA[1] ≈ b0[1] rtol = 1.0e-6
+        @test curlA[2] ≈ b0[2] rtol = 1.0e-6
+        @test curlA[3] ≈ b0[3] rtol = 1.0e-6
     end
 
     @testset "WireSegment, Filament2D, ToroidalField & Time-Dependent Waveform" begin
@@ -57,15 +57,15 @@
         f = Filament2D(x0 = 0.0, y0 = 0.0, kI0 = 1.0)
         bw, _ = eval_wire_segment_BE(w, 1.0, 0.0, 1.0, 0.0, 0.0)
         bf, _ = eval_filament2d_BE(f, 1.0, 0.0, 1.0, 0.0, 0.0)
-        @test bw[2] ≈ bf[2] rtol = 1e-3
-        @test bf[2] ≈ 2.0 atol = 1e-13
+        @test bw[2] ≈ bf[2] rtol = 1.0e-3
+        @test bf[2] ≈ 2.0 atol = 1.0e-13
 
         # ToroidalField: B_phi = k_tor0 / r and curl(E_ext) = -dB_ext/dt
         tf = ToroidalField(center = (0.0, 0.0, 0.0), axis = (0.0, 0.0, 1.0), k_tor0 = 3.0)
         wf = CoilWaveform(type = WAVEFORM_SINE, amplitude = 2.0, omega = 1.5)
         field = ExternalCoilField(toroidals = [tf], waveforms = [wf])
         b_t, _ = eval_coil_BE(field, 2.0, 0.0, 0.0, 0.4)
-        @test b_t[2] ≈ (3.0 / 2.0) * (2.0 * sin(1.5 * 0.4)) rtol = 1e-12
+        @test b_t[2] ≈ (3.0 / 2.0) * (2.0 * sin(1.5 * 0.4)) rtol = 1.0e-12
 
         # Populate MultiFabs
         grid = PICGrid(GridConfig(n_cells = (8, 8, 1), prob_lo = (-2.0, -2.0, 0.0), prob_hi = (2.0, 2.0, 1.0), is_periodic = (true, true, true)))

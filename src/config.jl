@@ -312,9 +312,11 @@ Base.@kwdef struct ImplicitSolverConfig
             smooth_E::Bool, n_smooth_E::Integer, coef_smooth_E::Real
         )
         th = Float64(theta)
-        th == 0.5 || throw(ArgumentError(
-            "ImplicitSolverConfig requires theta == 0.5 for exact discrete energy conservation (got theta = $th)."
-        ))
+        th == 0.5 || throw(
+            ArgumentError(
+                "ImplicitSolverConfig requires theta == 0.5 for exact discrete energy conservation (got theta = $th)."
+            )
+        )
         return new(
             th, Float64(rho_theta), Float64(tol), Int(max_iter),
             krylov_type, precond_type,

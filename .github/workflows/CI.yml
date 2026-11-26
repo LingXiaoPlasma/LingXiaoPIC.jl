@@ -19,13 +19,12 @@ on:
       - 'CONTRIBUTING.md'
       - 'docs/**'
       - 'examples/**'
-env:
-  JULIA_NUM_THREADS: 2
 jobs:
   ci:
-    uses: LingXiaoPlasma/.github/.github/workflows/ci-julia.yml@main
+    uses: henry2004y/LingXiaoDotGithub/.github/workflows/ci-julia.yml@main
     with:
       julia-versions: '["1.11", "1"]'
       os-list: '["ubuntu-latest"]'
       registry-url: 'https://github.com/henry2004y/LingXiaoRegistry.git'
       codecov: true
+      julia-num-threads: '2'

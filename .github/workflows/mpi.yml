@@ -12,7 +12,7 @@ concurrency:
 
 jobs:
   mpi:
-    uses: LingXiaoPlasma/.github/.github/workflows/ci-mpi.yml@main
+    uses: henry2004y/LingXiaoDotGithub/.github/workflows/ci-mpi.yml@main
     with:
       mpi-provider: 'mpich_jll'
       ranks: '[2]'

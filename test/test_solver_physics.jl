@@ -78,13 +78,13 @@
         for pt in (PRECOND_DILU, PRECOND_MBILU, PRECOND_BILU)
             sim = ImplicitPICSimulation(
                 grid, [sp_i, sp_e];
-                solver_cfg = ImplicitSolverConfig(precond_type = pt, tol = 1e-8, use_curl_upwind_B = true, use_hyperbolic_divB_cleaning = true)
+                solver_cfg = ImplicitSolverConfig(precond_type = pt, tol = 1.0e-8, use_curl_upwind_B = true, use_hyperbolic_divB_cleaning = true)
             )
             init_particles_maxwellian!(sim.species[1], grid; rng = MersenneTwister(401))
             init_particles_maxwellian!(sim.species[2], grid; rng = MersenneTwister(402))
             init_implicit_fields!(sim; B_fn = (x, y, z) -> (0.0, 0.0, 0.5))
             step_implicit_pic!(sim, 0.05)
-            @test sim.last_krylov_rnorm < 1e-7
+            @test sim.last_krylov_rnorm < 1.0e-7
             @test calc_implicit_dt(sim) > 0.0
         end
 

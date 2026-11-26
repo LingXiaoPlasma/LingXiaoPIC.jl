@@ -241,7 +241,7 @@
         win = WaveWindow(direction = 1, lo = 2.0, hi = 8.0, taper_lo = 1.0, taper_hi = 1.0)
         @test window_weight(win, (0.5, 0.0, 0.0)) == 0.0
         @test window_weight(win, (5.0, 0.0, 0.0)) == 1.0
-        @test window_weight(win, (1.5, 0.0, 0.0)) ≈ 0.5 atol = 1e-12
+        @test window_weight(win, (1.5, 0.0, 0.0)) ≈ 0.5 atol = 1.0e-12
         w_mid, g_mid = window_weight_and_grad(win, (1.5, 0.0, 0.0))
         @test w_mid ≈ 0.5 && g_mid[1] > 0.0
 
@@ -255,7 +255,7 @@
         ti = TurbulentInflow(n_mode = 32, lambda_min = 0.5, lambda_max = 4.0, dBrms_over_B0 = 0.2, b0 = (1.0, 0.0, 0.0), v0 = (2.0, 0.0, 0.0), polarization = :in_plane, is_fake_2d = true, seed = 42)
         # Verify exact k ⋅ B = 0 for every mode
         for m in 1:ti.n_mode
-            @test abs(ti.kx[m] * ti.Bx[m] + ti.ky[m] * ti.By[m] + ti.kz[m] * ti.Bz[m]) < 1e-13
+            @test abs(ti.kx[m] * ti.Bx[m] + ti.ky[m] * ti.By[m] + ti.kz[m] * ti.Bz[m]) < 1.0e-13
         end
         # Verify spatial RMS matches target dBrms_over_B0 * |B0|
         sum_b2 = 0.0
@@ -273,18 +273,18 @@
         s2 = [DiscontinuitySpeciesState(density = 1.5, u_bulk = (2.0, 0.5, 0.0), vth = 0.1)]
         td = DiscontinuityBC(type = DISC_TD, normal = (1.0, 0.0, 0.0), width = 0.2, t_start = 0.0, d_min = 0.0, b1 = (0.0, 0.0, 1.0), b2 = (0.0, 0.0, -1.0), state1 = s1, state2 = s2)
         @test td.vn ≈ 2.0
-        @test eval_disc_B(td, (5.0, 0.0, 0.0), 0.0)[3] ≈ 1.0 atol = 1e-4
-        @test eval_disc_B(td, (0.0, 0.0, 0.0), 2.0)[3] ≈ -1.0 atol = 1e-4
+        @test eval_disc_B(td, (5.0, 0.0, 0.0), 0.0)[3] ≈ 1.0 atol = 1.0e-4
+        @test eval_disc_B(td, (0.0, 0.0, 0.0), 2.0)[3] ≈ -1.0 atol = 1.0e-4
 
         # Rotational discontinuity: constant |B_t| and Walén velocity jump
         rd = DiscontinuityBC(type = DISC_RD, normal = (1.0, 0.0, 0.0), width = 0.5, t_start = 0.0, d_min = 0.0, b1 = (0.5, 1.0, 0.0), b2 = (0.5, 0.0, 1.0), state1 = s1, state2 = s1, walen_sign = 1.0)
         b_mid = eval_disc_B(rd, (rd.vn * 1.0, 0.0, 0.0), 1.0)
-        @test b_mid[1] ≈ 0.5 atol = 1e-12
-        @test sqrt(b_mid[2]^2 + b_mid[3]^2) ≈ 1.0 atol = 1e-12
+        @test b_mid[1] ≈ 0.5 atol = 1.0e-12
+        @test sqrt(b_mid[2]^2 + b_mid[3]^2) ≈ 1.0 atol = 1.0e-12
         u_mid = eval_disc_u_bulk(rd, (rd.vn * 1.0, 0.0, 0.0), 1.0)
         fac = 1.0 / sqrt(4.0 * π * 1.0)
-        @test u_mid[2] ≈ s1[1].u_bulk[2] + fac * (b_mid[2] - 1.0) atol = 1e-12
-        @test u_mid[3] ≈ s1[1].u_bulk[3] + fac * (b_mid[3] - 0.0) atol = 1e-12
+        @test u_mid[2] ≈ s1[1].u_bulk[2] + fac * (b_mid[2] - 1.0) atol = 1.0e-12
+        @test u_mid[3] ≈ s1[1].u_bulk[3] + fac * (b_mid[3] - 0.0) atol = 1.0e-12
     end
 
     @testset "Particle Flux Inflow (PBC_INFLOW) & Open Replenishment (PBC_OPEN)" begin

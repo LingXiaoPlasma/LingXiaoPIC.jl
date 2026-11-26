@@ -358,12 +358,14 @@
 
             # Mode 2: 3D magnetized exact Energy + Gauss's Law conservation
             let
-                grid3d = PICGrid(GridConfig(
-                    n_cells = (6, 4, 4),
-                    prob_lo = (0.0, 0.0, 0.0),
-                    prob_hi = (2π, 2.0, 2.0),
-                    is_periodic = (true, true, true)
-                ))
+                grid3d = PICGrid(
+                    GridConfig(
+                        n_cells = (6, 4, 4),
+                        prob_lo = (0.0, 0.0, 0.0),
+                        prob_hi = (2π, 2.0, 2.0),
+                        is_periodic = (true, true, true)
+                    )
+                )
                 sp_e3 = SpeciesConfig(
                     name = "e3d", charge = -1.0, mass = 1.0,
                     ppc = (1, 1, 1), density = 1.0,

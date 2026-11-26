@@ -10,8 +10,6 @@ on:
       - 'test/**'
       - 'benchmark/**'
       - '.github/workflows/CI.yml'
-      - '.github/workflows/Format.yml'
-      - '.github/workflows/TagBot.yml'
       - '.github/workflows/benchmark.yml'
   pull_request:
     branches: [main]
@@ -22,8 +20,6 @@ on:
       - 'test/**'
       - 'benchmark/**'
       - '.github/workflows/CI.yml'
-      - '.github/workflows/Format.yml'
-      - '.github/workflows/TagBot.yml'
       - '.github/workflows/benchmark.yml'
 
   # Allows you to run this workflow manually from the Actions tab
@@ -64,10 +60,10 @@ jobs:
           key: ${{ runner.os }}-docs-node-modules-${{ hashFiles('docs/package.json') }}
           restore-keys: |
             ${{ runner.os }}-docs-node-modules-
-      - name: Develop AMReX.jl
+      - name: Add LingXiaoRegistry
         run: |
-          julia --project=. -e 'using Pkg; Pkg.develop(url="https://github.com/henry2004y/AMReX.jl")'
-          julia --project=docs -e 'using Pkg; Pkg.develop(url="https://github.com/henry2004y/AMReX.jl"); Pkg.develop(PackageSpec(path=pwd()))'
+          julia -e 'using Pkg; Pkg.Registry.add(RegistrySpec(url = "https://github.com/henry2004y/LingXiaoRegistry.git"))'
+          julia --project=docs -e 'using Pkg; Pkg.develop(PackageSpec(path = pwd())); Pkg.instantiate()'
       - name: Build and deploy docs
         uses: julia-actions/julia-docdeploy@v1
         env:

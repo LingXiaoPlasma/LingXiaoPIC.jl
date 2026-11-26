@@ -12,13 +12,15 @@ try
     rank = Int(AMReX.parallel_myproc())
     nprocs = Int(AMReX.parallel_nprocs())
 
-    grid = PICGrid(GridConfig(
-        n_cells = (16, 16, 1),
-        prob_lo = (0.0, 0.0, 0.0),
-        prob_hi = (4.0, 4.0, 1.0),
-        is_periodic = (true, true, true),
-        max_grid_size = 8,
-    ))
+    grid = PICGrid(
+        GridConfig(
+            n_cells = (16, 16, 1),
+            prob_lo = (0.0, 0.0, 0.0),
+            prob_hi = (4.0, 4.0, 1.0),
+            is_periodic = (true, true, true),
+            max_grid_size = 8,
+        )
+    )
     sp_cfg = SpeciesConfig(
         name = "ion",
         charge = 1.0,

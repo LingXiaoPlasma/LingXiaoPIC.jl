@@ -6,10 +6,10 @@ using LingXiaoTest
         @test is_time_to!(sched, 0, 0.0)
         @test !is_time_to!(sched, 1, 0.05)
         @test is_time_to!(sched, 2, 0.25)
-        @test !is_time_to!(sched, 3, 0.30)
+        @test !is_time_to!(sched, 3, 0.3)
         @test is_time_to!(sched, 5, 0.35)
         @test sched.count == 3
-        @test next_event_time(sched) ≈ 0.50 atol = 1e-12
+        @test next_event_time(sched) ≈ 0.5 atol = 1.0e-12
     end
 
     @testset "HybridSimulation Plotfile, SWMF .out IDL Binary, Log & Restart" begin
@@ -22,7 +22,7 @@ using LingXiaoTest
             )
             sp_cfg = SpeciesConfig(
                 name = "ion", charge = 1.0, mass = 1.0,
-                ppc = (2, 2, 1), density = 1.0 / (4π), u_th = (1e-4, 1e-4, 1e-4),
+                ppc = (2, 2, 1), density = 1.0 / (4π), u_th = (1.0e-4, 1.0e-4, 1.0e-4),
             )
             scfg = HybridSolverConfig(use_rk4 = true, n_subcycle = 2, use_hall = true, electron_temperature = 0.01)
             k = 2π / 4.0
@@ -69,7 +69,7 @@ using LingXiaoTest
                 r2 = read(io, Int32)
                 @test r2 == 4 * 4 + 8
                 @test read(io, Int32) == 3
-                @test read(io, Float64) ≈ 0.015 atol = 1e-12
+                @test read(io, Float64) ≈ 0.015 atol = 1.0e-12
                 @test read(io, Int32) == 2
                 @test read(io, Int32) == 1
                 @test read(io, Int32) == 4
@@ -93,7 +93,7 @@ using LingXiaoTest
                 nvar = read(io, Int32)
                 @test read(io, Int32) == r2
                 @test it == 3
-                @test t ≈ Float32(0.015) atol = 1e-6
+                @test t ≈ Float32(0.015) atol = 1.0e-6
                 @test ndim == 2
                 @test nparam == 1
                 @test nvar == 7
@@ -123,15 +123,15 @@ using LingXiaoTest
             sim2 = HybridSimulation(g2, [sp_cfg]; solver_cfg = scfg)
             load_checkpoint!(sim2, chk_dir)
             @test sim2.step == 3
-            @test sim2.time ≈ 0.015 atol = 1e-14
+            @test sim2.time ≈ 0.015 atol = 1.0e-14
             for _ in 1:3
                 step_hybrid!(sim2, 0.005)
             end
 
             @test sim2.step == sim_ref.step
-            @test sim2.time ≈ sim_ref.time atol = 1e-14
-            @test calc_B_energy(g2, sim2.center_B) ≈ calc_B_energy(g_ref, sim_ref.center_B) rtol = 1e-12
-            @test calc_E_energy(g2, sim2.node_E) ≈ calc_E_energy(g_ref, sim_ref.node_E) rtol = 1e-12
+            @test sim2.time ≈ sim_ref.time atol = 1.0e-14
+            @test calc_B_energy(g2, sim2.center_B) ≈ calc_B_energy(g_ref, sim_ref.center_B) rtol = 1.0e-12
+            @test calc_E_energy(g2, sim2.node_E) ≈ calc_E_energy(g_ref, sim_ref.node_E) rtol = 1.0e-12
         end
     end
 
@@ -160,7 +160,7 @@ using LingXiaoTest
             sim_imp2 = ImplicitPICSimulation(g_imp2, [sp_i, sp_e])
             load_checkpoint!(sim_imp2, chk_imp)
             @test sim_imp2.step == 1
-            @test calc_B_energy(g_imp2, sim_imp2.center_B) ≈ calc_B_energy(g_imp, sim_imp.center_B) rtol = 1e-13
+            @test calc_B_energy(g_imp2, sim_imp2.center_B) ≈ calc_B_energy(g_imp, sim_imp.center_B) rtol = 1.0e-13
 
             # Explicit PIC + SimulationController
             g_exp = PICGrid(grid_cfg)
@@ -202,11 +202,11 @@ using LingXiaoTest
             tracker2 = TestParticleTracker(grid; charge = 1.0, mass = 1.0)
             load_test_particles!(tracker2, tp_file)
             @test tracker2.step == tracker.step
-            @test tracker2.time ≈ tracker.time atol = 1e-14
+            @test tracker2.time ≈ tracker.time atol = 1.0e-14
             @test length(tracker2.trajectories) == length(tracker.trajectories)
             for pid in ids
                 @test length(tracker2.trajectories[pid]) == length(tracker.trajectories[pid])
-                @test tracker2.trajectories[pid][end].x ≈ tracker.trajectories[pid][end].x atol = 1e-12
+                @test tracker2.trajectories[pid][end].x ≈ tracker.trajectories[pid][end].x atol = 1.0e-12
             end
         end
     end

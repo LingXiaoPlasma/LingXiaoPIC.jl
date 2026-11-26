@@ -278,12 +278,12 @@ LingXiaoPIC.prob_hi(g::_FakeGrid, ::Int) = g.hi
             sic = rankine_hugoniot_perp_shock(n1 = 1.0, B1 = 1.0, T1 = 0.1, M_A = 3.0, shock_position = 2.0)
             r = sic.density_right / sic.density_left
             @test 1.0 < r < 4.0
-            @test sic.B_right[3] / sic.B_left[3] ≈ r rtol = 1e-12
-            @test sic.u_left[1] / sic.u_right[1] ≈ r rtol = 1e-12
+            @test sic.B_right[3] / sic.B_left[3] ≈ r rtol = 1.0e-12
+            @test sic.u_left[1] / sic.u_right[1] ≈ r rtol = 1.0e-12
             # Verify electric field continuity E_y = u_x B_z across shock
             EL, _ = LingXiaoPIC.ic_fields(sic, 0.5, 0.5, 0.0)
             ER, _ = LingXiaoPIC.ic_fields(sic, 3.5, 0.5, 0.0)
-            @test EL[2] ≈ ER[2] rtol = 1e-12
+            @test EL[2] ≈ ER[2] rtol = 1.0e-12
 
             sim_s = HybridSimulation(g, [sp])
             apply_initial_condition!(sim_s, sic; rng = MersenneTwister(13))

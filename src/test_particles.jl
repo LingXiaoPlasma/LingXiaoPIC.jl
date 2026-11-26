@@ -408,8 +408,10 @@ function save_test_particles(tracker::TestParticleTracker, filepath::AbstractStr
             println(io, "id,t,x,y,z,ux,uy,uz,mu")
             for pid in sort!(collect(keys(tracker.trajectories)))
                 for st in tracker.trajectories[pid]
-                    @printf(io, "%d,%.15e,%.15e,%.15e,%.15e,%.15e,%.15e,%.15e,%.15e\n",
-                        pid, st.t, st.x, st.y, st.z, st.ux, st.uy, st.uz, st.mu)
+                    @printf(
+                        io, "%d,%.15e,%.15e,%.15e,%.15e,%.15e,%.15e,%.15e,%.15e\n",
+                        pid, st.t, st.x, st.y, st.z, st.ux, st.uy, st.uz, st.mu
+                    )
                 end
             end
         end
