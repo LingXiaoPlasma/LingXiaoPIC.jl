@@ -1,28 +1,5 @@
-# Geometric shapes (imported from LingXiaoBase) & B-spline interpolation weights matching Shape.h / GridUtility.h
-
-struct ParaboloidShape <: AbstractGeoShape
-    nose::NTuple{3, Float64}
-    axis::NTuple{3, Float64}   # unit vector pointing from nose toward tail
-    flare_y::Float64
-    flare_z::Float64
-    height::Float64
-end
-
-@inline function LingXiaoBase.contains_point(s::ParaboloidShape, x::Real, y::Real, z::Real, ndim::Integer = 3)::Bool
-    rx = Float64(x) - s.nose[1]
-    ry = ndim >= 2 ? (Float64(y) - s.nose[2]) : 0.0
-    rz = ndim >= 3 ? (Float64(z) - s.nose[3]) : 0.0
-    proj = rx * s.axis[1] + ry * s.axis[2] + rz * s.axis[3]
-    if proj < 0.0 || proj > s.height
-        return false
-    end
-    px = rx - proj * s.axis[1]
-    py = ry - proj * s.axis[2]
-    pz = rz - proj * s.axis[3]
-    r_perp2 = px * px + py * py + pz * pz
-    r_allow = s.flare_y * sqrt(max(0.0, proj))
-    return r_perp2 <= r_allow * r_allow
-end
+# B-spline interpolation weights matching GridUtility.h
+# (Geometric shapes including ParaboloidShape are imported from LingXiaoBase.)
 
 # ---------------------------------------------------------------------------
 # Node & Cell B-Spline Interpolation (CIC order=1, TSC order=2, PCS order=3)
