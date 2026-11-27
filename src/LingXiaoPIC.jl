@@ -34,6 +34,7 @@ Provides:
 module LingXiaoPIC
 
 using AMReX
+import AMReX: allocate_cell_imf, allocate_cell_mf, allocate_node_imf, allocate_node_mf
 using BorisPushers: update_velocity_boris
 using Exosphere: Exosphere, ExosphereModel, NeutralComponentCode, OpticalDepth, ShadowCylinder,
     build_exosphere_model, chapman_function, exo_component_density, exo_density,
@@ -42,12 +43,12 @@ using StaticArrays
 using LinearAlgebra
 using LinearOperators
 using Krylov
-using LingXiaoAMReX: AbstractAMReXGrid, MPIDistVector, cache_level_geometries, n_levels,
-    register_refine_shape!
-using LingXiaoBase: AbstractGeoShape, AbstractPlasmaUnits, AbstractTimedObject, AbstractUnitSystem,
-    Bit, BoxShape, LingXiaoBase, NormalizedUnits, ParaboloidShape, PhysicalUnits, PlanetaryUnits,
-    QUANTITY_KINDS, ShellShape, SphereShape, code_speed_of_light, contains_point, si2no_factors,
-    to_code, to_physical
+using LingXiaoBase: AbstractAMReXGrid, AbstractGeoShape, AbstractPlasmaUnits, AbstractTimedObject,
+    AbstractUnitSystem, Bit, BoxShape, LingXiaoBase, NormalizedUnits, ParaboloidShape, PhysicalUnits,
+    PlanetaryUnits, QUANTITY_KINDS, ShellShape, SphereShape, cell_volume, code_speed_of_light,
+    contains_point, inv_cell_volume, register_refine_shape!, si2no_factors, to_code, to_physical
+import LingXiaoBase: is_fake_1d, is_fake_2d, mark_refined_cells!, rebuild_status_masks!,
+    update_cell_status!, update_node_status!
 using LingXiaoIO: LingXiaoIO, read_crustal_coefficients
 using PlasmaPopulations: C_SI, E_SI, EPS0_SI, KB_SI, ME_SI, MP_SI, MU0_SI
 using TimerOutputs: TimerOutputs, TimerOutput, @timeit, get_timer, print_timer, reset_timer!
