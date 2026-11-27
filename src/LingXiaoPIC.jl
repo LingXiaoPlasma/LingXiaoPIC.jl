@@ -34,17 +34,21 @@ Provides:
 module LingXiaoPIC
 
 using AMReX
+using BorisPushers: update_velocity_boris
+using Exosphere: Exosphere, ExosphereModel, NeutralComponentCode, OpticalDepth, ShadowCylinder,
+    build_exosphere_model, chapman_function, exo_component_density, exo_density,
+    exo_scale_height, integrate_exosphere_box!, n_components, photo_attenuation
 using StaticArrays
 using LinearAlgebra
 using LinearOperators
 using Krylov
 using LingXiaoAMReX: AbstractAMReXGrid, MPIDistVector, cache_level_geometries, n_levels,
     register_refine_shape!
-using LingXiaoBase: AbstractGeoShape, AbstractPlasmaUnits, AbstractTimedObject, Bit,
-    LingXiaoBase, contains_point
-using LingXiaoIO: LingXiaoIO
-using LingXiaoPhysics: BoxShape, C_SI, E_SI, EPS0_SI, KB_SI, ME_SI, MP_SI, MU0_SI,
-    ShellShape, SphereShape
+using LingXiaoBase: AbstractGeoShape, AbstractPlasmaUnits, AbstractTimedObject, AbstractUnitSystem,
+    Bit, BoxShape, LingXiaoBase, NormalizedUnits, PhysicalUnits, PlanetaryUnits, QUANTITY_KINDS,
+    ShellShape, SphereShape, code_speed_of_light, contains_point, si2no_factors, to_code, to_physical
+using LingXiaoIO: LingXiaoIO, read_crustal_coefficients
+using PlasmaPopulations: C_SI, E_SI, EPS0_SI, KB_SI, ME_SI, MP_SI, MU0_SI
 using TimerOutputs: TimerOutputs, TimerOutput, @timeit, get_timer, print_timer, reset_timer!
 import FastInterpolations
 using PrecompileTools: @setup_workload, @compile_workload

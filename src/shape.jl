@@ -1,4 +1,4 @@
-# Geometric shapes (imported from LingXiaoPhysics) & B-spline interpolation weights matching Shape.h / GridUtility.h
+# Geometric shapes (imported from LingXiaoBase) & B-spline interpolation weights matching Shape.h / GridUtility.h
 
 struct ParaboloidShape <: AbstractGeoShape
     nose::NTuple{3, Float64}

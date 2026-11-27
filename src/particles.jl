@@ -103,31 +103,13 @@ Standard non-relativistic Boris velocity update matching FLEKS `boris_push_nonre
         bx::Float64, by::Float64, bz::Float64,
         qdto2mc::Float64
     )
-    ut = ux + qdto2mc * ex
-    vt = uy + qdto2mc * ey
-    wt = uz + qdto2mc * ez
-
-    omx = qdto2mc * bx
-    omy = qdto2mc * by
-    omz = qdto2mc * bz
-    omsq = omx * omx + omy * omy + omz * omz
-    denom = 2.0 / (1.0 + omsq)
-
-    # u_prime = u_minus + u_minus x omega
-    upx = ut + (vt * omz - wt * omy)
-    upy = vt + (wt * omx - ut * omz)
-    upz = wt + (ut * omy - vt * omx)
-
-    # u_plus = u_minus + (u_prime x omega) * (2 / (1 + omega^2))
-    ux_plus = ut + (upy * omz - upz * omy) * denom
-    uy_plus = vt + (upz * omx - upx * omz) * denom
-    uz_plus = wt + (upx * omy - upy * omx) * denom
-
-    # Final half electric kick: note ut + qdto2mc*ex - ux = 2*qdto2mc*ex
-    unp1 = ux_plus + qdto2mc * ex
-    vnp1 = uy_plus + qdto2mc * ey
-    wnp1 = uz_plus + qdto2mc * ez
-    return (unp1, vnp1, wnp1)
+    v = update_velocity_boris(
+        SVector{3, Float64}(ux, uy, uz),
+        SVector{3, Float64}(ex, ey, ez),
+        SVector{3, Float64}(bx, by, bz),
+        qdto2mc,
+    )
+    return (v[1], v[2], v[3])
 end
 
 """
@@ -135,6 +117,7 @@ end
 
 Relativistic Boris velocity update (`c = 1` in normalized CGS units) matching `TestParticles.cpp`.
 """
+# TODO: delegate to BorisPushers.update_velocity_boris(u, E, B, qdt2m, inv_c2) once upstream PR lands.
 @inline function boris_push_relativistic(
         ux::Float64, uy::Float64, uz::Float64,
         ex::Float64, ey::Float64, ez::Float64,
