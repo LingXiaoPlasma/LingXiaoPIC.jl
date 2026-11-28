@@ -13,13 +13,13 @@ electron pressure `center_Pe`, species/total 14-component moment `MultiFab`s, pr
 RK4/SSPRK3 sub-cycling buffers, and a `TimerOutput` profiler.
 """
 mutable struct HybridSimulation <: AbstractTimedObject
-    grid::PICGrid
-    solver_cfg::HybridSolverConfig
-    field_bc::FieldBCConfig
-    part_bc::ParticleBCConfig
-    units::AbstractUnitSystem
+    const grid::PICGrid
+    const solver_cfg::HybridSolverConfig
+    const field_bc::FieldBCConfig
+    const part_bc::ParticleBCConfig
+    const units::AbstractUnitSystem
     b0::Union{Nothing, IntrinsicB0Fields}
-    species::Vector{PicParticles}
+    const species::Vector{PicParticles}
 
     # Electromagnetic fields per level
     center_B::Vector{AMReX.JlMultiFabAllocated}
@@ -52,12 +52,12 @@ mutable struct HybridSimulation <: AbstractTimedObject
     # Moments: species[1..S] and total (S+1)
     node_plasma::Vector{Vector{AMReX.JlMultiFabAllocated}}
     node_plasma_prev::Vector{Vector{AMReX.JlMultiFabAllocated}}
-    species_energy::Vector{Float64}
+    const species_energy::Vector{Float64}
     total_plasma_energy::Float64
 
     time::Float64
     step::Int
-    timer::TimerOutput
+    const timer::TimerOutput
 end
 
 function _add_regional_dissipation_mf!(
@@ -529,6 +529,8 @@ function assemble_ohm_E!(
     cs2_up = cfg.electron_temperature > 0.0 ? (cfg.electron_gamma * cfg.electron_temperature) : 0.0
     dom_nx, dom_ny, dom_nz = grid.config.n_cells
     upwind_dirs = (dom_nx > 1, dom_ny > 1, !is_fake_2d && dom_nz > 1)
+    k_min_off = is_fake_2d ? 0 : -1
+    inv_nt = is_fake_2d ? 0.5 : 0.25
 
     AMReX.each_fab(E_out) do mfi, vbx, arr_E
         arr_J = AMReX.array4(nJ, mfi)
@@ -537,7 +539,7 @@ function assemble_ohm_E!(
         arr_cur = AMReX.array4(mom_cur_mf, mfi)
         arr_prev = AMReX.array4(mom_prev_mf, mfi)
         arr_ambi = AMReX.array4(ambi_mf, mfi)
-        arr_eta = has_regional_eta ? AMReX.array4(eta_mf, mfi) : nothing
+        arr_eta = has_regional_eta ? AMReX.array4(eta_mf, mfi) : arr_J
         rx, ry, rz = AMReX.bounds(vbx)
 
         @inbounds for k in rz, j in ry, i in rx
@@ -572,7 +574,7 @@ function assemble_ohm_E!(
             ez = -(ui * by - vi * bx)
 
             # Resistive term: +eta(x) * J
-            eta_loc = arr_eta === nothing ? eta : arr_eta[i, j, k, 1]
+            eta_loc = has_regional_eta ? arr_eta[i, j, k, 1] : eta
             if eta_loc > 0.0
                 ex += eta_loc * jx
                 ey += eta_loc * jy
@@ -610,8 +612,6 @@ function assemble_ohm_E!(
                     # Average face jump over transverse cells (j-1, j) and (k-1, k)
                     jy_sum = 0.0
                     jz_sum = 0.0
-                    k_min_off = is_fake_2d ? 0 : -1
-                    n_trans = 0
                     for dk in k_min_off:0, dj in -1:0
                         jj = j + dj
                         kk = k + dk
@@ -629,9 +629,7 @@ function assemble_ohm_E!(
                                 jz_sum += jmp
                             end
                         end
-                        n_trans += 1
                     end
-                    inv_nt = 1.0 / n_trans
                     ey -= half_ax * (jz_sum * inv_nt)
                     ez += half_ax * (jy_sum * inv_nt)
                 end
@@ -643,8 +641,6 @@ function assemble_ohm_E!(
                     half_ay = 0.5 * a_y
                     jx_sum = 0.0
                     jz_sum = 0.0
-                    k_min_off = is_fake_2d ? 0 : -1
-                    n_trans = 0
                     for dk in k_min_off:0, di in -1:0
                         ii = i + di
                         kk = k + dk
@@ -662,9 +658,7 @@ function assemble_ohm_E!(
                                 jz_sum += jmp
                             end
                         end
-                        n_trans += 1
                     end
-                    inv_nt = 1.0 / n_trans
                     ex += half_ay * (jz_sum * inv_nt)
                     ez -= half_ay * (jx_sum * inv_nt)
                 end
@@ -1034,9 +1028,10 @@ function update_Pe_hybrid!(sim::HybridSimulation, dt::Float64)
                 div_ue = 0.0
                 # x-direction flux
                 if inv_dx_x > 0.0
-                    ue_L = 0.5 * (arr_ue[i, j, k, 1] + arr_ue[i, j + 1, k, 1])
-                    ue_R = 0.5 * (arr_ue[i + 1, j, k, 1] + arr_ue[i + 1, j + 1, k, 1])
-                    if !is_fake_2d
+                    if is_fake_2d
+                        ue_L = 0.5 * (arr_ue[i, j, k, 1] + arr_ue[i, j + 1, k, 1])
+                        ue_R = 0.5 * (arr_ue[i + 1, j, k, 1] + arr_ue[i + 1, j + 1, k, 1])
+                    else
                         ue_L = 0.25 * (arr_ue[i, j, k, 1] + arr_ue[i, j + 1, k, 1] + arr_ue[i, j, k + 1, 1] + arr_ue[i, j + 1, k + 1, 1])
                         ue_R = 0.25 * (arr_ue[i + 1, j, k, 1] + arr_ue[i + 1, j + 1, k, 1] + arr_ue[i + 1, j, k + 1, 1] + arr_ue[i + 1, j + 1, k + 1, 1])
                     end
@@ -1050,9 +1045,10 @@ function update_Pe_hybrid!(sim::HybridSimulation, dt::Float64)
                 end
                 # y-direction flux
                 if inv_dx_y > 0.0
-                    ue_L = 0.5 * (arr_ue[i, j, k, 2] + arr_ue[i + 1, j, k, 2])
-                    ue_R = 0.5 * (arr_ue[i, j + 1, k, 2] + arr_ue[i + 1, j + 1, k, 2])
-                    if !is_fake_2d
+                    if is_fake_2d
+                        ue_L = 0.5 * (arr_ue[i, j, k, 2] + arr_ue[i + 1, j, k, 2])
+                        ue_R = 0.5 * (arr_ue[i, j + 1, k, 2] + arr_ue[i + 1, j + 1, k, 2])
+                    else
                         ue_L = 0.25 * (arr_ue[i, j, k, 2] + arr_ue[i + 1, j, k, 2] + arr_ue[i, j, k + 1, 2] + arr_ue[i + 1, j, k + 1, 2])
                         ue_R = 0.25 * (arr_ue[i, j + 1, k, 2] + arr_ue[i + 1, j + 1, k, 2] + arr_ue[i, j + 1, k + 1, 2] + arr_ue[i + 1, j + 1, k + 1, 2])
                     end
@@ -1265,6 +1261,9 @@ function calc_hybrid_dt_and_subcycle(sim::HybridSimulation; dt_override::Float64
 
     dt_macro = Inf
     dt_sub = Inf
+    u_max_ref = Ref(0.0)
+    b_max_ref = Ref(0.0)
+    rho_min_ref = Ref(Inf)
 
     for lev in 0:(n_levels(grid) - 1)
         dx = cell_size(grid, lev)
@@ -1272,32 +1271,43 @@ function calc_hybrid_dt_and_subcycle(sim::HybridSimulation; dt_override::Float64
         inv_dx_max = 1.0 / dx_min
 
         # 1. Max ion velocity (bulk + thermal)
-        u_max = cfg.fixed_umax > 0.0 ? cfg.fixed_umax : 0.0
-        b_max = 0.0
-        rho_min_obs = Inf
+        u_max_ref[] = cfg.fixed_umax > 0.0 ? cfg.fixed_umax : 0.0
+        b_max_ref[] = 0.0
+        rho_min_ref[] = Inf
         AMReX.each_fab(sim.center_B[lev + 1]) do mfi, vbx, arr_b
             rx, ry, rz = AMReX.bounds(vbx)
+            b_fab = 0.0
             @inbounds for k in rz, j in ry, i in rx
                 bm = sqrt(arr_b[i, j, k, 1]^2 + arr_b[i, j, k, 2]^2 + arr_b[i, j, k, 3]^2)
-                bm > b_max && (b_max = bm)
+                bm > b_fab && (b_fab = bm)
             end
+            b_fab > b_max_ref[] && (b_max_ref[] = b_fab)
         end
         AMReX.each_fab(sim.node_plasma[itot][lev + 1]) do mfi, vbx, arr_m
             rx, ry, rz = AMReX.bounds(vbx)
+            rho_min_fab = Inf
+            u_fab = 0.0
+            fixed_umax = cfg.fixed_umax > 0.0
+            rho_min_ohm = cfg.rho_min_ohm
             @inbounds for k in rz, j in ry, i in rx
                 rho = arr_m[i, j, k, iRho_]
                 if rho > 0.0
-                    rho_eff = max(rho, cfg.rho_min_ohm)
-                    rho_eff < rho_min_obs && (rho_min_obs = rho_eff)
-                    if cfg.fixed_umax <= 0.0
+                    rho_eff = max(rho, rho_min_ohm)
+                    rho_eff < rho_min_fab && (rho_min_fab = rho_eff)
+                    if !fixed_umax
                         ux = arr_m[i, j, k, iUx_]; uy = arr_m[i, j, k, iUy_]; uz = arr_m[i, j, k, iUz_]
                         vth = sqrt(max(0.0, (arr_m[i, j, k, iPxx_] + arr_m[i, j, k, iPyy_] + arr_m[i, j, k, iPzz_]) / (3.0 * rho)))
                         um = sqrt(ux * ux + uy * uy + uz * uz) + 3.0 * vth
-                        um > u_max && (u_max = um)
+                        um > u_fab && (u_fab = um)
                     end
                 end
             end
+            rho_min_fab < rho_min_ref[] && (rho_min_ref[] = rho_min_fab)
+            (!fixed_umax && u_fab > u_max_ref[]) && (u_max_ref[] = u_fab)
         end
+        u_max = u_max_ref[]
+        b_max = b_max_ref[]
+        rho_min_obs = rho_min_ref[]
 
         if u_max > 1.0e-12
             dt_macro = min(dt_macro, cfg.cfl * dx_min / u_max)
@@ -1338,21 +1348,24 @@ Compute total magnetic field energy `∫ B² / (8π) dV` over all unrefined cell
 function calc_B_energy(grid::PICGrid, center_B::AbstractVector{<:AMReX.JlMultiFab})::Float64
     total = 0.0
     nlev = n_levels(grid)
+    sum_ref = Ref(0.0)
     for lev in 0:(nlev - 1)
         vol = cell_volume(grid, lev)
         cs = grid.cell_status[lev + 1]
         cB = center_B[lev + 1]
-        sum_lev = 0.0
+        sum_ref[] = 0.0
         AMReX.each_fab(cB) do mfi, vbx, arr
             st_arr = AMReX.iarray4(cs, mfi)
             rx, ry, rz = AMReX.bounds(vbx)
+            s_fab = 0.0
             @inbounds for k in rz, j in ry, i in rx
                 if !Bit.is_refined(st_arr[i, j, k, 1])
-                    sum_lev += arr[i, j, k, 1]^2 + arr[i, j, k, 2]^2 + arr[i, j, k, 3]^2
+                    s_fab += arr[i, j, k, 1]^2 + arr[i, j, k, 2]^2 + arr[i, j, k, 3]^2
                 end
             end
+            sum_ref[] += s_fab
         end
-        total += sum_lev * vol * 0.5 * invFourPI
+        total += sum_ref[] * vol * 0.5 * invFourPI
     end
     return AMReX.parallel_reduce_sum(total)
 end
@@ -1367,27 +1380,30 @@ function calc_E_energy(grid::PICGrid, node_E::AbstractVector{<:AMReX.JlMultiFab}
     nlev = n_levels(grid)
     avg_w = grid.is_fake_2d ? 0.25 : 0.125
     k_off = grid.is_fake_2d ? 0 : 1
+    sum_ref = Ref(0.0)
 
     for lev in 0:(nlev - 1)
         vol = cell_volume(grid, lev)
         cs = grid.cell_status[lev + 1]
         nE = node_E[lev + 1]
-        sum_lev = 0.0
+        sum_ref[] = 0.0
         AMReX.each_fab(cs) do mfi, vbx, st_arr
             arr = AMReX.array4(nE, mfi)
             rx, ry, rz = AMReX.bounds(vbx)
+            s_fab = 0.0
             @inbounds for k in rz, j in ry, i in rx
                 if !Bit.is_refined(st_arr[i, j, k, 1])
                     for dk in 0:k_off, dj in 0:1, di in 0:1
                         ii = i + di
                         jj = j + dj
                         kk = k + dk
-                        sum_lev += arr[ii, jj, kk, 1]^2 + arr[ii, jj, kk, 2]^2 + arr[ii, jj, kk, 3]^2
+                        s_fab += arr[ii, jj, kk, 1]^2 + arr[ii, jj, kk, 2]^2 + arr[ii, jj, kk, 3]^2
                     end
                 end
             end
+            sum_ref[] += s_fab
         end
-        total += sum_lev * 0.5 * avg_w * vol * invFourPI
+        total += sum_ref[] * 0.5 * avg_w * vol * invFourPI
     end
     return AMReX.parallel_reduce_sum(total)
 end

@@ -9,14 +9,15 @@ cell-centered (`cell_status`) and node-centered (`node_status`) `iMultiFab` bitm
 all AMR levels `0:finest_level(grid)`.
 """
 mutable struct PICGrid <: AbstractAMReXGrid{3}
-    config::GridConfig
-    amr::AMReX.JlAmrCoreAllocated
-    geoms::Vector{AMReX.JlGeometryAllocated}
-    cell_status::Vector{AMReX.JliMultiFabAllocated}
-    node_status::Vector{AMReX.JliMultiFabAllocated}
-    is_fake_2d::Bool
-    ndim::Int
-    refine_shapes::Vector{AbstractGeoShape}
+    const config::GridConfig
+    const amr::AMReX.JlAmrCoreAllocated
+    const geoms::Vector{AMReX.JlGeometryAllocated}
+    const cell_status::Vector{AMReX.JliMultiFabAllocated}
+    const node_status::Vector{AMReX.JliMultiFabAllocated}
+    const domain_bounds::Vector{NTuple{3, UnitRange{Int}}}
+    const is_fake_2d::Bool
+    const ndim::Int
+    const refine_shapes::Vector{AbstractGeoShape}
 end
 
 function PICGrid(cfg::GridConfig; refine_shapes::Vector{AbstractGeoShape} = AbstractGeoShape[])
@@ -51,8 +52,9 @@ function PICGrid(cfg::GridConfig; refine_shapes::Vector{AbstractGeoShape} = Abst
     geoms = cache_level_geometries(amr)
     cell_status = Vector{AMReX.JliMultiFabAllocated}(undef, nlev)
     node_status = Vector{AMReX.JliMultiFabAllocated}(undef, nlev)
+    domain_bounds = Vector{NTuple{3, UnitRange{Int}}}(undef, nlev)
 
-    grid = PICGrid(cfg, amr, geoms, cell_status, node_status, is_fake_2d, ndim, copy(refine_shapes))
+    grid = PICGrid(cfg, amr, geoms, cell_status, node_status, domain_bounds, is_fake_2d, ndim, copy(refine_shapes))
     rebuild_status_masks!(grid)
     return grid
 end
@@ -66,8 +68,9 @@ function PICGrid(amr::AMReX.JlAmrCoreAllocated, cfg::GridConfig; refine_shapes::
     geoms = cache_level_geometries(amr)
     cell_status = Vector{AMReX.JliMultiFabAllocated}(undef, nlev)
     node_status = Vector{AMReX.JliMultiFabAllocated}(undef, nlev)
+    domain_bounds = Vector{NTuple{3, UnitRange{Int}}}(undef, nlev)
 
-    grid = PICGrid(cfg, amr, geoms, cell_status, node_status, is_fake_2d, ndim, copy(refine_shapes))
+    grid = PICGrid(cfg, amr, geoms, cell_status, node_status, domain_bounds, is_fake_2d, ndim, copy(refine_shapes))
     rebuild_status_masks!(grid)
     return grid
 end
@@ -111,11 +114,13 @@ function rebuild_status_masks!(g::PICGrid)
     nlev = n_levels(g)
     resize!(g.cell_status, nlev)
     resize!(g.node_status, nlev)
+    resize!(g.domain_bounds, nlev)
     ng = g.config.n_ghost
 
     for lev in 0:(nlev - 1)
         g.cell_status[lev + 1] = allocate_cell_imf(g, lev, 1, ng)
         g.node_status[lev + 1] = allocate_node_imf(g, lev, 1, ng)
+        g.domain_bounds[lev + 1] = AMReX.bounds(AMReX.domain(geometry(g, lev)))
         update_cell_status!(g, lev)
         update_node_status!(g, lev)
     end

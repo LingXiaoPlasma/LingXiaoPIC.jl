@@ -37,6 +37,14 @@ When `is_fake_2d == true`, `k0 = 0`, `sz = 0.0`, and `W[:, :, 2] = 0.0`.
     wx1 = sx
     wy0 = 1.0 - sy
     wy1 = sy
+
+    if is_fake_2d
+        return (i0, j0, k0), (sx, sy, sz), (
+            (wx0 * wy0, wx1 * wy0, wx0 * wy1, wx1 * wy1),
+            (0.0, 0.0, 0.0, 0.0),
+        )
+    end
+
     wz0 = 1.0 - sz
     wz1 = sz
 
@@ -93,7 +101,7 @@ end
 Interpolate a 3-component vector field `(fx, fy, fz)` from a node-centered `OffsetArray`
 using the `weights` returned by `find_node_interpolation_cic`.
 """
-@inline function interpolate_node_vector_cic(
+@inline Base.@propagate_inbounds function interpolate_node_vector_cic(
         arr, i0::Int, j0::Int, k0::Int,
         weights, is_fake_2d::Bool, comp_offset::Int = 1
     )
@@ -141,7 +149,7 @@ end
 
 Deposit a 3-component vector `(vx, vy, vz)` onto a node-centered `OffsetArray`.
 """
-@inline function deposit_node_vector_cic!(
+@inline Base.@propagate_inbounds function deposit_node_vector_cic!(
         arr, i0::Int, j0::Int, k0::Int,
         weights, val::NTuple{3, Float64}, is_fake_2d::Bool, comp_offset::Int = 1
     )
@@ -191,7 +199,7 @@ end
 """
     deposit_node_scalar_cic!(arr, i0, j0, k0, weights, val::Float64, is_fake_2d, comp=1)
 """
-@inline function deposit_node_scalar_cic!(
+@inline Base.@propagate_inbounds function deposit_node_scalar_cic!(
         arr, i0::Int, j0::Int, k0::Int,
         weights, val::Float64, is_fake_2d::Bool, comp::Int = 1
     )

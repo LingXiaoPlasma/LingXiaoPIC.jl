@@ -762,6 +762,17 @@ end
 LogWriter(filepath::AbstractString; schedule::EventSchedule = EventSchedule(; dn = 1)) =
     LogWriter(String(filepath), schedule, false)
 
+function _calc_max_divB(sim::HybridSimulation)::Float64
+    grid = sim.grid
+    max_val = 0.0
+    for lev in 0:(n_levels(grid) - 1)
+        cDivB = sim.center_div_B[lev + 1]
+        div_center_to_center!(sim.center_B[lev + 1], cDivB, inv_cell_size(grid, lev); is_fake_2d = grid.is_fake_2d)
+        max_val = max(max_val, Float64(AMReX.norm0(cDivB, Int32(0), Int32(0))))
+    end
+    return max_val
+end
+
 function _calc_max_divB(sim::AbstractSimulation)::Float64
     grid = sim.grid
     max_val = 0.0
@@ -769,6 +780,17 @@ function _calc_max_divB(sim::AbstractSimulation)::Float64
         cDivB = allocate_cell_mf(grid, lev, 1, 0)
         div_center_to_center!(sim.center_B[lev + 1], cDivB, inv_cell_size(grid, lev); is_fake_2d = grid.is_fake_2d)
         max_val = max(max_val, Float64(AMReX.norm0(cDivB, Int32(0), Int32(0))))
+    end
+    return max_val
+end
+
+function _calc_max_divE(sim::ImplicitPICSimulation)::Float64
+    grid = sim.grid
+    max_val = 0.0
+    for lev in 0:(n_levels(grid) - 1)
+        cDivE = sim.center_div_E[lev + 1]
+        div_node_to_center!(sim.node_E[lev + 1], cDivE, inv_cell_size(grid, lev); is_fake_2d = grid.is_fake_2d)
+        max_val = max(max_val, Float64(AMReX.norm0(cDivE, Int32(0), Int32(0))))
     end
     return max_val
 end
@@ -785,31 +807,36 @@ function _calc_max_divE(sim::AbstractSimulation)::Float64
 end
 
 function _species_kin_energy_and_count(sp::PicParticles, grid::PICGrid)
-    ke = 0.0
-    npart = 0
+    ke_ref = Ref(0.0)
+    npart_ref = Ref(0)
+    inv_qom = sp.config.mass / abs(sp.config.charge == 0.0 ? 1.0 : sp.config.charge)
     for lev in 0:(n_levels(grid) - 1)
         AMReX.each_fab(grid.cell_status[lev + 1]) do mfi, vbx, _
             gidx = Int(AMReX.grid_index(mfi))
             tidx = Int(AMReX.local_tile_index(mfi))
-            np = Int(AMReX.tile_num_particles(sp.pc, Int32(lev), Int32(gidx), Int32(tidx)))
+            sv = AMReX.tile_soa_views(sp.pc, lev, gidx, tidx, Val(4), Val(0))
+            np = sv.np
             np == 0 && return
-            idv = AMReX.tile_idcpu_vec(sp.pc, lev, gidx, tidx)
-            qpv = AMReX.tile_real_vec(sp.pc, lev, gidx, tidx, iqp_)
-            upv = AMReX.tile_real_vec(sp.pc, lev, gidx, tidx, iup_)
-            vpv = AMReX.tile_real_vec(sp.pc, lev, gidx, tidx, ivp_)
-            wpv = AMReX.tile_real_vec(sp.pc, lev, gidx, tidx, iwp_)
-            inv_qom = sp.config.mass / abs(sp.config.charge == 0.0 ? 1.0 : sp.config.charge)
+            idv = sv.idcpu
+            qpv = sv.real[iqp_]
+            upv = sv.real[iup_]
+            vpv = sv.real[ivp_]
+            wpv = sv.real[iwp_]
+            ke_fab = 0.0
+            npart_fab = 0
             @inbounds for p in 1:np
                 if AMReX.is_valid_idcpu(idv[p])
-                    npart += 1
+                    npart_fab += 1
                     mp = abs(qpv[p]) * inv_qom
-                    ke += 0.5 * mp * (upv[p]^2 + vpv[p]^2 + wpv[p]^2)
+                    ke_fab += 0.5 * mp * (upv[p]^2 + vpv[p]^2 + wpv[p]^2)
                 end
             end
+            ke_ref[] += ke_fab
+            npart_ref[] += npart_fab
         end
     end
-    ke_global = Float64(AMReX.parallel_reduce_sum(ke))
-    np_global = round(Int, Float64(AMReX.parallel_reduce_sum(Float64(npart))))
+    ke_global = Float64(AMReX.parallel_reduce_sum(ke_ref[]))
+    np_global = round(Int, Float64(AMReX.parallel_reduce_sum(Float64(npart_ref[]))))
     return (ke_global, np_global)
 end
 

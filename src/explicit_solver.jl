@@ -19,13 +19,13 @@ Esirkepov current `node_J`, saved fields for the predictor-corrector, optional s
 intrinsic field `b0`, and plasma moments.
 """
 mutable struct ExplicitPICSimulation <: AbstractTimedObject
-    grid::PICGrid
-    solver_cfg::ExplicitSolverConfig
-    field_bc::FieldBCConfig
-    part_bc::ParticleBCConfig
-    units::AbstractUnitSystem
+    const grid::PICGrid
+    const solver_cfg::ExplicitSolverConfig
+    const field_bc::FieldBCConfig
+    const part_bc::ParticleBCConfig
+    const units::AbstractUnitSystem
     b0::Union{Nothing, IntrinsicB0Fields}
-    species::Vector{PicParticles}
+    const species::Vector{PicParticles}
 
     center_B::Vector{AMReX.JlMultiFabAllocated}
     node_B::Vector{AMReX.JlMultiFabAllocated}
@@ -44,12 +44,12 @@ mutable struct ExplicitPICSimulation <: AbstractTimedObject
     node_net_charge::Vector{AMReX.JlMultiFabAllocated}
 
     node_plasma::Vector{Vector{AMReX.JlMultiFabAllocated}}
-    species_energy::Vector{Float64}
+    const species_energy::Vector{Float64}
     total_plasma_energy::Float64
 
     time::Float64
     step::Int
-    timer::TimerOutput
+    const timer::TimerOutput
 end
 
 function ExplicitPICSimulation(

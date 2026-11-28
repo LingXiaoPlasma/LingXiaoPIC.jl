@@ -172,28 +172,35 @@ struct ReactionSourceScratch
     nsp::Vector{Float64}
     usp::Matrix{Float64}
     Tsp::Vector{Float64}
+    umag::Vector{Float64}
+    chem_nu::Vector{Float64}
+    mom_views::Vector{AMReX.Array4View{Float64}}
+    src_views::Vector{AMReX.Array4View{Float64}}
+    lss_views::Vector{AMReX.Array4View{Float64}}
+    rng::Random.Xoshiro
 end
 
 mutable struct ReactionSet
-    exo::Union{Nothing, ExosphereModel}
-    comp_species::Vector{Int}
-    photo::Vector{Float64}
-    impact::Vector{ElectronImpact}
-    cx::Matrix{Float64}
-    recomb::Vector{Recombination}
-    chem::Vector{ChemistryReaction}
-    srcp::SourceParticles
-    emission::Union{Nothing, IonosphereEmission}
-    electron_species::Int
-    hybrid_Te::Float64
-    n_ref::Float64                                    # reference ion number density (weight floors)
-    neu::Vector{AMReX.JlMultiFabAllocated}            # dual-cell neutral averages
-    node_source::Vector{Vector{AMReX.JlMultiFabAllocated}}   # per species: S_n, S_n u (3), S_n T
-    node_loss::Vector{Vector{AMReX.JlMultiFabAllocated}}     # per species: ν
+    const exo::Union{Nothing, ExosphereModel}
+    const comp_species::Vector{Int}
+    const photo::Vector{Float64}
+    const impact::Vector{ElectronImpact}
+    const cx::Matrix{Float64}
+    const recomb::Vector{Recombination}
+    const chem::Vector{ChemistryReaction}
+    const srcp::SourceParticles
+    const emission::Union{Nothing, IonosphereEmission}
+    const emission_weights::Union{Nothing, Vector{AMReX.JlMultiFabAllocated}}
+    const electron_species::Int
+    const hybrid_Te::Float64
+    const n_ref::Float64                              # reference ion number density (weight floors)
+    const neu::Vector{AMReX.JlMultiFabAllocated}            # dual-cell neutral averages
+    const node_source::Vector{Vector{AMReX.JlMultiFabAllocated}}   # per species: S_n, S_n u (3), S_n T
+    const node_loss::Vector{Vector{AMReX.JlMultiFabAllocated}}     # per species: ν
     step::Int
-    inject_count::Vector{Int}
-    inject_mass::Vector{Float64}
-    scratch::ReactionSourceScratch
+    const inject_count::Vector{Int}
+    const inject_mass::Vector{Float64}
+    const scratch::ReactionSourceScratch
 end
 
 _species_of(sim) = sim.species
@@ -257,11 +264,22 @@ function ReactionSet(
         T0, mass, Z,
         zeros(nS), zeros(nS), ones(nS),
         zeros(nS), zeros(3, nS), zeros(nS),
-        zeros(nS), zeros(3, nS), zeros(nS)
+        zeros(nS), zeros(3, nS), zeros(nS),
+        zeros(nS), zeros(length(chemistry)),
+        Vector{AMReX.Array4View{Float64}}(undef, nS),
+        Vector{AMReX.Array4View{Float64}}(undef, nS),
+        Vector{AMReX.Array4View{Float64}}(undef, nS),
+        Random.Xoshiro(1)
     )
+    em_weights = if emission === nothing
+        nothing
+    else
+        c = exosphere === nothing ? grid.config.body_center : Tuple(exosphere.center)
+        emission_shell_weights(grid, emission, c)
+    end
     return ReactionSet(
         exosphere, csp, photo, impact, cx, collect(Recombination, recombination),
-        collect(ChemistryReaction, chemistry), source_particles, emission, eidx,
+        collect(ChemistryReaction, chemistry), source_particles, emission, em_weights, eidx,
         _hybrid_Te(sim), nref, neu, src, loss, 0, zeros(Int, nS), zeros(nS), scratch
     )
 end
@@ -302,6 +320,7 @@ function set_source!(rs::ReactionSet, sim, dt::Float64)
     grid = sim.grid
     species = _species_of(sim)
     nS = length(species)
+    nS == 0 && return nothing
     nC = rs.exo === nothing ? 0 : n_components(rs.exo)
     eS = rs.electron_species
     sc = rs.scratch
@@ -317,53 +336,78 @@ function set_source!(rs::ReactionSet, sim, dt::Float64)
     nsp = sc.nsp
     usp = sc.usp
     Tsp = sc.Tsp
+    umag = sc.umag
+    chem_nu = sc.chem_nu
+    mom = sc.mom_views
+    src = sc.src_views
+    lss = sc.lss_views
+    has_cx = !isempty(rs.cx)
+    has_photo = !isempty(rs.photo)
+    has_impact = !isempty(rs.impact)
+    has_comp = !isempty(rs.comp_species)
+    has_chem = !isempty(rs.chem)
+
     for lev in 0:(n_levels(grid) - 1)
         for s in 1:nS
             AMReX.set_val!(rs.node_source[s][lev + 1], 0.0)
             AMReX.set_val!(rs.node_loss[s][lev + 1], 0.0)
         end
         AMReX.each_fab(rs.node_source[1][lev + 1]) do mfi, vbx, _
-            mom = [AMReX.array4(sim.node_plasma[s][lev + 1], mfi) for s in 1:nS]
-            src = [AMReX.array4(rs.node_source[s][lev + 1], mfi) for s in 1:nS]
-            lss = [AMReX.array4(rs.node_loss[s][lev + 1], mfi) for s in 1:nS]
-            neu = nC > 0 ? AMReX.array4(rs.neu[lev + 1], mfi) : nothing
+            @inbounds for s in 1:nS
+                mom[s] = AMReX.array4(sim.node_plasma[s][lev + 1], mfi)
+                src[s] = AMReX.array4(rs.node_source[s][lev + 1], mfi)
+                lss[s] = AMReX.array4(rs.node_loss[s][lev + 1], mfi)
+            end
+            neu = nC > 0 ? AMReX.array4(rs.neu[lev + 1], mfi) : src[1]
             rx, ry, rz = AMReX.bounds(vbx)
-            for k in rz, j in ry, i in rx
+            @inbounds for k in rz, j in ry, i in rx
                 # plasma state of the node
                 for s in 1:nS
-                    ρ = mom[s][i, j, k, iRho_]
+                    ms = mom[s]
+                    ρ = ms[i, j, k, iRho_]
                     if ρ > 0
-                        nsp[s] = ρ / mass[s]
-                        for d in 1:3
-                            usp[d, s] = mom[s][i, j, k, iMx_ + d - 1] / ρ
-                        end
-                        p = (mom[s][i, j, k, iPxx_] + mom[s][i, j, k, iPyy_] + mom[s][i, j, k, iPzz_]) / 3
-                        Tsp[s] = max(p, 0.0) / nsp[s]
+                        inv_rho = 1.0 / ρ
+                        ns = ρ / mass[s]
+                        nsp[s] = ns
+                        ux = ms[i, j, k, iMx_] * inv_rho
+                        uy = ms[i, j, k, iMy_] * inv_rho
+                        uz = ms[i, j, k, iMz_] * inv_rho
+                        usp[1, s] = ux
+                        usp[2, s] = uy
+                        usp[3, s] = uz
+                        umag[s] = sqrt(ux * ux + uy * uy + uz * uz)
+                        p = (ms[i, j, k, iPxx_] + ms[i, j, k, iPyy_] + ms[i, j, k, iPzz_]) / 3
+                        Tsp[s] = max(p, 0.0) / ns
                     else
-                        nsp[s] = 0.0; Tsp[s] = 0.0
-                        usp[1, s] = usp[2, s] = usp[3, s] = 0.0
+                        nsp[s] = 0.0
+                        Tsp[s] = 0.0
+                        usp[1, s] = 0.0
+                        usp[2, s] = 0.0
+                        usp[3, s] = 0.0
+                        umag[s] = 0.0
                     end
                 end
                 if eS > 0
                     ne = nsp[eS]; Te = Tsp[eS]
                 else
                     ne = 0.0
-                    @inbounds for s in 1:nS
+                    for s in 1:nS
                         Z[s] > 0 && (ne += Z[s] * nsp[s])
                     end
                     Te = rs.hybrid_Te
                 end
                 frac = nC > 0 ? neu[i, j, k, 3nC + 1] : 1.0
+                inv_frac = frac > 0 ? 1.0 / frac : 0.0
 
                 fill!(nuL, 0.0); fill!(nuR, 0.0); fill!(Sn, 0.0); fill!(Su, 0.0); fill!(ST, 0.0)
                 # ---- loss frequencies ----
-                if !isempty(rs.cx)
+                if has_cx
                     for c in 1:nC
-                        nn = frac > 0 ? neu[i, j, k, c] / frac : 0.0
+                        nn = frac > 0 ? neu[i, j, k, c] * inv_frac : 0.0
                         nn <= 0 && continue
                         for s in 1:nS
                             Z[s] > 0 || continue
-                            nuL[s] += nn * rs.cx[c, s] * sqrt(usp[1, s]^2 + usp[2, s]^2 + usp[3, s]^2)
+                            nuL[s] += nn * rs.cx[c, s] * umag[s]
                         end
                     end
                 end
@@ -372,76 +416,82 @@ function set_source!(rs::ReactionSet, sim, dt::Float64)
                     nuL[r.species] += ν
                     nuR[r.species] += ν
                 end
-                for rx_item in rs.chem
-                    rx_item.reactant > 0 || continue
-                    c = rx_item.neutral
-                    ν = if rx_item.is_photo
-                        ep = neu[i, j, k, 2nC + c]
-                        rx_item.rate * (ep > 0 ? neu[i, j, k, nC + c] / ep : 0.0)
-                    else
-                        _chem_k(rx_item, Te) * (c > 0 ? (frac > 0 ? neu[i, j, k, c] / frac : 0.0) : ne)
+                if has_chem
+                    for ir in eachindex(rs.chem)
+                        rx_item = rs.chem[ir]
+                        if rx_item.reactant > 0
+                            c = rx_item.neutral
+                            ν = if rx_item.is_photo
+                                ep = neu[i, j, k, 2nC + c]
+                                rx_item.rate * (ep > 0 ? neu[i, j, k, nC + c] / ep : 0.0)
+                            else
+                                _chem_k(rx_item, Te) * (c > 0 ? (frac > 0 ? neu[i, j, k, c] * inv_frac : 0.0) : ne)
+                            end
+                            chem_nu[ir] = ν
+                            ν <= 0 && continue
+                            nuL[rx_item.reactant] += ν
+                            rx_item.product == 0 && (nuR[rx_item.reactant] += ν)
+                        else
+                            chem_nu[ir] = 0.0
+                        end
                     end
-                    ν <= 0 && continue
-                    nuL[rx_item.reactant] += ν
-                    rx_item.product == 0 && (nuR[rx_item.reactant] += ν)
                 end
                 for s in 1:nS
                     stf[s] = stiff_factor(nuL[s] * dt)
                 end
                 # ---- ionization and charge-exchange products ----
-                for c in 1:nC
-                    isempty(rs.comp_species) && break
-                    p = rs.comp_species[c]
-                    dens = neu[i, j, k, c]
-                    dens <= 0 && continue
-                    Sion = 0.0
-                    isempty(rs.photo) || (Sion += rs.photo[c] * neu[i, j, k, nC + c])
-                    isempty(rs.impact) || (Sion += _impact_rate(rs.impact[c], ne, Te) * neu[i, j, k, 2nC + c])
-                    Scx = 0.0
-                    if !isempty(rs.cx)
-                        for s in 1:nS
-                            (Z[s] > 0 && nsp[s] > 0) || continue
-                            Scx += dens * nsp[s] * stf[s] * rs.cx[c, s] * sqrt(usp[1, s]^2 + usp[2, s]^2 + usp[3, s]^2)
+                if has_comp
+                    for c in 1:nC
+                        p = rs.comp_species[c]
+                        dens = neu[i, j, k, c]
+                        dens <= 0 && continue
+                        Sion = 0.0
+                        has_photo && (Sion += rs.photo[c] * neu[i, j, k, nC + c])
+                        has_impact && (Sion += _impact_rate(rs.impact[c], ne, Te) * neu[i, j, k, 2nC + c])
+                        Scx = 0.0
+                        if has_cx
+                            for s in 1:nS
+                                (Z[s] > 0 && nsp[s] > 0) || continue
+                                Scx += dens * nsp[s] * stf[s] * rs.cx[c, s] * umag[s]
+                            end
                         end
-                    end
-                    S = Sion + Scx
-                    Sn[p] += S
-                    ST[p] += S * T0[c]
-                    if Sion > 0 && eS > 0
-                        Sn[eS] += Sion
-                        ST[eS] += Sion * T0[c]
+                        S = Sion + Scx
+                        Sn[p] += S
+                        ST[p] += S * T0[c]
+                        if Sion > 0 && eS > 0
+                            Sn[eS] += Sion
+                            ST[eS] += Sion * T0[c]
+                        end
                     end
                 end
                 # ---- chemistry products ----
-                for rx_item in rs.chem
-                    c = rx_item.neutral
-                    sR = 0.0
-                    if rx_item.reactant > 0
-                        ν = if rx_item.is_photo
-                            ep = neu[i, j, k, 2nC + c]
-                            rx_item.rate * (ep > 0 ? neu[i, j, k, nC + c] / ep : 0.0)
+                if has_chem
+                    for ir in eachindex(rs.chem)
+                        rx_item = rs.chem[ir]
+                        c = rx_item.neutral
+                        sR = 0.0
+                        if rx_item.reactant > 0
+                            ν = chem_nu[ir]
+                            sR = ν * stf[rx_item.reactant] * nsp[rx_item.reactant] * frac
+                        elseif c > 0
+                            sR = rx_item.is_photo ? rx_item.rate * neu[i, j, k, nC + c] : _chem_k(rx_item, Te) * ne * neu[i, j, k, 2nC + c]
+                        end
+                        (rx_item.product <= 0 || sR <= 0) && continue
+                        p = rx_item.product
+                        Sn[p] += sR
+                        if rx_item.reactant > 0
+                            r = rx_item.reactant
+                            for d in 1:3
+                                Su[d, p] += sR * usp[d, r]
+                            end
+                            ST[p] += sR * Tsp[r]
                         else
-                            _chem_k(rx_item, Te) * (c > 0 ? (frac > 0 ? neu[i, j, k, c] / frac : 0.0) : ne)
-                        end
-                        sR = ν * stf[rx_item.reactant] * nsp[rx_item.reactant] * frac
-                    elseif c > 0
-                        sR = rx_item.is_photo ? rx_item.rate * neu[i, j, k, nC + c] : _chem_k(rx_item, Te) * ne * neu[i, j, k, 2nC + c]
-                    end
-                    (rx_item.product <= 0 || sR <= 0) && continue
-                    p = rx_item.product
-                    Sn[p] += sR
-                    if rx_item.reactant > 0
-                        r = rx_item.reactant
-                        for d in 1:3
-                            Su[d, p] += sR * usp[d, r]
-                        end
-                        ST[p] += sR * Tsp[r]
-                    else
-                        kT = c > 0 ? T0[c] : 0.0
-                        ST[p] += sR * kT
-                        if eS > 0
-                            Sn[eS] += sR
-                            ST[eS] += sR * kT
+                            kT = c > 0 ? T0[c] : 0.0
+                            ST[p] += sR * kT
+                            if eS > 0
+                                Sn[eS] += sR
+                                ST[eS] += sR * kT
+                            end
                         end
                     end
                 end
@@ -456,11 +506,12 @@ function set_source!(rs::ReactionSet, sim, dt::Float64)
                     end
                 end
                 for s in 1:nS
-                    src[s][i, j, k, 1] = Sn[s]
-                    src[s][i, j, k, 2] = Su[1, s]
-                    src[s][i, j, k, 3] = Su[2, s]
-                    src[s][i, j, k, 4] = Su[3, s]
-                    src[s][i, j, k, 5] = ST[s]
+                    sr = src[s]
+                    sr[i, j, k, 1] = Sn[s]
+                    sr[i, j, k, 2] = Su[1, s]
+                    sr[i, j, k, 3] = Su[2, s]
+                    sr[i, j, k, 4] = Su[3, s]
+                    sr[i, j, k, 5] = ST[s]
                     lss[s][i, j, k, 1] = nuL[s]
                 end
             end
@@ -473,7 +524,7 @@ function set_source!(rs::ReactionSet, sim, dt::Float64)
     return nothing
 end
 
-@inline function _cic_scalar(arr, i0, j0, k0, w, comp, is_fake_2d)
+Base.@propagate_inbounds @inline function _cic_scalar(arr, i0, j0, k0, w, comp, is_fake_2d)
     w_lo, w_hi = w
     v = w_lo[1] * arr[i0, j0, k0, comp] + w_lo[2] * arr[i0 + 1, j0, k0, comp] +
         w_lo[3] * arr[i0, j0 + 1, k0, comp] + w_lo[4] * arr[i0 + 1, j0 + 1, k0, comp]
@@ -484,7 +535,35 @@ end
     return v
 end
 
-_cell_rng(lev, i, j, k, salt, step) = Random.Xoshiro(hash((lev, i, j, k, salt, step)))
+@inline function _splitmix64(x::UInt64)::UInt64
+    z = x + 0x9e3779b97f4a7c15
+    z = (z ⊻ (z >> 30)) * 0xbf58476d1ce4e5b9
+    z = (z ⊻ (z >> 27)) * 0x94d049bb133111eb
+    return z ⊻ (z >> 31)
+end
+
+@inline function _reseed_cell_rng!(
+        rng::Random.Xoshiro, lev::Int, i::Int, j::Int, k::Int, salt::Int, step::Int
+    )
+    s = _splitmix64(reinterpret(UInt64, Int64(step)) ⊻ (_splitmix64(reinterpret(UInt64, Int64(salt))) * 0x9e3779b97f4a7c15))
+    s = _splitmix64(s ⊻ reinterpret(UInt64, Int64(lev)))
+    s = _splitmix64(s ⊻ reinterpret(UInt64, Int64(i)))
+    s = _splitmix64(s ⊻ reinterpret(UInt64, Int64(j)))
+    s = _splitmix64(s ⊻ reinterpret(UInt64, Int64(k)))
+    s0 = _splitmix64(s)
+    s1 = _splitmix64(s0)
+    s2 = _splitmix64(s1)
+    s3 = _splitmix64(s2)
+    (s0 | s1 | s2 | s3) == 0 && (s0 = 0x1)
+    rng.s0 = s0
+    rng.s1 = s1
+    rng.s2 = s2
+    rng.s3 = s3
+    @static if :s4 in fieldnames(Random.Xoshiro)
+        rng.s4 = _splitmix64(s3)
+    end
+    return rng
+end
 
 """
     apply_particle_loss!(sp::PicParticles, grid, node_loss, dt; step=0, min_loss_weight_ratio=1e-6)
@@ -496,10 +575,12 @@ Multiply every particle weight by the interpolated nodal survival factor ``e^{-\
 """
 function apply_particle_loss!(
         sp::PicParticles, grid::PICGrid, node_loss::AbstractVector{<:AMReX.JlMultiFab},
-        dt::Float64; step::Int = 0, min_loss_weight_ratio::Float64 = 1.0e-6
+        dt::Float64; step::Int = 0, min_loss_weight_ratio::Float64 = 1.0e-6,
+        rng::Random.Xoshiro = Random.Xoshiro(1)
     )
+    is_fake_2d = grid.is_fake_2d
     ppc = sp.config.ppc
-    npc = ppc[1] * ppc[2] * (grid.is_fake_2d ? 1 : ppc[3])
+    npc = ppc[1] * ppc[2] * (is_fake_2d ? 1 : ppc[3])
     abs_qom = sp.config.is_neutral ? 1.0 : abs(sp.charge) / sp.mass
     for lev in 0:(n_levels(grid) - 1)
         plo = prob_lo(grid, lev)
@@ -509,17 +590,18 @@ function apply_particle_loss!(
         AMReX.each_fab(node_loss[lev + 1]) do mfi, vbx, L
             gidx = Int(AMReX.grid_index(mfi))
             tidx = Int(AMReX.local_tile_index(mfi))
-            np = Int(AMReX.tile_num_particles(sp.pc, Int32(lev), Int32(gidx), Int32(tidx)))
+            sv = AMReX.tile_soa_views(sp.pc, lev, gidx, tidx, Val(1), Val(0))
+            np = sv.np
             np == 0 && return
-            rng = _cell_rng(lev, gidx, tidx, 0, 313, step)
-            idv = AMReX.tile_idcpu_vec(sp.pc, lev, gidx, tidx)
-            pxv, pyv, pzv = AMReX.tile_pos_vecs(sp.pc, lev, gidx, tidx)
-            qpv = AMReX.tile_real_vec(sp.pc, lev, gidx, tidx, iqp_)
+            _reseed_cell_rng!(rng, lev, gidx, tidx, 0, 313, step)
+            idv = sv.idcpu
+            pxv, pyv, pzv = sv.px, sv.py, sv.pz
+            qpv = sv.real[iqp_]
             @inbounds for p in 1:np
                 AMReX.is_valid_idcpu(idv[p]) || continue
-                zp = grid.is_fake_2d ? 0.0 : pzv[p]
-                (i0, j0, k0), _, w = find_node_interpolation_cic(pxv[p], pyv[p], zp, plo, inv_dx, grid.is_fake_2d)
-                ν = _cic_scalar(L, i0, j0, k0, w, 1, grid.is_fake_2d)
+                zp = is_fake_2d ? 0.0 : pzv[p]
+                (i0, j0, k0), _, w = find_node_interpolation_cic(pxv[p], pyv[p], zp, plo, inv_dx, is_fake_2d)
+                ν = _cic_scalar(L, i0, j0, k0, w, 1, is_fake_2d)
                 ν <= 0 && continue
                 νdt = ν * dt
                 if νdt > 50.0
@@ -553,18 +635,22 @@ Returns the number of created particles.
 """
 function add_particles_source!(
         sp::PicParticles, grid::PICGrid, node_source::AbstractVector{<:AMReX.JlMultiFab},
-        dt::Float64, opts::SourceParticles; n_ref::Float64, step::Int = 0
+        dt::Float64, opts::SourceParticles; n_ref::Float64, step::Int = 0,
+        rng::Random.Xoshiro = Random.Xoshiro(1)
     )
     sp.config.is_neutral && return 0
+    is_fake_2d = grid.is_fake_2d
     my_rank = Int(AMReX.mpi_rank())
     abs_qom = abs(sp.charge) / sp.mass
     m = sp.mass
-    init_ppc = sp.config.ppc[1] * sp.config.ppc[2] * (grid.is_fake_2d ? 1 : sp.config.ppc[3])
-    ndim = grid.is_fake_2d ? 2 : 3
+    init_ppc = sp.config.ppc[1] * sp.config.ppc[2] * (is_fake_2d ? 1 : sp.config.ppc[3])
+    ndim = is_fake_2d ? 2 : 3
+    opts_npc = is_fake_2d ? (opts.ppc[1] * opts.ppc[2]) : (opts.ppc[1] * opts.ppc[2] * opts.ppc[3])
     use_body = grid.config.use_body
     bc = grid.config.body_center
     br2 = grid.config.body_radius^2
-    total = 0
+    sc = sp.sm_scratch
+    total_ref = Ref(0)
     for lev in 0:(n_levels(grid) - 1)
         plo = prob_lo(grid, lev)
         dx = cell_size(grid, lev)
@@ -575,63 +661,78 @@ function add_particles_source!(
             S = AMReX.array4(node_source[lev + 1], mfi)
             gidx = Int(AMReX.grid_index(mfi))
             tidx = Int(AMReX.local_tile_index(mfi))
-            new = (Float64[], Float64[], Float64[], Float64[], Float64[], Float64[], Float64[])
+            empty!(sc.new_px); empty!(sc.new_py); empty!(sc.new_pz); empty!(sc.new_qp)
+            empty!(sc.new_up); empty!(sc.new_vp); empty!(sc.new_wp)
             rx, ry, rz = AMReX.bounds(vbx)
-            for k in rz, j in ry, i in rx
+            @inbounds for k in rz, j in ry, i in rx
                 Bit.is_refined(status[i, j, k, 1]) && continue
                 xc = plo[1] + (i + 0.5) * dx[1]
                 yc = plo[2] + (j + 0.5) * dx[2]
-                zc = grid.is_fake_2d ? 0.0 : plo[3] + (k + 0.5) * dx[3]
-                if use_body && (xc - bc[1])^2 + (yc - bc[2])^2 + (grid.is_fake_2d ? 0.0 : (zc - bc[3])^2) < br2
+                zc = is_fake_2d ? 0.0 : plo[3] + (k + 0.5) * dx[3]
+                if use_body && (xc - bc[1])^2 + (yc - bc[2])^2 + (is_fake_2d ? 0.0 : (zc - bc[3])^2) < br2
                     continue
                 end
-                (ic0, jc0, kc0), _, wc = find_node_interpolation_cic(xc, yc, zc, plo, inv_dx, grid.is_fake_2d)
-                nsrc = _cic_scalar(S, ic0, jc0, kc0, wc, 1, grid.is_fake_2d) * dt
+                (ic0, jc0, kc0), _, wc = find_node_interpolation_cic(xc, yc, zc, plo, inv_dx, is_fake_2d)
+                nsrc = _cic_scalar(S, ic0, jc0, kc0, wc, 1, is_fake_2d) * dt
                 nsrc <= 0 && continue
                 ppc_cell = opts.ppc
                 if opts.adaptive_ppc
                     avg_init = (sp.config.density / m) / init_ppc
-                    avg_src = nsrc / prod(opts.ppc[1:ndim])
+                    avg_src = nsrc / opts_npc
                     target = 0.1 * avg_init
                     if avg_src < target
                         ratio = (avg_src / target)^(1 / ndim)
-                        ppc_cell = ntuple(d -> d <= ndim ? max(1, floor(Int, opts.ppc[d] * ratio)) : 1, 3)
+                        ppc_cell = is_fake_2d ?
+                            (max(1, floor(Int, opts.ppc[1] * ratio)), max(1, floor(Int, opts.ppc[2] * ratio)), 1) :
+                            (max(1, floor(Int, opts.ppc[1] * ratio)), max(1, floor(Int, opts.ppc[2] * ratio)), max(1, floor(Int, opts.ppc[3] * ratio)))
                     end
                 end
                 wscale = 1.0
-                rng = _cell_rng(lev, i, j, k, 919, step)
+                _reseed_cell_rng!(rng, lev, i, j, k, 919, step)
+                npc = is_fake_2d ? (ppc_cell[1] * ppc_cell[2]) : (ppc_cell[1] * ppc_cell[2] * ppc_cell[3])
                 if opts.min_weight_ratio > 0
                     wmin = opts.min_weight_ratio * n_ref / init_ppc
-                    if nsrc / prod(ppc_cell[1:ndim]) < wmin
-                        ppc_cell = (1, 1, 1)
+                    if nsrc / npc < wmin
+                        npc = 1
                         if nsrc < wmin
                             rand(rng) * wmin >= nsrc && continue
                             wscale = wmin / nsrc
                         end
                     end
                 end
-                npc = prod(ppc_cell[1:ndim])
+                q_coef = sp.qom_sign * abs_qom * vol * m * dt / npc * wscale
                 for _ in 1:npc
                     xp = plo[1] + (i + rand(rng)) * dx[1]
                     yp = plo[2] + (j + rand(rng)) * dx[2]
-                    zp = grid.is_fake_2d ? 0.0 : plo[3] + (k + rand(rng)) * dx[3]
-                    (i0, j0, k0), _, w = find_node_interpolation_cic(xp, yp, zp, plo, inv_dx, grid.is_fake_2d)
-                    sn = _cic_scalar(S, i0, j0, k0, w, 1, grid.is_fake_2d)
+                    zp = is_fake_2d ? 0.0 : plo[3] + (k + rand(rng)) * dx[3]
+                    (i0, j0, k0), _, w = find_node_interpolation_cic(xp, yp, zp, plo, inv_dx, is_fake_2d)
+                    sn = _cic_scalar(S, i0, j0, k0, w, 1, is_fake_2d)
                     sn <= 0 && continue
-                    u = ntuple(d -> _cic_scalar(S, i0, j0, k0, w, 1 + d, grid.is_fake_2d) / sn, 3)
-                    T = max(_cic_scalar(S, i0, j0, k0, w, 5, grid.is_fake_2d) / sn, 0.0)
+                    inv_sn = 1.0 / sn
+                    ux = _cic_scalar(S, i0, j0, k0, w, 2, is_fake_2d) * inv_sn
+                    uy = _cic_scalar(S, i0, j0, k0, w, 3, is_fake_2d) * inv_sn
+                    uz = _cic_scalar(S, i0, j0, k0, w, 4, is_fake_2d) * inv_sn
+                    T = max(_cic_scalar(S, i0, j0, k0, w, 5, is_fake_2d) * inv_sn, 0.0)
                     uth = sqrt(T / m)
-                    q = sp.qom_sign * abs_qom * vol * m * sn * dt / npc * wscale
-                    push!(new[1], xp); push!(new[2], yp); push!(new[3], zp); push!(new[4], q)
-                    push!(new[5], u[1] + uth * randn(rng)); push!(new[6], u[2] + uth * randn(rng))
-                    push!(new[7], u[3] + uth * randn(rng))
+                    q = q_coef * sn
+                    push!(sc.new_px, xp); push!(sc.new_py, yp); push!(sc.new_pz, zp); push!(sc.new_qp, q)
+                    push!(sc.new_up, ux + uth * randn(rng)); push!(sc.new_vp, uy + uth * randn(rng))
+                    push!(sc.new_wp, uz + uth * randn(rng))
                 end
             end
-            total += _append_particles!(sp, lev, gidx, tidx, new, my_rank)
+            total_ref[] += _append_particles!(sp, lev, gidx, tidx, sc, my_rank)
         end
     end
     AMReX.redistribute!(sp.pc)
-    return total
+    return total_ref[]
+end
+
+function _append_particles!(sp::PicParticles, lev::Int, gidx::Int, tidx::Int, sc::SplitMergeScratch, my_rank::Int)
+    return _append_particles!(
+        sp, lev, gidx, tidx,
+        (sc.new_px, sc.new_py, sc.new_pz, sc.new_qp, sc.new_up, sc.new_vp, sc.new_wp),
+        my_rank
+    )
 end
 
 function _append_particles!(sp::PicParticles, lev::Int, gidx::Int, tidx::Int, new, my_rank::Int)
@@ -639,20 +740,22 @@ function _append_particles!(sp::PicParticles, lev::Int, gidx::Int, tidx::Int, ne
     n_add == 0 && return 0
     old = Int(AMReX.tile_num_particles(sp.pc, Int32(lev), Int32(gidx), Int32(tidx)))
     AMReX.resize_tile!(sp.pc, Int32(lev), Int32(gidx), Int32(tidx), old + n_add)
-    idv = AMReX.tile_idcpu_vec(sp.pc, lev, gidx, tidx)
-    pxv, pyv, pzv = AMReX.tile_pos_vecs(sp.pc, lev, gidx, tidx)
-    qpv = AMReX.tile_real_vec(sp.pc, lev, gidx, tidx, iqp_)
-    upv = AMReX.tile_real_vec(sp.pc, lev, gidx, tidx, iup_)
-    vpv = AMReX.tile_real_vec(sp.pc, lev, gidx, tidx, ivp_)
-    wpv = AMReX.tile_real_vec(sp.pc, lev, gidx, tidx, iwp_)
-    supv = AMReX.tile_int_vec(sp.pc, lev, gidx, tidx, isupID_)
+    sv = AMReX.tile_soa_views(sp.pc, lev, gidx, tidx, Val(4), Val(1))
+    idv = sv.idcpu
+    pxv, pyv, pzv = sv.px, sv.py, sv.pz
+    qpv = sv.real[iqp_]
+    upv = sv.real[iup_]
+    vpv = sv.real[ivp_]
+    wpv = sv.real[iwp_]
+    supv = sv.int[isupID_]
+    sid = Int32(sp.species_id)
     @inbounds for n in 1:n_add
         d = old + n
         idv[d] = AMReX.pack_idcpu(sp.next_id, my_rank)
         sp.next_id += 1
         pxv[d] = new[1][n]; pyv[d] = new[2][n]; pzv[d] = new[3][n]
         qpv[d] = new[4][n]; upv[d] = new[5][n]; vpv[d] = new[6][n]; wpv[d] = new[7][n]
-        supv[d] = Int32(sp.species_id)
+        supv[d] = sid
     end
     return n_add
 end
@@ -665,34 +768,39 @@ Cell weights (summing to one over the domain) of the one-cell emission shell jus
 """
 function emission_shell_weights(grid::PICGrid, em::IonosphereEmission, center)
     nlev = n_levels(grid)
+    is_fake_2d = grid.is_fake_2d
     W = [allocate_cell_mf(grid, l, 1) for l in 0:(nlev - 1)]
-    total = 0.0
+    total_ref = Ref(0.0)
+    em_dir = SVector{3, Float64}(em.dir[1], em.dir[2], em.dir[3])
     for lev in 0:(nlev - 1)
         plo = prob_lo(grid, lev)
         dx = cell_size(grid, lev)
         vol = cell_volume(grid, lev)
-        dmax = maximum(dx[1:(grid.is_fake_2d ? 2 : 3)])
+        dmax = is_fake_2d ? max(dx[1], dx[2]) : max(dx[1], dx[2], dx[3])
         cs = grid.cell_status[lev + 1]
         AMReX.each_fab(W[lev + 1]) do mfi, vbx, w
             st = AMReX.iarray4(cs, mfi)
             rx, ry, rz = AMReX.bounds(vbx)
-            for k in rz, j in ry, i in rx
+            total_fab = 0.0
+            @inbounds for k in rz, j in ry, i in rx
                 w[i, j, k, 1] = 0.0
                 Bit.is_refined(st[i, j, k, 1]) && continue
                 x = SVector(
                     plo[1] + (i + 0.5) * dx[1] - center[1], plo[2] + (j + 0.5) * dx[2] - center[2],
-                    grid.is_fake_2d ? 0.0 : plo[3] + (k + 0.5) * dx[3] - center[3]
+                    is_fake_2d ? 0.0 : plo[3] + (k + 0.5) * dx[3] - center[3]
                 )
                 r = norm(x)
                 (em.radius <= r < em.radius + dmax) || continue
-                cosχ = r > 0 ? dot(x, em.dir) / r : 1.0
+                cosχ = r > 0 ? dot(x, em_dir) / r : 1.0
                 f = cosχ > 0 ? em.noon + (em.night - em.noon) * (1 - cosχ) : em.night
-                w[i, j, k, 1] = f * vol
-                total += f * vol
+                fv = f * vol
+                w[i, j, k, 1] = fv
+                total_fab += fv
             end
+            total_ref[] += total_fab
         end
     end
-    total = AMReX.parallel_reduce_sum(total)
+    total = AMReX.parallel_reduce_sum(total_ref[])
     total > 0 || throw(ArgumentError("IonosphereEmission: no grid cell lies in the emission shell"))
     for mf in W
         AMReX.scale!(mf, 1 / total)
@@ -711,18 +819,22 @@ outward half-Maxwellian; in full PIC co-located electrons with exactly the oppos
 function emit_ionosphere_particles!(
         species::AbstractVector{PicParticles}, grid::PICGrid, em::IonosphereEmission,
         dt::Float64; center = (0.0, 0.0, 0.0), step::Int = 0,
-        weights = emission_shell_weights(grid, em, center)
+        weights = emission_shell_weights(grid, em, center),
+        rng::Random.Xoshiro = Random.Xoshiro(1)
     )
     nS = length(species)
     length(em.rates) == nS || throw(ArgumentError("IonosphereEmission: one rate per species required"))
+    is_fake_2d = grid.is_fake_2d
     my_rank = Int(AMReX.mpi_rank())
     ions = [s for s in 1:nS if species[s].charge > 0 && em.rates[s] > 0]
     eles = [s for s in 1:nS if species[s].charge < 0]
     erate = sum((em.rates[e] * abs(species[e].charge) for e in eles if em.rates[e] > 0); init = 0.0)
-    efrac = Dict(e => (erate > 0 ? em.rates[e] * abs(species[e].charge) / erate : 1 / length(eles)) for e in eles)
+    efrac = Float64[erate > 0 ? em.rates[e] * abs(species[e].charge) / erate : 1 / max(length(eles), 1) for e in eles]
+    vte_vec = Float64[sqrt(em.temperatures[e] / species[e].mass) for e in eles]
     counts = zeros(Int, nS)
     for s in ions
         sp = species[s]
+        sc = sp.sm_scratch
         vth = sqrt(em.temperatures[s] / sp.mass)
         for lev in 0:(n_levels(grid) - 1)
             plo = prob_lo(grid, lev)
@@ -731,38 +843,49 @@ function emit_ionosphere_particles!(
             AMReX.each_fab(weights[lev + 1]) do mfi, vbx, W
                 gidx = Int(AMReX.grid_index(mfi))
                 tidx = Int(AMReX.local_tile_index(mfi))
-                new = (Float64[], Float64[], Float64[], Float64[], Float64[], Float64[], Float64[])
-                enew = Dict(e => (Float64[], Float64[], Float64[], Float64[], Float64[], Float64[], Float64[]) for e in eles)
+                empty!(sc.new_px); empty!(sc.new_py); empty!(sc.new_pz); empty!(sc.new_qp)
+                empty!(sc.new_up); empty!(sc.new_vp); empty!(sc.new_wp)
+                for ie in eachindex(eles)
+                    esc = species[eles[ie]].sm_scratch
+                    empty!(esc.new_px); empty!(esc.new_py); empty!(esc.new_pz); empty!(esc.new_qp)
+                    empty!(esc.new_up); empty!(esc.new_vp); empty!(esc.new_wp)
+                end
                 rx, ry, rz = AMReX.bounds(vbx)
-                for k in rz, j in ry, i in rx
+                q_coef = sp.qom_sign * abs(sp.charge) * em.rates[s] * dt / em.ppc
+                @inbounds for k in rz, j in ry, i in rx
                     w = W[i, j, k, 1]
                     w <= 0 && continue
-                    n = em.rates[s] * dt * w / vol
-                    rng = _cell_rng(lev, i, j, k, 271 + s, step)
-                    q = sp.qom_sign * abs(sp.charge) / sp.mass * sp.mass * n * vol / em.ppc
+                    _reseed_cell_rng!(rng, lev, i, j, k, 271 + s, step)
+                    q = q_coef * w
                     for _ in 1:em.ppc
                         xp = plo[1] + (i + rand(rng)) * dx[1]
                         yp = plo[2] + (j + rand(rng)) * dx[2]
-                        zp = grid.is_fake_2d ? 0.0 : plo[3] + (k + rand(rng)) * dx[3]
-                        r = (xp - center[1], yp - center[2], grid.is_fake_2d ? 0.0 : zp - center[3])
-                        v = (vth * randn(rng), vth * randn(rng), vth * randn(rng))
-                        (v[1] * r[1] + v[2] * r[2] + v[3] * r[3] < 0) && (v = .-v)
-                        push!(new[1], xp); push!(new[2], yp); push!(new[3], zp); push!(new[4], q)
-                        push!(new[5], v[1]); push!(new[6], v[2]); push!(new[7], v[3])
-                        for e in eles
-                            ep = species[e]
-                            vte = sqrt(em.temperatures[e] / ep.mass)
-                            ve = (vte * randn(rng), vte * randn(rng), vte * randn(rng))
-                            (ve[1] * r[1] + ve[2] * r[2] + ve[3] * r[3] < 0) && (ve = .-ve)
-                            b = enew[e]
-                            push!(b[1], xp); push!(b[2], yp); push!(b[3], zp); push!(b[4], -efrac[e] * q)
-                            push!(b[5], ve[1]); push!(b[6], ve[2]); push!(b[7], ve[3])
+                        zp = is_fake_2d ? 0.0 : plo[3] + (k + rand(rng)) * dx[3]
+                        rx_c = xp - center[1]
+                        ry_c = yp - center[2]
+                        rz_c = is_fake_2d ? 0.0 : zp - center[3]
+                        vx = vth * randn(rng); vy = vth * randn(rng); vz = vth * randn(rng)
+                        if vx * rx_c + vy * ry_c + vz * rz_c < 0
+                            vx = -vx; vy = -vy; vz = -vz
+                        end
+                        push!(sc.new_px, xp); push!(sc.new_py, yp); push!(sc.new_pz, zp); push!(sc.new_qp, q)
+                        push!(sc.new_up, vx); push!(sc.new_vp, vy); push!(sc.new_wp, vz)
+                        for ie in eachindex(eles)
+                            vte = vte_vec[ie]
+                            vex = vte * randn(rng); vey = vte * randn(rng); vez = vte * randn(rng)
+                            if vex * rx_c + vey * ry_c + vez * rz_c < 0
+                                vex = -vex; vey = -vey; vez = -vez
+                            end
+                            esc = species[eles[ie]].sm_scratch
+                            push!(esc.new_px, xp); push!(esc.new_py, yp); push!(esc.new_pz, zp); push!(esc.new_qp, -efrac[ie] * q)
+                            push!(esc.new_up, vex); push!(esc.new_vp, vey); push!(esc.new_wp, vez)
                         end
                     end
                 end
-                counts[s] += _append_particles!(sp, lev, gidx, tidx, new, my_rank)
-                for e in eles
-                    counts[e] += _append_particles!(species[e], lev, gidx, tidx, enew[e], my_rank)
+                counts[s] += _append_particles!(sp, lev, gidx, tidx, sc, my_rank)
+                for ie in eachindex(eles)
+                    e = eles[ie]
+                    counts[e] += _append_particles!(species[e], lev, gidx, tidx, species[e].sm_scratch, my_rank)
                 end
             end
         end
@@ -790,13 +913,15 @@ function apply_reactions!(sim, rs::ReactionSet, dt::Float64)
     species = _species_of(sim)
     rs.step += 1
     set_source!(rs, sim, dt)
+    rng = rs.scratch.rng
     for (s, sp) in enumerate(species)
-        apply_particle_loss!(sp, grid, rs.node_loss[s], dt; step = rs.step)
-        rs.inject_count[s] += add_particles_source!(sp, grid, rs.node_source[s], dt, rs.srcp; n_ref = rs.n_ref, step = rs.step)
+        apply_particle_loss!(sp, grid, rs.node_loss[s], dt; step = rs.step, rng = rng)
+        rs.inject_count[s] += add_particles_source!(sp, grid, rs.node_source[s], dt, rs.srcp; n_ref = rs.n_ref, step = rs.step, rng = rng)
     end
     if rs.emission !== nothing
         c = rs.exo === nothing ? grid.config.body_center : Tuple(rs.exo.center)
-        cnt = emit_ionosphere_particles!(species, grid, rs.emission, dt; center = c, step = rs.step)
+        w = something(rs.emission_weights)
+        cnt = emit_ionosphere_particles!(species, grid, rs.emission, dt; center = c, step = rs.step, weights = w, rng = rng)
         rs.inject_count .+= cnt
     end
     _refresh_moments!(sim)

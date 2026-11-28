@@ -21,7 +21,7 @@ function split_particles!(
     is_fake_2d = grid.is_fake_2d
     my_rank = Int(AMReX.mpi_rank())
     ppc_target = sp.config.ppc[1] * sp.config.ppc[2] * (is_fake_2d ? 1 : sp.config.ppc[3])
-    n_split_total = 0
+    n_split_ref = Ref(0)
 
     for lev in 0:(nlev - 1)
         plo = prob_lo(grid, lev)
@@ -150,7 +150,7 @@ function split_particles!(
                         push!(new_sup, supv[p])
 
                         ncell += 1
-                        n_split_total += 1
+                        n_split_ref[] += 1
                     end
                 end
             end
@@ -182,6 +182,7 @@ function split_particles!(
         end
     end
 
+    n_split_total = n_split_ref[]
     if n_split_total > 0
         AMReX.redistribute!(sp.pc)
     end
@@ -209,7 +210,7 @@ function merge_cluster_exact!(
     x_bar, y_bar, z_bar = 0.0, 0.0, 0.0
     u_bar, v_bar, w_bar = 0.0, 0.0, 0.0
 
-    for p in p_cluster
+    @inbounds for p in p_cluster
         q = qpv[p]
         Q += q
         x_bar += q * pxv[p]
@@ -234,21 +235,23 @@ function merge_cluster_exact!(
     # and principal dispersion axis n_hat
     sig2 = 0.0
     nx, ny, nz = 0.0, 0.0, 0.0
-    p1 = p_cluster[1]
-    du1 = upv[p1] - u_bar
-    dv1 = vpv[p1] - v_bar
-    dw1 = wpv[p1] - w_bar
+    @inbounds begin
+        p1 = p_cluster[1]
+        du1 = upv[p1] - u_bar
+        dv1 = vpv[p1] - v_bar
+        dw1 = wpv[p1] - w_bar
 
-    for p in p_cluster
-        q = qpv[p]
-        du = upv[p] - u_bar
-        dv = vpv[p] - v_bar
-        dw = wpv[p] - w_bar
-        sig2 += q * (du * du + dv * dv + dw * dw)
-        sgn = (du * du1 + dv * dv1 + dw * dw1) >= 0.0 ? 1.0 : -1.0
-        nx += sgn * q * du
-        ny += sgn * q * dv
-        nz += sgn * q * dw
+        for p in p_cluster
+            q = qpv[p]
+            du = upv[p] - u_bar
+            dv = vpv[p] - v_bar
+            dw = wpv[p] - w_bar
+            sig2 += q * (du * du + dv * dv + dw * dw)
+            sgn = (du * du1 + dv * dv1 + dw * dw1) >= 0.0 ? 1.0 : -1.0
+            nx += sgn * q * du
+            ny += sgn * q * dv
+            nz += sgn * q * dw
+        end
     end
     sig2 = max(0.0, sig2 * inv_Q)
     sigma = sqrt(sig2)
@@ -289,7 +292,7 @@ function merge_cluster_exact!(
     wpv[pb] = w_bar - sigma * nz
 
     # Invalidate remaining particles in the cluster
-    for idx in 3:m
+    @inbounds for idx in 3:m
         idv[p_cluster[idx]] = AMReX.make_invalid_idcpu(idv[p_cluster[idx]])
     end
     return m - 2
@@ -317,7 +320,7 @@ function merge_particles!(
     # Each elementary merge combines k_ elementary particles into 2 particles, reducing count by (n_part_combine - n_part_new)
     n_reduce_step = max(1, cfg.n_part_combine - cfg.n_part_new)
     k_elem = n_reduce_step + 2
-    n_removed_total = 0
+    n_removed_ref = Ref(0)
 
     for lev in 0:(nlev - 1)
         plo = prob_lo(grid, lev)
@@ -365,6 +368,7 @@ function merge_particles!(
 
             p_indices = sc.p_indices
             length(p_indices) < np && resize!(p_indices, np)
+            n_removed_tile = 0
             for ck in rz, cj in ry, ci in rx
                 head = cell_head[ci - rx0, cj - ry0, ck - rz0]
                 if head == 0
@@ -391,14 +395,16 @@ function merge_particles!(
                     removed = merge_cluster_exact!(
                         cluster, pxv, pyv, pzv, qpv, upv, vpv, wpv, idv, is_fake_2d, rng
                     )
-                    n_removed_total += removed
+                    n_removed_tile += removed
                     n_cur -= removed
                     idx_start += k_elem
                 end
             end
+            n_removed_ref[] += n_removed_tile
         end
     end
 
+    n_removed_total = n_removed_ref[]
     if n_removed_total > 0
         AMReX.redistribute!(sp.pc)
     end

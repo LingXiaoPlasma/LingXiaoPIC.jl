@@ -198,7 +198,7 @@ Spatially localized anomalous resistivity (`eta`) and hyper-resistivity (`eta_hy
 inside `shape` (any `AbstractGeoShape` supporting `contains_point`).
 """
 Base.@kwdef struct RegionalDissipation
-    shape::Any
+    shape::AbstractGeoShape
     eta::Float64 = 0.0
     eta_hyper::Float64 = 0.0
 end

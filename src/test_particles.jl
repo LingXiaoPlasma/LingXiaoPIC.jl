@@ -24,19 +24,19 @@ Test particle tracer advancing ensembles of charged particles in prescribed anal
 interpolated `MultiFab` electromagnetic fields using non-relativistic or relativistic Boris pushers.
 """
 mutable struct TestParticleTracker <: AbstractTimedObject
-    grid::PICGrid
-    charge::Float64
-    mass::Float64
-    qom::Float64
-    relativistic::Bool
-    pbc::ParticleBCConfig
-    pc::AMReX.JlParticleContainerAllocated
+    const grid::PICGrid
+    const charge::Float64
+    const mass::Float64
+    const qom::Float64
+    const relativistic::Bool
+    const pbc::ParticleBCConfig
+    const pc::AMReX.JlParticleContainerAllocated
     next_id::Int64
     record_history::Bool
-    trajectories::Dict{Int64, Vector{TestParticleState}}
+    const trajectories::Dict{Int64, Vector{TestParticleState}}
     time::Float64
     step::Int
-    timer::TimerOutput
+    const timer::TimerOutput
 end
 
 function TestParticleTracker(
@@ -201,6 +201,109 @@ end
 Advance all test particles in `tracker` by `dt` using either grid-interpolated fields `(node_E, node_B)`,
 analytical field functions `(E_fn(x, y, z, t), B_fn(x, y, z, t))`, or the sum of both.
 """
+@inline function _step_test_particles_tile!(
+        idv, pxv, pyv, pzv, upv, vpv, wpv, np::Int,
+        E_arr, B_arr, has_E::Bool, has_B::Bool,
+        E_fn::FE, B_fn::FB,
+        plo::NTuple{3, Float64}, phi::NTuple{3, Float64}, inv_dx::NTuple{3, Float64},
+        dt::Float64, qdto2mc::Float64, t_eval::Float64, t_new::Float64,
+        mass::Float64, relativistic::Bool, is_fake_2d::Bool, is_per::NTuple{3, Bool},
+        use_body::Bool, bcenter::NTuple{3, Float64}, brad2::Float64,
+        pbc::ParticleBCConfig, record_history::Bool,
+        trajectories::Dict{Int64, Vector{TestParticleState}}
+    ) where {FE, FB}
+    @inbounds for p in 1:np
+        if !AMReX.is_valid_idcpu(idv[p])
+            continue
+        end
+        xp = pxv[p]
+        yp = pyv[p]
+        zp = pzv[p]
+        ux = upv[p]
+        uy = vpv[p]
+        uz = wpv[p]
+
+        ex, ey, ez = 0.0, 0.0, 0.0
+        bx, by, bz = 0.0, 0.0, 0.0
+
+        if has_E || has_B
+            (i0, j0, k0), _, weights = find_node_interpolation_cic(
+                xp, yp, is_fake_2d ? 0.0 : zp, plo, inv_dx, is_fake_2d
+            )
+            if has_E
+                gex, gey, gez = interpolate_node_vector_cic(E_arr, i0, j0, k0, weights, is_fake_2d)
+                ex += gex
+                ey += gey
+                ez += gez
+            end
+            if has_B
+                gbx, gby, gbz = interpolate_node_vector_cic(B_arr, i0, j0, k0, weights, is_fake_2d)
+                bx += gbx
+                by += gby
+                bz += gbz
+            end
+        end
+
+        if E_fn !== nothing
+            aex, aey, aez = E_fn(xp, yp, zp, t_eval)
+            ex += aex
+            ey += aey
+            ez += aez
+        end
+        if B_fn !== nothing
+            abx, aby, abz = B_fn(xp, yp, zp, t_eval)
+            bx += abx
+            by += aby
+            bz += abz
+        end
+
+        if relativistic
+            unp1, vnp1, wnp1 = boris_push_relativistic(
+                ux, uy, uz, ex, ey, ez, bx, by, bz, qdto2mc
+            )
+        else
+            unp1, vnp1, wnp1 = boris_push_nonrelativistic(
+                ux, uy, uz, ex, ey, ez, bx, by, bz, qdto2mc
+            )
+        end
+
+        x_new = xp + unp1 * dt
+        y_new = yp + vnp1 * dt
+        z_new = is_fake_2d ? 0.0 : (zp + wnp1 * dt)
+
+        upv[p] = unp1
+        vpv[p] = vnp1
+        wpv[p] = wnp1
+        pxv[p] = x_new
+        pyv[p] = y_new
+        pzv[p] = z_new
+
+        if use_body
+            zb = is_fake_2d ? bcenter[3] : z_new
+            if (x_new - bcenter[1])^2 + (y_new - bcenter[2])^2 + (zb - bcenter[3])^2 < brad2
+                idv[p] = AMReX.make_invalid_idcpu(idv[p])
+                continue
+            end
+        end
+
+        apply_particle_domain_bc!(
+            pxv, pyv, pzv, upv, vpv, wpv, idv, p,
+            plo, phi, is_per, pbc, is_fake_2d
+        )
+
+        if record_history && AMReX.is_valid_idcpu(idv[p])
+            pid = AMReX.unpack_id(idv[p])
+            mu = calc_magnetic_moment(
+                mass, unp1, vnp1, wnp1, bx, by, bz;
+                relativistic = relativistic
+            )
+            hist = get!(Vector{TestParticleState}, trajectories, pid)
+            push!(hist, TestParticleState(t_new, pxv[p], pyv[p], pzv[p], upv[p], vpv[p], wpv[p], mu))
+        end
+    end
+    return nothing
+end
+
 function step_test_particles!(
         tracker::TestParticleTracker, dt::Float64;
         node_E::Union{Nothing, AbstractVector{<:AMReX.JlMultiFab}} = nothing,
@@ -212,12 +315,20 @@ function step_test_particles!(
         grid = tracker.grid
         nlev = n_levels(grid)
         qdto2mc = tracker.qom * 0.5 * dt
+        is_fake_2d = grid.is_fake_2d
         is_per = grid.config.is_periodic
         use_body = grid.config.use_body
         bcenter = grid.config.body_center
         brad2 = grid.config.body_radius^2
         t_eval = tracker.time + 0.5 * dt
         t_new = tracker.time + dt
+        has_E = node_E !== nothing
+        has_B = node_B !== nothing
+        mass = tracker.mass
+        relativistic = tracker.relativistic
+        pbc = tracker.pbc
+        record_history = tracker.record_history
+        trajectories = tracker.trajectories
 
         for lev in 0:(nlev - 1)
             plo = prob_lo(grid, lev)
@@ -225,7 +336,7 @@ function step_test_particles!(
             inv_dx = inv_cell_size(grid, lev)
             cs = grid.cell_status[lev + 1]
 
-            AMReX.each_fab(cs) do mfi, vbx, _
+            AMReX.each_fab(cs) do mfi, vbx, st_arr
                 gidx = Int(AMReX.grid_index(mfi))
                 tidx = Int(AMReX.local_tile_index(mfi))
                 np = Int(AMReX.tile_num_particles(tracker.pc, Int32(lev), Int32(gidx), Int32(tidx)))
@@ -233,110 +344,62 @@ function step_test_particles!(
                     return
                 end
 
-                E_arr = node_E !== nothing ? AMReX.array4(node_E[lev + 1], mfi) : nothing
-                B_arr = node_B !== nothing ? AMReX.array4(node_B[lev + 1], mfi) : nothing
+                sv = AMReX.tile_soa_views(tracker.pc, lev, gidx, tidx, Val(4), Val(0))
+                dummy_arr = AMReX.Array4View{Float64}(Ptr{Float64}(C_NULL), (0, 0, 0), (0, 0, 0, 0))
+                E_arr = has_E ? AMReX.array4(node_E[lev + 1], mfi) : dummy_arr
+                B_arr = has_B ? AMReX.array4(node_B[lev + 1], mfi) : dummy_arr
 
-                idv = AMReX.tile_idcpu_vec(tracker.pc, lev, gidx, tidx)
-                pxv, pyv, pzv = AMReX.tile_pos_vecs(tracker.pc, lev, gidx, tidx)
-                upv = AMReX.tile_real_vec(tracker.pc, lev, gidx, tidx, iup_)
-                vpv = AMReX.tile_real_vec(tracker.pc, lev, gidx, tidx, ivp_)
-                wpv = AMReX.tile_real_vec(tracker.pc, lev, gidx, tidx, iwp_)
-
-                @inbounds for p in 1:np
-                    if !AMReX.is_valid_idcpu(idv[p])
-                        continue
-                    end
-                    xp = pxv[p]
-                    yp = pyv[p]
-                    zp = pzv[p]
-                    ux = upv[p]
-                    uy = vpv[p]
-                    uz = wpv[p]
-
-                    ex, ey, ez = 0.0, 0.0, 0.0
-                    bx, by, bz = 0.0, 0.0, 0.0
-
-                    if E_arr !== nothing || B_arr !== nothing
-                        (i0, j0, k0), _, weights = find_node_interpolation_cic(
-                            xp, yp, grid.is_fake_2d ? 0.0 : zp, plo, inv_dx, grid.is_fake_2d
-                        )
-                        if E_arr !== nothing
-                            gex, gey, gez = interpolate_node_vector_cic(E_arr, i0, j0, k0, weights, grid.is_fake_2d)
-                            ex += gex
-                            ey += gey
-                            ez += gez
-                        end
-                        if B_arr !== nothing
-                            gbx, gby, gbz = interpolate_node_vector_cic(B_arr, i0, j0, k0, weights, grid.is_fake_2d)
-                            bx += gbx
-                            by += gby
-                            bz += gbz
-                        end
-                    end
-
-                    if E_fn !== nothing
-                        aex, aey, aez = E_fn(xp, yp, zp, t_eval)
-                        ex += aex
-                        ey += aey
-                        ez += aez
-                    end
-                    if B_fn !== nothing
-                        abx, aby, abz = B_fn(xp, yp, zp, t_eval)
-                        bx += abx
-                        by += aby
-                        bz += abz
-                    end
-
-                    if tracker.relativistic
-                        unp1, vnp1, wnp1 = boris_push_relativistic(
-                            ux, uy, uz, ex, ey, ez, bx, by, bz, qdto2mc
-                        )
-                    else
-                        unp1, vnp1, wnp1 = boris_push_nonrelativistic(
-                            ux, uy, uz, ex, ey, ez, bx, by, bz, qdto2mc
-                        )
-                    end
-
-                    x_new = xp + unp1 * dt
-                    y_new = yp + vnp1 * dt
-                    z_new = grid.is_fake_2d ? 0.0 : (zp + wnp1 * dt)
-
-                    upv[p] = unp1
-                    vpv[p] = vnp1
-                    wpv[p] = wnp1
-                    pxv[p] = x_new
-                    pyv[p] = y_new
-                    pzv[p] = z_new
-
-                    if use_body
-                        zb = grid.is_fake_2d ? bcenter[3] : z_new
-                        if (x_new - bcenter[1])^2 + (y_new - bcenter[2])^2 + (zb - bcenter[3])^2 < brad2
-                            idv[p] = AMReX.make_invalid_idcpu(idv[p])
-                            continue
-                        end
-                    end
-
-                    apply_particle_domain_bc!(
-                        pxv, pyv, pzv, upv, vpv, wpv, idv, p,
-                        plo, phi, is_per, tracker.pbc, grid.is_fake_2d
-                    )
-
-                    if tracker.record_history && AMReX.is_valid_idcpu(idv[p])
-                        pid = AMReX.unpack_id(idv[p])
-                        mu = calc_magnetic_moment(
-                            tracker.mass, unp1, vnp1, wnp1, bx, by, bz;
-                            relativistic = tracker.relativistic
-                        )
-                        hist = get!(tracker.trajectories, pid, TestParticleState[])
-                        push!(hist, TestParticleState(t_new, pxv[p], pyv[p], pzv[p], upv[p], vpv[p], wpv[p], mu))
-                    end
-                end
+                _step_test_particles_tile!(
+                    sv.idcpu, sv.px, sv.py, sv.pz, sv.real[2], sv.real[3], sv.real[4], np,
+                    E_arr, B_arr, has_E, has_B, E_fn, B_fn,
+                    plo, phi, inv_dx, dt, qdto2mc, t_eval, t_new,
+                    mass, relativistic, is_fake_2d, is_per,
+                    use_body, bcenter, brad2, pbc, record_history, trajectories
+                )
             end
         end
 
         AMReX.redistribute!(tracker.pc)
         tracker.time = t_new
         tracker.step += 1
+    end
+    return nothing
+end
+
+function _collect_test_particles!(
+        positions::Vector{NTuple{3, Float64}},
+        velocities::Vector{NTuple{3, Float64}},
+        weights::Vector{Float64},
+        sp::PicParticles, grid::PICGrid, region::R, stride::Int, max_particles::Int
+    ) where {R}
+    seen_ref = Ref(0)
+    for lev in 0:(n_levels(grid) - 1)
+        AMReX.each_fab(grid.cell_status[lev + 1]) do mfi, vbx, _
+            gidx = Int(AMReX.grid_index(mfi))
+            tidx = Int(AMReX.local_tile_index(mfi))
+            np = Int(AMReX.tile_num_particles(sp.pc, Int32(lev), Int32(gidx), Int32(tidx)))
+            np == 0 && return
+            sv = AMReX.tile_soa_views(sp.pc, lev, gidx, tidx, Val(4), Val(0))
+            idv = sv.idcpu
+            pxv, pyv, pzv = sv.px, sv.py, sv.pz
+            qpv, upv, vpv, wpv = sv.real[1], sv.real[2], sv.real[3], sv.real[4]
+            seen_loc = seen_ref[]
+            @inbounds for p in 1:np
+                length(positions) >= max_particles && break
+                AMReX.is_valid_idcpu(idv[p]) || continue
+                x, y, z = pxv[p], pyv[p], pzv[p]
+                if region !== nothing && !contains_point(region, x, y, z)
+                    continue
+                end
+                seen_loc += 1
+                if (seen_loc - 1) % stride == 0
+                    push!(positions, (x, y, z))
+                    push!(velocities, (upv[p], vpv[p], wpv[p]))
+                    push!(weights, qpv[p])
+                end
+            end
+            seen_ref[] = seen_loc
+        end
     end
     return nothing
 end
@@ -359,37 +422,7 @@ function init_test_particles_from_pic!(
     positions = NTuple{3, Float64}[]
     velocities = NTuple{3, Float64}[]
     weights = Float64[]
-    seen = 0
-
-    for lev in 0:(n_levels(grid) - 1)
-        AMReX.each_fab(grid.cell_status[lev + 1]) do mfi, vbx, _
-            gidx = Int(AMReX.grid_index(mfi))
-            tidx = Int(AMReX.local_tile_index(mfi))
-            np = Int(AMReX.tile_num_particles(sp.pc, Int32(lev), Int32(gidx), Int32(tidx)))
-            np == 0 && return
-            idv = AMReX.tile_idcpu_vec(sp.pc, lev, gidx, tidx)
-            pxv, pyv, pzv = AMReX.tile_pos_vecs(sp.pc, lev, gidx, tidx)
-            qpv = AMReX.tile_real_vec(sp.pc, lev, gidx, tidx, iqp_)
-            upv = AMReX.tile_real_vec(sp.pc, lev, gidx, tidx, iup_)
-            vpv = AMReX.tile_real_vec(sp.pc, lev, gidx, tidx, ivp_)
-            wpv = AMReX.tile_real_vec(sp.pc, lev, gidx, tidx, iwp_)
-            for p in 1:np
-                length(positions) >= max_particles && return
-                AMReX.is_valid_idcpu(idv[p]) || continue
-                x, y, z = pxv[p], pyv[p], pzv[p]
-                if region !== nothing && !contains_point(region, x, y, z)
-                    continue
-                end
-                seen += 1
-                if (seen - 1) % stride == 0
-                    push!(positions, (x, y, z))
-                    push!(velocities, (upv[p], vpv[p], wpv[p]))
-                    push!(weights, qpv[p])
-                end
-            end
-        end
-    end
-
+    _collect_test_particles!(positions, velocities, weights, sp, grid, region, stride, max_particles)
     return add_test_particles!(tracker, positions, velocities; weights = weights)
 end
 

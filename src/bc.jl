@@ -60,13 +60,13 @@ end
         time::Float64, wave_bc::Union{Nothing, WaveBoundaryManager},
         disc_bc::Union{Nothing, DiscontinuityBC},
     )
-    dom = AMReX.domain(geom)
-    rx_dom, ry_dom, rz_dom = AMReX.bounds(dom)
+    rx_dom, ry_dom, rz_dom = grid.domain_bounds[1]
     dlo = (first(rx_dom), first(ry_dom), first(rz_dom))
     dhi = (last(rx_dom), last(ry_dom), last(rz_dom))
     max_d = grid.is_fake_2d ? 2 : 3
     plo = AMReX.prob_lo_tuple(geom)
     dx = AMReX.cell_sizes(geom)
+    is_fake_2d = grid.is_fake_2d
 
     AMReX.each_fab(center_B) do _, _, arr
         frx, fry, frz = axes(arr)[1:3]
@@ -74,9 +74,11 @@ end
             if !grid.config.is_periodic[d]
                 btype_lo = bc.lo[d]
                 if btype_lo != BC_PERIODIC
-                    for k in frz, j in fry, i in frx
-                        idx_d = d == 1 ? i : (d == 2 ? j : k)
-                        if idx_d < dlo[d]
+                    ir = d == 1 ? (first(frx):min(last(frx), dlo[1] - 1)) : frx
+                    jr = d == 2 ? (first(fry):min(last(fry), dlo[2] - 1)) : fry
+                    kr = d == 3 ? (first(frz):min(last(frz), dlo[3] - 1)) : frz
+                    if !isempty(ir) && !isempty(jr) && !isempty(kr)
+                        @inbounds for k in kr, j in jr, i in ir
                             i_mir = d == 1 ? (2 * dlo[1] - 1 - i) : i
                             j_mir = d == 2 ? (2 * dlo[2] - 1 - j) : j
                             k_mir = d == 3 ? (2 * dlo[3] - 1 - k) : k
@@ -93,7 +95,7 @@ end
                                     arr[i, j, k, c] = sgn * arr[i_mir, j_mir, k_mir, c]
                                 end
                             elseif btype_lo == BC_FIXED || btype_lo == BC_INFLOW
-                                pos = (plo[1] + (i + 0.5) * dx[1], plo[2] + (j + 0.5) * dx[2], grid.is_fake_2d ? 0.0 : plo[3] + (k + 0.5) * dx[3])
+                                pos = (plo[1] + (i + 0.5) * dx[1], plo[2] + (j + 0.5) * dx[2], is_fake_2d ? 0.0 : plo[3] + (k + 0.5) * dx[3])
                                 fval = (btype_lo == BC_INFLOW && disc_bc !== nothing) ? eval_disc_B(disc_bc, pos, time) : bc.fixed_B_lo[d]
                                 dB = (btype_lo == BC_INFLOW && wave_bc !== nothing) ? eval_wave_B(wave_bc, d, 1, pos, time) : (0.0, 0.0, 0.0)
                                 arr[i, j, k, 1] = fval[1] + dB[1]
@@ -102,7 +104,7 @@ end
                             elseif btype_lo == BC_WAVE
                                 fval = bc.fixed_B_lo[d]
                                 if wave_bc !== nothing
-                                    pos = (plo[1] + (i + 0.5) * dx[1], plo[2] + (j + 0.5) * dx[2], grid.is_fake_2d ? 0.0 : plo[3] + (k + 0.5) * dx[3])
+                                    pos = (plo[1] + (i + 0.5) * dx[1], plo[2] + (j + 0.5) * dx[2], is_fake_2d ? 0.0 : plo[3] + (k + 0.5) * dx[3])
                                     dB = eval_wave_B(wave_bc, d, 1, pos, time)
                                     arr[i, j, k, 1] = fval[1] + dB[1]
                                     arr[i, j, k, 2] = fval[2] + dB[2]
@@ -119,9 +121,11 @@ end
                 end
                 btype_hi = bc.hi[d]
                 if btype_hi != BC_PERIODIC
-                    for k in frz, j in fry, i in frx
-                        idx_d = d == 1 ? i : (d == 2 ? j : k)
-                        if idx_d > dhi[d]
+                    ir = d == 1 ? (max(first(frx), dhi[1] + 1):last(frx)) : frx
+                    jr = d == 2 ? (max(first(fry), dhi[2] + 1):last(fry)) : fry
+                    kr = d == 3 ? (max(first(frz), dhi[3] + 1):last(frz)) : frz
+                    if !isempty(ir) && !isempty(jr) && !isempty(kr)
+                        @inbounds for k in kr, j in jr, i in ir
                             i_mir = d == 1 ? (2 * dhi[1] + 1 - i) : i
                             j_mir = d == 2 ? (2 * dhi[2] + 1 - j) : j
                             k_mir = d == 3 ? (2 * dhi[3] + 1 - k) : k
@@ -138,7 +142,7 @@ end
                                     arr[i, j, k, c] = sgn * arr[i_mir, j_mir, k_mir, c]
                                 end
                             elseif btype_hi == BC_FIXED || btype_hi == BC_INFLOW
-                                pos = (plo[1] + (i + 0.5) * dx[1], plo[2] + (j + 0.5) * dx[2], grid.is_fake_2d ? 0.0 : plo[3] + (k + 0.5) * dx[3])
+                                pos = (plo[1] + (i + 0.5) * dx[1], plo[2] + (j + 0.5) * dx[2], is_fake_2d ? 0.0 : plo[3] + (k + 0.5) * dx[3])
                                 fval = (btype_hi == BC_INFLOW && disc_bc !== nothing) ? eval_disc_B(disc_bc, pos, time) : bc.fixed_B_hi[d]
                                 dB = (btype_hi == BC_INFLOW && wave_bc !== nothing) ? eval_wave_B(wave_bc, d, 2, pos, time) : (0.0, 0.0, 0.0)
                                 arr[i, j, k, 1] = fval[1] + dB[1]
@@ -147,7 +151,7 @@ end
                             elseif btype_hi == BC_WAVE
                                 fval = bc.fixed_B_hi[d]
                                 if wave_bc !== nothing
-                                    pos = (plo[1] + (i + 0.5) * dx[1], plo[2] + (j + 0.5) * dx[2], grid.is_fake_2d ? 0.0 : plo[3] + (k + 0.5) * dx[3])
+                                    pos = (plo[1] + (i + 0.5) * dx[1], plo[2] + (j + 0.5) * dx[2], is_fake_2d ? 0.0 : plo[3] + (k + 0.5) * dx[3])
                                     dB = eval_wave_B(wave_bc, d, 2, pos, time)
                                     arr[i, j, k, 1] = fval[1] + dB[1]
                                     arr[i, j, k, 2] = fval[2] + dB[2]
@@ -214,8 +218,7 @@ end
 @noinline function _apply_node_B_outer_bc!(
         grid::PICGrid, geom, node_B::AMReX.JlMultiFab, bc::FieldBCConfig,
     )
-    dom = AMReX.domain(geom)
-    rx_dom, ry_dom, rz_dom = AMReX.bounds(dom)
+    rx_dom, ry_dom, rz_dom = grid.domain_bounds[1]
     dlo = (first(rx_dom), first(ry_dom), first(rz_dom))
     dhi = (last(rx_dom) + 1, last(ry_dom) + 1, last(rz_dom) + 1)
     max_d = grid.is_fake_2d ? 2 : 3
@@ -226,9 +229,12 @@ end
             if !grid.config.is_periodic[d]
                 btype_lo = bc.lo[d]
                 if btype_lo != BC_PERIODIC
-                    for k in frz, j in fry, i in frx
-                        idx_d = d == 1 ? i : (d == 2 ? j : k)
-                        if idx_d <= dlo[d]
+                    ir = d == 1 ? (first(frx):min(last(frx), dlo[1])) : frx
+                    jr = d == 2 ? (first(fry):min(last(fry), dlo[2])) : fry
+                    kr = d == 3 ? (first(frz):min(last(frz), dlo[3])) : frz
+                    if !isempty(ir) && !isempty(jr) && !isempty(kr)
+                        @inbounds for k in kr, j in jr, i in ir
+                            idx_d = d == 1 ? i : (d == 2 ? j : k)
                             i_edge = d == 1 ? dlo[1] : i
                             j_edge = d == 2 ? dlo[2] : j
                             k_edge = d == 3 ? dlo[3] : k
@@ -259,9 +265,12 @@ end
                 end
                 btype_hi = bc.hi[d]
                 if btype_hi != BC_PERIODIC
-                    for k in frz, j in fry, i in frx
-                        idx_d = d == 1 ? i : (d == 2 ? j : k)
-                        if idx_d >= dhi[d]
+                    ir = d == 1 ? (max(first(frx), dhi[1]):last(frx)) : frx
+                    jr = d == 2 ? (max(first(fry), dhi[2]):last(fry)) : fry
+                    kr = d == 3 ? (max(first(frz), dhi[3]):last(frz)) : frz
+                    if !isempty(ir) && !isempty(jr) && !isempty(kr)
+                        @inbounds for k in kr, j in jr, i in ir
+                            idx_d = d == 1 ? i : (d == 2 ? j : k)
                             i_edge = d == 1 ? dhi[1] : i
                             j_edge = d == 2 ? dhi[2] : j
                             k_edge = d == 3 ? dhi[3] : k
@@ -395,13 +404,13 @@ Apply boundary conditions to node-centered electric field `node_E` (`CONDUCTING`
         time::Float64, wave_bc::Union{Nothing, WaveBoundaryManager},
         disc_bc::Union{Nothing, DiscontinuityBC},
     )
-    dom = AMReX.domain(geom)
-    rx_dom, ry_dom, rz_dom = AMReX.bounds(dom)
+    rx_dom, ry_dom, rz_dom = grid.domain_bounds[1]
     dlo = (first(rx_dom), first(ry_dom), first(rz_dom))
     dhi = (last(rx_dom) + 1, last(ry_dom) + 1, last(rz_dom) + 1)
     max_d = grid.is_fake_2d ? 2 : 3
     plo = AMReX.prob_lo_tuple(geom)
     dx = AMReX.cell_sizes(geom)
+    is_fake_2d = grid.is_fake_2d
 
     AMReX.each_fab(node_E) do _, _, arr
         frx, fry, frz = axes(arr)[1:3]
@@ -409,9 +418,12 @@ Apply boundary conditions to node-centered electric field `node_E` (`CONDUCTING`
             if !grid.config.is_periodic[d]
                 btype_lo = bc.lo[d]
                 if btype_lo != BC_PERIODIC
-                    for k in frz, j in fry, i in frx
-                        idx_d = d == 1 ? i : (d == 2 ? j : k)
-                        if idx_d <= dlo[d]
+                    ir = d == 1 ? (first(frx):min(last(frx), dlo[1])) : frx
+                    jr = d == 2 ? (first(fry):min(last(fry), dlo[2])) : fry
+                    kr = d == 3 ? (first(frz):min(last(frz), dlo[3])) : frz
+                    if !isempty(ir) && !isempty(jr) && !isempty(kr)
+                        @inbounds for k in kr, j in jr, i in ir
+                            idx_d = d == 1 ? i : (d == 2 ? j : k)
                             i_edge = d == 1 ? dlo[1] : i
                             j_edge = d == 2 ? dlo[2] : j
                             k_edge = d == 3 ? dlo[3] : k
@@ -430,7 +442,7 @@ Apply boundary conditions to node-centered electric field `node_E` (`CONDUCTING`
                                     end
                                 end
                             elseif btype_lo == BC_FIXED || btype_lo == BC_INFLOW || btype_lo == BC_WAVE
-                                pos = (plo[1] + i * dx[1], plo[2] + j * dx[2], grid.is_fake_2d ? 0.0 : plo[3] + k * dx[3])
+                                pos = (plo[1] + i * dx[1], plo[2] + j * dx[2], is_fake_2d ? 0.0 : plo[3] + k * dx[3])
                                 fval = (btype_lo == BC_INFLOW && disc_bc !== nothing) ? eval_disc_E(disc_bc, pos, time) : bc.fixed_E_lo[d]
                                 dE = ((btype_lo == BC_INFLOW || btype_lo == BC_WAVE) && wave_bc !== nothing) ? eval_wave_E(wave_bc, d, 1, pos, time) : (0.0, 0.0, 0.0)
                                 arr[i, j, k, 1] = fval[1] + dE[1]
@@ -443,9 +455,12 @@ Apply boundary conditions to node-centered electric field `node_E` (`CONDUCTING`
 
                 btype_hi = bc.hi[d]
                 if btype_hi != BC_PERIODIC
-                    for k in frz, j in fry, i in frx
-                        idx_d = d == 1 ? i : (d == 2 ? j : k)
-                        if idx_d >= dhi[d]
+                    ir = d == 1 ? (max(first(frx), dhi[1]):last(frx)) : frx
+                    jr = d == 2 ? (max(first(fry), dhi[2]):last(fry)) : fry
+                    kr = d == 3 ? (max(first(frz), dhi[3]):last(frz)) : frz
+                    if !isempty(ir) && !isempty(jr) && !isempty(kr)
+                        @inbounds for k in kr, j in jr, i in ir
+                            idx_d = d == 1 ? i : (d == 2 ? j : k)
                             i_edge = d == 1 ? dhi[1] : i
                             j_edge = d == 2 ? dhi[2] : j
                             k_edge = d == 3 ? dhi[3] : k
@@ -464,7 +479,7 @@ Apply boundary conditions to node-centered electric field `node_E` (`CONDUCTING`
                                     end
                                 end
                             elseif btype_hi == BC_FIXED || btype_hi == BC_INFLOW || btype_hi == BC_WAVE
-                                pos = (plo[1] + i * dx[1], plo[2] + j * dx[2], grid.is_fake_2d ? 0.0 : plo[3] + k * dx[3])
+                                pos = (plo[1] + i * dx[1], plo[2] + j * dx[2], is_fake_2d ? 0.0 : plo[3] + k * dx[3])
                                 fval = (btype_hi == BC_INFLOW && disc_bc !== nothing) ? eval_disc_E(disc_bc, pos, time) : bc.fixed_E_hi[d]
                                 dE = ((btype_hi == BC_INFLOW || btype_hi == BC_WAVE) && wave_bc !== nothing) ? eval_wave_E(wave_bc, d, 2, pos, time) : (0.0, 0.0, 0.0)
                                 arr[i, j, k, 1] = fval[1] + dE[1]
@@ -530,8 +545,7 @@ function apply_pe_zero_gradient_bc!(grid::PICGrid, lev::Int, pe_mf::AMReX.JlMult
     AMReX.fill_boundary!(pe_mf, geom)
 
     if !all(grid.config.is_periodic)
-        dom = AMReX.domain(geom)
-        rx_dom, ry_dom, rz_dom = AMReX.bounds(dom)
+        rx_dom, ry_dom, rz_dom = grid.domain_bounds[lev + 1]
         dlo = (first(rx_dom), first(ry_dom), first(rz_dom))
         dhi = (last(rx_dom), last(ry_dom), last(rz_dom))
         max_d = grid.is_fake_2d ? 2 : 3
@@ -541,14 +555,22 @@ function apply_pe_zero_gradient_bc!(grid::PICGrid, lev::Int, pe_mf::AMReX.JlMult
             frx, fry, frz = axes(arr)[1:3]
             for d in 1:max_d
                 if !grid.config.is_periodic[d]
-                    for n in 1:nc, k in frz, j in fry, i in frx
-                        idx_d = d == 1 ? i : (d == 2 ? j : k)
-                        if idx_d < dlo[d]
+                    ir_lo = d == 1 ? (first(frx):min(last(frx), dlo[1] - 1)) : frx
+                    jr_lo = d == 2 ? (first(fry):min(last(fry), dlo[2] - 1)) : fry
+                    kr_lo = d == 3 ? (first(frz):min(last(frz), dlo[3] - 1)) : frz
+                    if !isempty(ir_lo) && !isempty(jr_lo) && !isempty(kr_lo)
+                        @inbounds for n in 1:nc, k in kr_lo, j in jr_lo, i in ir_lo
                             i_e = d == 1 ? dlo[1] : i
                             j_e = d == 2 ? dlo[2] : j
                             k_e = d == 3 ? dlo[3] : k
                             arr[i, j, k, n] = arr[i_e, j_e, k_e, n]
-                        elseif idx_d > dhi[d]
+                        end
+                    end
+                    ir_hi = d == 1 ? (max(first(frx), dhi[1] + 1):last(frx)) : frx
+                    jr_hi = d == 2 ? (max(first(fry), dhi[2] + 1):last(fry)) : fry
+                    kr_hi = d == 3 ? (max(first(frz), dhi[3] + 1):last(frz)) : frz
+                    if !isempty(ir_hi) && !isempty(jr_hi) && !isempty(kr_hi)
+                        @inbounds for n in 1:nc, k in kr_hi, j in jr_hi, i in ir_hi
                             i_e = d == 1 ? dhi[1] : i
                             j_e = d == 2 ? dhi[2] : j
                             k_e = d == 3 ? dhi[3] : k
@@ -576,9 +598,7 @@ function fold_wall_ghost_nodes!(
     if all(grid.config.is_periodic)
         return nothing
     end
-    geom = geometry(grid, lev)
-    dom = AMReX.domain(geom)
-    rx_dom, ry_dom, rz_dom = AMReX.bounds(dom)
+    rx_dom, ry_dom, rz_dom = grid.domain_bounds[lev + 1]
     dlo = (first(rx_dom), first(ry_dom), first(rz_dom))
     dhi = (last(rx_dom) + 1, last(ry_dom) + 1, last(rz_dom) + 1)
     max_d = grid.is_fake_2d ? 2 : 3
@@ -588,41 +608,40 @@ function fold_wall_ghost_nodes!(
         rx, ry, rz = AMReX.bounds(vbx)
         vlo = (first(rx), first(ry), first(rz))
         vhi = (last(rx), last(ry), last(rz))
-        frx, fry, frz = axes(arr)[1:3]
 
         for d in 1:max_d
             if !grid.config.is_periodic[d] && pbc.lo[d] == PBC_REFLECT
                 if vlo[d] == dlo[d]
+                    ir = d == 1 ? (dlo[1]:dlo[1]) : rx
+                    jr = d == 2 ? (dlo[2]:dlo[2]) : ry
+                    kr = d == 3 ? (dlo[3]:dlo[3]) : rz
                     # Double wall node and fold ghost layer dlo[d] - 1 into dlo[d] + 1
-                    for n in 1:nc, k in rz, j in ry, i in rx
-                        idx_d = d == 1 ? i : (d == 2 ? j : k)
-                        if idx_d == dlo[d]
-                            i_g = d == 1 ? (dlo[1] - 1) : i
-                            j_g = d == 2 ? (dlo[2] - 1) : j
-                            k_g = d == 3 ? (dlo[3] - 1) : k
-                            i_in = d == 1 ? (dlo[1] + 1) : i
-                            j_in = d == 2 ? (dlo[2] + 1) : j
-                            k_in = d == 3 ? (dlo[3] + 1) : k
-                            arr[i_in, j_in, k_in, n] += arr[i_g, j_g, k_g, n]
-                            arr[i_g, j_g, k_g, n] = 0.0
-                        end
+                    @inbounds for n in 1:nc, k in kr, j in jr, i in ir
+                        i_g = d == 1 ? (dlo[1] - 1) : i
+                        j_g = d == 2 ? (dlo[2] - 1) : j
+                        k_g = d == 3 ? (dlo[3] - 1) : k
+                        i_in = d == 1 ? (dlo[1] + 1) : i
+                        j_in = d == 2 ? (dlo[2] + 1) : j
+                        k_in = d == 3 ? (dlo[3] + 1) : k
+                        arr[i_in, j_in, k_in, n] += arr[i_g, j_g, k_g, n]
+                        arr[i_g, j_g, k_g, n] = 0.0
                     end
                 end
             end
             if !grid.config.is_periodic[d] && pbc.hi[d] == PBC_REFLECT
                 if vhi[d] == dhi[d]
-                    for n in 1:nc, k in rz, j in ry, i in rx
-                        idx_d = d == 1 ? i : (d == 2 ? j : k)
-                        if idx_d == dhi[d]
-                            i_g = d == 1 ? (dhi[1] + 1) : i
-                            j_g = d == 2 ? (dhi[2] + 1) : j
-                            k_g = d == 3 ? (dhi[3] + 1) : k
-                            i_in = d == 1 ? (dhi[1] - 1) : i
-                            j_in = d == 2 ? (dhi[2] - 1) : j
-                            k_in = d == 3 ? (dhi[3] - 1) : k
-                            arr[i_in, j_in, k_in, n] += arr[i_g, j_g, k_g, n]
-                            arr[i_g, j_g, k_g, n] = 0.0
-                        end
+                    ir = d == 1 ? (dhi[1]:dhi[1]) : rx
+                    jr = d == 2 ? (dhi[2]:dhi[2]) : ry
+                    kr = d == 3 ? (dhi[3]:dhi[3]) : rz
+                    @inbounds for n in 1:nc, k in kr, j in jr, i in ir
+                        i_g = d == 1 ? (dhi[1] + 1) : i
+                        j_g = d == 2 ? (dhi[2] + 1) : j
+                        k_g = d == 3 ? (dhi[3] + 1) : k
+                        i_in = d == 1 ? (dhi[1] - 1) : i
+                        j_in = d == 2 ? (dhi[2] - 1) : j
+                        k_in = d == 3 ? (dhi[3] - 1) : k
+                        arr[i_in, j_in, k_in, n] += arr[i_g, j_g, k_g, n]
+                        arr[i_g, j_g, k_g, n] = 0.0
                     end
                 end
             end
@@ -637,7 +656,7 @@ end
 Apply particle domain boundary conditions (`PBC_PERIODIC`, `PBC_REFLECT`, `PBC_ABSORB`, `PBC_OPEN`)
 to particle `p`. Marks `idcpu[p]` invalid if absorbed/exited.
 """
-@inline function apply_particle_domain_bc!(
+Base.@propagate_inbounds @inline function apply_particle_domain_bc!(
         px::AbstractVector{Float64}, py::AbstractVector{Float64}, pz::AbstractVector{Float64},
         ux::AbstractVector{Float64}, uy::AbstractVector{Float64}, uz::AbstractVector{Float64},
         idcpu::AbstractVector{UInt64}, p::Int,
@@ -890,9 +909,7 @@ function inject_inflow_particles!(
     )::Int
     dt <= 0.0 && return 0
     lev = 0
-    geom = geometry(grid, lev)
-    dom = AMReX.domain(geom)
-    rx_dom, ry_dom, rz_dom = AMReX.bounds(dom)
+    rx_dom, ry_dom, rz_dom = grid.domain_bounds[lev + 1]
     dlo = (first(rx_dom), first(ry_dom), first(rz_dom))
     dhi = (last(rx_dom), last(ry_dom), last(rz_dom))
     plo = prob_lo(grid, lev)
@@ -906,16 +923,16 @@ function inject_inflow_particles!(
     q_sign = sp.config.charge >= 0.0 ? 1.0 : -1.0
     q_abs = abs(sp.config.charge == 0.0 ? 1.0 : sp.config.charge)
     sp_idx = sp.species_id
-    n_added_total = 0
+    sc = sp.sm_scratch
+    n_added_ref = Ref(0)
 
     AMReX.each_fab(grid.cell_status[lev + 1]) do mfi, vbx, _
         rx, ry, rz = AMReX.bounds(vbx)
         gidx = Int(AMReX.grid_index(mfi))
         tidx = Int(AMReX.local_tile_index(mfi))
 
-        new_x = Float64[]; new_y = Float64[]; new_z = Float64[]
-        new_u = Float64[]; new_v = Float64[]; new_w = Float64[]
-        new_q = Float64[]
+        empty!(sc.new_px); empty!(sc.new_py); empty!(sc.new_pz); empty!(sc.new_qp)
+        empty!(sc.new_up); empty!(sc.new_vp); empty!(sc.new_wp)
 
         for d in 1:max_d, side in 1:2
             btype = side == 1 ? pbc.lo[d] : pbc.hi[d]
@@ -980,38 +997,41 @@ function inject_inflow_particles!(
                     uy = d == 2 ? (sgn_in * vn) : (u_loc[2] + vth_loc[2] * randn(rng))
                     uz = d == 3 ? (sgn_in * vn) : (u_loc[3] + vth_loc[3] * randn(rng))
 
-                    push!(new_x, px); push!(new_y, py); push!(new_z, pz)
-                    push!(new_u, ux); push!(new_v, uy); push!(new_w, uz)
-                    push!(new_q, qp_val)
+                    push!(sc.new_px, px); push!(sc.new_py, py); push!(sc.new_pz, pz)
+                    push!(sc.new_up, ux); push!(sc.new_vp, uy); push!(sc.new_wp, uz)
+                    push!(sc.new_qp, qp_val)
                 end
             end
         end
 
-        n_add = length(new_x)
+        n_add = length(sc.new_px)
         if n_add > 0
             AMReX.ensure_tile!(sp.pc, Int32(lev), Int32(gidx), Int32(tidx))
             old_np = Int(AMReX.tile_num_particles(sp.pc, Int32(lev), Int32(gidx), Int32(tidx)))
             AMReX.resize_tile!(sp.pc, Int32(lev), Int32(gidx), Int32(tidx), old_np + n_add)
-            idv = AMReX.tile_idcpu_vec(sp.pc, lev, gidx, tidx)
-            pxv, pyv, pzv = AMReX.tile_pos_vecs(sp.pc, lev, gidx, tidx)
-            qpv = AMReX.tile_real_vec(sp.pc, lev, gidx, tidx, iqp_)
-            upv = AMReX.tile_real_vec(sp.pc, lev, gidx, tidx, iup_)
-            vpv = AMReX.tile_real_vec(sp.pc, lev, gidx, tidx, ivp_)
-            wpv = AMReX.tile_real_vec(sp.pc, lev, gidx, tidx, iwp_)
-            supv = AMReX.tile_int_vec(sp.pc, lev, gidx, tidx, isupID_)
+            sv = AMReX.tile_soa_views(sp.pc, lev, gidx, tidx, Val(4), Val(1))
+            idv = sv.idcpu
+            pxv, pyv, pzv = sv.px, sv.py, sv.pz
+            qpv = sv.real[iqp_]
+            upv = sv.real[iup_]
+            vpv = sv.real[ivp_]
+            wpv = sv.real[iwp_]
+            supv = sv.int[isupID_]
+            sid = Int32(sp_idx)
             @inbounds for m in 1:n_add
                 dst = old_np + m
                 idv[dst] = AMReX.pack_idcpu(sp.next_id, my_rank)
                 sp.next_id += 1
-                pxv[dst] = new_x[m]; pyv[dst] = new_y[m]; pzv[dst] = new_z[m]
-                qpv[dst] = new_q[m]
-                upv[dst] = new_u[m]; vpv[dst] = new_v[m]; wpv[dst] = new_w[m]
-                supv[dst] = Int32(sp_idx)
+                pxv[dst] = sc.new_px[m]; pyv[dst] = sc.new_py[m]; pzv[dst] = sc.new_pz[m]
+                qpv[dst] = sc.new_qp[m]
+                upv[dst] = sc.new_up[m]; vpv[dst] = sc.new_vp[m]; wpv[dst] = sc.new_wp[m]
+                supv[dst] = sid
             end
-            n_added_total += n_add
+            n_added_ref[] += n_add
         end
     end
 
+    n_added_total = n_added_ref[]
     if n_added_total > 0
         AMReX.redistribute!(sp.pc)
     end
@@ -1033,9 +1053,7 @@ function inject_open_particles!(
     )::Int
     dt <= 0.0 && return 0
     lev = 0
-    geom = geometry(grid, lev)
-    dom = AMReX.domain(geom)
-    rx_dom, ry_dom, rz_dom = AMReX.bounds(dom)
+    rx_dom, ry_dom, rz_dom = grid.domain_bounds[lev + 1]
     dlo = (first(rx_dom), first(ry_dom), first(rz_dom))
     dhi = (last(rx_dom), last(ry_dom), last(rz_dom))
     plo = prob_lo(grid, lev)
@@ -1049,7 +1067,8 @@ function inject_open_particles!(
     q_sign = sp.config.charge >= 0.0 ? 1.0 : -1.0
     q_abs = abs(sp.config.charge == 0.0 ? 1.0 : sp.config.charge)
     sp_idx = sp.species_id
-    n_added_total = 0
+    sc = sp.sm_scratch
+    n_added_ref = Ref(0)
 
     AMReX.each_fab(grid.cell_status[lev + 1]) do mfi, vbx, _
         rx, ry, rz = AMReX.bounds(vbx)
@@ -1057,9 +1076,8 @@ function inject_open_particles!(
         tidx = Int(AMReX.local_tile_index(mfi))
         arr_m = AMReX.array4(node_plasma_sp, mfi)
 
-        new_x = Float64[]; new_y = Float64[]; new_z = Float64[]
-        new_u = Float64[]; new_v = Float64[]; new_w = Float64[]
-        new_q = Float64[]
+        empty!(sc.new_px); empty!(sc.new_py); empty!(sc.new_pz); empty!(sc.new_qp)
+        empty!(sc.new_up); empty!(sc.new_vp); empty!(sc.new_wp)
 
         for d in 1:max_d, side in 1:2
             btype = side == 1 ? pbc.lo[d] : pbc.hi[d]
@@ -1080,16 +1098,18 @@ function inject_open_particles!(
                 in_i = d == 1 ? (side == 1 ? i + 1 : i) : i
                 in_j = d == 2 ? (side == 1 ? j + 1 : j) : j
                 in_k = is_fake_2d ? k : (d == 3 ? (side == 1 ? k + 1 : k) : k)
-                rho = abs(arr_m[in_i, in_j, in_k, iRho_])
+                rho = abs(@inbounds arr_m[in_i, in_j, in_k, iRho_])
                 rho <= 1.0e-12 && continue
                 n_loc = rho / max(sp.config.mass, 1.0e-30)
-                ux0 = arr_m[in_i, in_j, in_k, iUx_]
-                uy0 = arr_m[in_i, in_j, in_k, iUy_]
-                uz0 = arr_m[in_i, in_j, in_k, iUz_]
+                @inbounds begin
+                    ux0 = arr_m[in_i, in_j, in_k, iUx_]
+                    uy0 = arr_m[in_i, in_j, in_k, iUy_]
+                    uz0 = arr_m[in_i, in_j, in_k, iUz_]
+                    vtx = sqrt(max(1.0e-12, arr_m[in_i, in_j, in_k, iPxx_] / rho))
+                    vty = sqrt(max(1.0e-12, arr_m[in_i, in_j, in_k, iPyy_] / rho))
+                    vtz = sqrt(max(1.0e-12, arr_m[in_i, in_j, in_k, iPzz_] / rho))
+                end
                 u_loc = (ux0, uy0, uz0)
-                vtx = sqrt(max(1.0e-12, arr_m[in_i, in_j, in_k, iPxx_] / rho))
-                vty = sqrt(max(1.0e-12, arr_m[in_i, in_j, in_k, iPyy_] / rho))
-                vtz = sqrt(max(1.0e-12, arr_m[in_i, in_j, in_k, iPzz_] / rho))
                 vth_loc = (vtx, vty, vtz)
 
                 u_in = sgn_in * u_loc[d]
@@ -1110,38 +1130,41 @@ function inject_open_particles!(
                     ux = d == 1 ? (sgn_in * vn) : (u_loc[1] + vth_loc[1] * randn(rng))
                     uy = d == 2 ? (sgn_in * vn) : (u_loc[2] + vth_loc[2] * randn(rng))
                     uz = d == 3 ? (sgn_in * vn) : (u_loc[3] + vth_loc[3] * randn(rng))
-                    push!(new_x, px); push!(new_y, py); push!(new_z, pz)
-                    push!(new_u, ux); push!(new_v, uy); push!(new_w, uz)
-                    push!(new_q, qp_val)
+                    push!(sc.new_px, px); push!(sc.new_py, py); push!(sc.new_pz, pz)
+                    push!(sc.new_up, ux); push!(sc.new_vp, uy); push!(sc.new_wp, uz)
+                    push!(sc.new_qp, qp_val)
                 end
             end
         end
 
-        n_add = length(new_x)
+        n_add = length(sc.new_px)
         if n_add > 0
             AMReX.ensure_tile!(sp.pc, Int32(lev), Int32(gidx), Int32(tidx))
             old_np = Int(AMReX.tile_num_particles(sp.pc, Int32(lev), Int32(gidx), Int32(tidx)))
             AMReX.resize_tile!(sp.pc, Int32(lev), Int32(gidx), Int32(tidx), old_np + n_add)
-            idv = AMReX.tile_idcpu_vec(sp.pc, lev, gidx, tidx)
-            pxv, pyv, pzv = AMReX.tile_pos_vecs(sp.pc, lev, gidx, tidx)
-            qpv = AMReX.tile_real_vec(sp.pc, lev, gidx, tidx, iqp_)
-            upv = AMReX.tile_real_vec(sp.pc, lev, gidx, tidx, iup_)
-            vpv = AMReX.tile_real_vec(sp.pc, lev, gidx, tidx, ivp_)
-            wpv = AMReX.tile_real_vec(sp.pc, lev, gidx, tidx, iwp_)
-            supv = AMReX.tile_int_vec(sp.pc, lev, gidx, tidx, isupID_)
+            sv = AMReX.tile_soa_views(sp.pc, lev, gidx, tidx, Val(4), Val(1))
+            idv = sv.idcpu
+            pxv, pyv, pzv = sv.px, sv.py, sv.pz
+            qpv = sv.real[iqp_]
+            upv = sv.real[iup_]
+            vpv = sv.real[ivp_]
+            wpv = sv.real[iwp_]
+            supv = sv.int[isupID_]
+            sid = Int32(sp_idx)
             @inbounds for m in 1:n_add
                 dst = old_np + m
                 idv[dst] = AMReX.pack_idcpu(sp.next_id, my_rank)
                 sp.next_id += 1
-                pxv[dst] = new_x[m]; pyv[dst] = new_y[m]; pzv[dst] = new_z[m]
-                qpv[dst] = new_q[m]
-                upv[dst] = new_u[m]; vpv[dst] = new_v[m]; wpv[dst] = new_w[m]
-                supv[dst] = Int32(sp_idx)
+                pxv[dst] = sc.new_px[m]; pyv[dst] = sc.new_py[m]; pzv[dst] = sc.new_pz[m]
+                qpv[dst] = sc.new_qp[m]
+                upv[dst] = sc.new_up[m]; vpv[dst] = sc.new_vp[m]; wpv[dst] = sc.new_wp[m]
+                supv[dst] = sid
             end
-            n_added_total += n_add
+            n_added_ref[] += n_add
         end
     end
 
+    n_added_total = n_added_ref[]
     if n_added_total > 0
         AMReX.redistribute!(sp.pc)
     end

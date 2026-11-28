@@ -68,17 +68,19 @@ Pure-SoA kinetic particle species container backed by `AMReX.ParticleContainer`,
 and integer `supID`.
 """
 mutable struct PicParticles
-    config::SpeciesConfig
-    species_id::Int
-    charge::Float64
-    mass::Float64
-    qom::Float64
-    qom_sign::Float64
-    pc::AMReX.JlParticleContainerAllocated
+    const config::SpeciesConfig
+    const species_id::Int
+    const charge::Float64
+    const mass::Float64
+    const qom::Float64
+    const qom_sign::Float64
+    const pc::AMReX.JlParticleContainerAllocated
     next_id::Int64
-    backups::Dict{Tuple{Int, Int, Int}, ParticleTileBackup}
-    tile_energies::Vector{Float64}
-    sm_scratch::SplitMergeScratch
+    const backups::Dict{Tuple{Int, Int, Int}, ParticleTileBackup}
+    const active_backup_keys::Vector{Tuple{Int, Int, Int}}
+    const tile_energies::Vector{Float64}
+    const energy_ref::Base.RefValue{Float64}
+    const sm_scratch::SplitMergeScratch
 end
 
 function PicParticles(grid::PICGrid, cfg::SpeciesConfig, species_id::Int = 1)
@@ -88,7 +90,7 @@ function PicParticles(grid::PICGrid, cfg::SpeciesConfig, species_id::Int = 1)
     return PicParticles(
         cfg, species_id, cfg.charge, cfg.mass, qom, qom_sign,
         pc, Int64(1), Dict{Tuple{Int, Int, Int}, ParticleTileBackup}(),
-        Float64[], SplitMergeScratch()
+        Tuple{Int, Int, Int}[], Float64[], Ref(0.0), SplitMergeScratch()
     )
 end
 
@@ -197,7 +199,7 @@ function init_particles_maxwellian!(
     bcenter = grid.config.body_center
     brad2 = grid.config.body_radius^2
 
-    total_added = 0
+    total_ref = Ref(0)
 
     for lev in 0:(nlev - 1)
         cs = grid.cell_status[lev + 1]
@@ -320,13 +322,11 @@ function init_particles_maxwellian!(
                 old_np = Int(AMReX.tile_num_particles(sp.pc, Int32(lev), Int32(grid_idx), Int32(tile_idx)))
                 AMReX.resize_tile!(sp.pc, Int32(lev), Int32(grid_idx), Int32(tile_idx), old_np + n_add)
 
-                idv = AMReX.tile_idcpu_vec(sp.pc, lev, grid_idx, tile_idx)
-                pxv, pyv, pzv = AMReX.tile_pos_vecs(sp.pc, lev, grid_idx, tile_idx)
-                qpv = AMReX.tile_real_vec(sp.pc, lev, grid_idx, tile_idx, iqp_)
-                upv = AMReX.tile_real_vec(sp.pc, lev, grid_idx, tile_idx, iup_)
-                vpv = AMReX.tile_real_vec(sp.pc, lev, grid_idx, tile_idx, ivp_)
-                wpv = AMReX.tile_real_vec(sp.pc, lev, grid_idx, tile_idx, iwp_)
-                supv = AMReX.tile_int_vec(sp.pc, lev, grid_idx, tile_idx, isupID_)
+                sv = AMReX.tile_soa_views(sp.pc, lev, grid_idx, tile_idx, Val(4), Val(1))
+                idv = sv.idcpu
+                pxv, pyv, pzv = sv.px, sv.py, sv.pz
+                qpv, upv, vpv, wpv = sv.real[1], sv.real[2], sv.real[3], sv.real[4]
+                supv = sv.int[1]
 
                 @inbounds for idx in 1:n_add
                     dst = old_np + idx
@@ -340,37 +340,62 @@ function init_particles_maxwellian!(
                     wpv[dst] = wp_new[idx]
                     supv[dst] = sup_new[idx]
                 end
-                total_added += n_add
+                total_ref[] += n_add
             end
         end
     end
 
     AMReX.redistribute!(sp.pc)
-    return total_added
+    return total_ref[]
 end
 
 """
     save_particles_for_pc!(sp::PicParticles, grid::PICGrid)
 
-Save particle positions, velocities, weights, and IDs across all tiles for predictor-corrector steps.
+Save particle positions, velocities, weights, and IDs across all tiles for predictor-corrector steps,
+reusing preallocated `ParticleTileBackup` buffers in `sp.backups`.
 """
 function save_particles_for_pc!(sp::PicParticles, grid::PICGrid)
-    empty!(sp.backups)
+    empty!(sp.active_backup_keys)
     nlev = n_levels(grid)
     for lev in 0:(nlev - 1)
         AMReX.each_particle_tile(sp.pc, lev) do pti
             gidx = Int(AMReX.grid_index(pti))
             tidx = Int(AMReX.local_tile_index(pti))
-            idv = AMReX.idcpu_vec(pti)
-            pxv, pyv, pzv = AMReX.pos_vecs(pti)
-            qpv = AMReX.real_vec(pti, iqp_)
-            upv = AMReX.real_vec(pti, iup_)
-            vpv = AMReX.real_vec(pti, ivp_)
-            wpv = AMReX.real_vec(pti, iwp_)
-            sp.backups[(lev, gidx, tidx)] = ParticleTileBackup(
-                copy(idv), copy(pxv), copy(pyv), copy(pzv),
-                copy(qpv), copy(upv), copy(vpv), copy(wpv)
-            )
+            key = (lev, gidx, tidx)
+            sv = AMReX.soa_views(pti, Val(4), Val(0))
+            np = sv.np
+            b = get!(sp.backups, key) do
+                ParticleTileBackup(
+                    Vector{UInt64}(undef, np),
+                    Vector{Float64}(undef, np),
+                    Vector{Float64}(undef, np),
+                    Vector{Float64}(undef, np),
+                    Vector{Float64}(undef, np),
+                    Vector{Float64}(undef, np),
+                    Vector{Float64}(undef, np),
+                    Vector{Float64}(undef, np),
+                )
+            end
+            if length(b.idcpu) != np
+                resize!(b.idcpu, np)
+                resize!(b.px, np)
+                resize!(b.py, np)
+                resize!(b.pz, np)
+                resize!(b.qp, np)
+                resize!(b.up, np)
+                resize!(b.vp, np)
+                resize!(b.wp, np)
+            end
+            copyto!(b.idcpu, sv.idcpu)
+            copyto!(b.px, sv.px)
+            copyto!(b.py, sv.py)
+            copyto!(b.pz, sv.pz)
+            copyto!(b.qp, sv.real[1])
+            copyto!(b.up, sv.real[2])
+            copyto!(b.vp, sv.real[3])
+            copyto!(b.wp, sv.real[4])
+            push!(sp.active_backup_keys, key)
         end
     end
     return nothing
@@ -382,18 +407,20 @@ end
 Restore particle state from `sp.backups` before the corrector push.
 """
 function restore_particles_from_pc!(sp::PicParticles, grid::PICGrid)
-    for ((lev, gidx, tidx), b) in sp.backups
+    for key in sp.active_backup_keys
+        lev, gidx, tidx = key
+        b = sp.backups[key]
         np = length(b.idcpu)
         AMReX.resize_tile!(sp.pc, Int32(lev), Int32(gidx), Int32(tidx), np)
-        copyto!(AMReX.tile_idcpu_vec(sp.pc, lev, gidx, tidx), b.idcpu)
-        pxv, pyv, pzv = AMReX.tile_pos_vecs(sp.pc, lev, gidx, tidx)
-        copyto!(pxv, b.px)
-        copyto!(pyv, b.py)
-        copyto!(pzv, b.pz)
-        copyto!(AMReX.tile_real_vec(sp.pc, lev, gidx, tidx, iqp_), b.qp)
-        copyto!(AMReX.tile_real_vec(sp.pc, lev, gidx, tidx, iup_), b.up)
-        copyto!(AMReX.tile_real_vec(sp.pc, lev, gidx, tidx, ivp_), b.vp)
-        copyto!(AMReX.tile_real_vec(sp.pc, lev, gidx, tidx, iwp_), b.wp)
+        sv = AMReX.tile_soa_views(sp.pc, lev, gidx, tidx, Val(4), Val(0))
+        copyto!(sv.idcpu, b.idcpu)
+        copyto!(sv.px, b.px)
+        copyto!(sv.py, b.py)
+        copyto!(sv.pz, b.pz)
+        copyto!(sv.real[1], b.qp)
+        copyto!(sv.real[2], b.up)
+        copyto!(sv.real[3], b.vp)
+        copyto!(sv.real[4], b.wp)
     end
     return nothing
 end
@@ -434,15 +461,54 @@ Charge-conserving Esirkepov current deposition matching `ParticlesMover.cpp` (ze
     ok2 || return false
 
     if is_fake_2d
-        base3, n3 = 0, 1
-        S0_3 = (1.0, 0.0, 0.0)
-        DS_3 = (0.0, 0.0, 0.0)
-    else
-        ok3, base3, n3, S0_3, DS_3 = _esirkepov_1d(x0[3], x1[3], plo[3], inv_dx[3])
-        ok3 || return false
+        coef1 = -q * dx[1] * inv_dt * inv_vol
+        @inbounds for ie in 1:n2
+            wt = S0_2[ie] + 0.5 * DS_2[ie]
+            f_prev = 0.0
+            f_cum = 0.0
+            idx2 = base2 + ie - 1
+            for a in 1:n1
+                f_cum += coef1 * DS_1[a] * wt
+                j_node = 0.5 * (f_cum + f_prev)
+                f_prev = f_cum
+                j_node == 0.0 && continue
+                j_arr[base1 + a - 1, idx2, 0, 1] += j_node
+            end
+        end
+
+        coef2 = -q * dx[2] * inv_dt * inv_vol
+        @inbounds for jf in 1:n1
+            wt = S0_1[jf] + 0.5 * DS_1[jf]
+            f_prev = 0.0
+            f_cum = 0.0
+            idx1 = base1 + jf - 1
+            for a in 1:n2
+                f_cum += coef2 * DS_2[a] * wt
+                j_node = 0.5 * (f_cum + f_prev)
+                f_prev = f_cum
+                j_node == 0.0 && continue
+                j_arr[idx1, base2 + a - 1, 0, 2] += j_node
+            end
+        end
+
+        coef3 = q * v_out * inv_vol
+        @inbounds for a in 1:n1
+            s01 = S0_1[a]
+            ds1 = DS_1[a]
+            idx1 = base1 + a - 1
+            for b in 1:n2
+                s02 = S0_2[b]
+                ds2 = DS_2[b]
+                w = s01 * s02 + 0.5 * ds1 * s02 + 0.5 * s01 * ds2 + ds1 * ds2 / 3.0
+                w != 0.0 && (j_arr[idx1, base2 + b - 1, 0, 3] += coef3 * w)
+            end
+        end
+        return true
     end
 
-    ndim = is_fake_2d ? 2 : 3
+    ok3, base3, n3, S0_3, DS_3 = _esirkepov_1d(x0[3], x1[3], plo[3], inv_dx[3])
+    ok3 || return false
+
     bases = (base1, base2, base3)
     ns = (n1, n2, n3)
     S0 = (S0_1, S0_2, S0_3)
@@ -458,7 +524,7 @@ Charge-conserving Esirkepov current deposition matching `ParticlesMover.cpp` (ze
         end
     end
 
-    @inbounds for d in 1:ndim
+    @inbounds for d in 1:3
         e = mod1(d + 1, 3)
         f = mod1(d + 2, 3)
         coef = -q * dx[d] * inv_dt * inv_vol
@@ -478,16 +544,6 @@ Charge-conserving Esirkepov current deposition matching `ParticlesMover.cpp` (ze
                 idx2 = d == 2 ? (bases[2] + a - 1) : (e == 2 ? (bases[2] + ie - 1) : (bases[2] + jf - 1))
                 idx3 = d == 3 ? (bases[3] + a - 1) : (e == 3 ? (bases[3] + ie - 1) : (bases[3] + jf - 1))
                 j_arr[idx1, idx2, idx3, d] += j_node
-            end
-        end
-    end
-
-    if is_fake_2d
-        coef = q * v_out * inv_vol
-        @inbounds for a in 1:n1, b in 1:n2
-            w = transverse(1, 2, a, b)
-            if w != 0.0
-                j_arr[base1 + a - 1, base2 + b - 1, 0, 3] += coef * w
             end
         end
     end
@@ -1038,19 +1094,15 @@ function push_particles!(
             AMReX.each_fab(E_mf) do mfi, vbx, E_arr
                 gidx = Int(AMReX.grid_index(mfi))
                 tidx = Int(AMReX.local_tile_index(mfi))
-                np = Int(AMReX.tile_num_particles(sp.pc, Int32(lev), Int32(gidx), Int32(tidx)))
+                sv = AMReX.tile_soa_views(sp.pc, lev, gidx, tidx, Val(4), Val(0))
+                np = sv.np
                 np == 0 && return
                 B_arr = AMReX.array4(B_mf, mfi)
                 j_arr = has_current ? AMReX.array4(current_mf[lev + 1], mfi) : E_arr
-                idv = AMReX.tile_idcpu_vec(sp.pc, lev, gidx, tidx)
-                pxv, pyv, pzv = AMReX.tile_pos_vecs(sp.pc, lev, gidx, tidx)
-                qpv = AMReX.tile_real_vec(sp.pc, lev, gidx, tidx, iqp_)
-                upv = AMReX.tile_real_vec(sp.pc, lev, gidx, tidx, iup_)
-                vpv = AMReX.tile_real_vec(sp.pc, lev, gidx, tidx, ivp_)
-                wpv = AMReX.tile_real_vec(sp.pc, lev, gidx, tidx, iwp_)
-                _push_particles_tile!(
+                @inbounds _push_particles_tile!(
                     E_arr, B_arr, j_arr, has_current,
-                    idv, pxv, pyv, pzv, qpv, upv, vpv, wpv, np,
+                    sv.idcpu, sv.px, sv.py, sv.pz,
+                    sv.real[iqp_], sv.real[iup_], sv.real[ivp_], sv.real[iwp_], np,
                     plo, phi, dx, inv_dx, inv_vol,
                     dt, dt_loc, inv_dt, qdto2mc, q_factor,
                     push_stage, is_neutral, is_fake_2d, is_per,
@@ -1068,17 +1120,15 @@ function push_particles!(
             AMReX.each_fab(E_mf) do mfi, vbx, E_arr
                 gidx = Int(AMReX.grid_index(mfi))
                 tidx = Int(AMReX.local_tile_index(mfi))
-                np = Int(AMReX.tile_num_particles(sp.pc, Int32(lev), Int32(gidx), Int32(tidx)))
+                sv = AMReX.tile_soa_views(sp.pc, lev, gidx, tidx, Val(4), Val(0))
+                np = sv.np
                 np == 0 && return
                 B_arr = AMReX.array4(B_mf, mfi)
                 j_arr = has_current ? AMReX.array4(current_mf[lev + 1], mfi) : E_arr
-                idv = AMReX.tile_idcpu_vec(sp.pc, lev, gidx, tidx)
-                pxv, pyv, pzv = AMReX.tile_pos_vecs(sp.pc, lev, gidx, tidx)
-                qpv = AMReX.tile_real_vec(sp.pc, lev, gidx, tidx, iqp_)
-                upv = AMReX.tile_real_vec(sp.pc, lev, gidx, tidx, iup_)
-                vpv = AMReX.tile_real_vec(sp.pc, lev, gidx, tidx, ivp_)
-                wpv = AMReX.tile_real_vec(sp.pc, lev, gidx, tidx, iwp_)
-                push!(tiles, (E_arr, B_arr, j_arr, idv, pxv, pyv, pzv, qpv, upv, vpv, wpv, np))
+                @inbounds push!(tiles, (
+                    E_arr, B_arr, j_arr, sv.idcpu, sv.px, sv.py, sv.pz,
+                    sv.real[iqp_], sv.real[iup_], sv.real[ivp_], sv.real[iwp_], np
+                ))
             end
             if Threads.nthreads() > 1 && length(tiles) > 1
                 Threads.@threads :static for t in eachindex(tiles)
@@ -1280,7 +1330,8 @@ function sum_moments!(
     )::Float64
     nlev = n_levels(grid)
     is_fake_2d = grid.is_fake_2d
-    total_energy_ref = Ref(0.0)
+    total_energy_ref = sp.energy_ref
+    total_energy_ref[] = 0.0
     m_over_abs_q = sp.config.is_neutral ? sp.mass : (sp.mass / abs(sp.charge))
     use_threads = Threads.nthreads() > 1
 
@@ -1296,17 +1347,13 @@ function sum_moments!(
             AMReX.each_fab(mom_mf) do mfi, vbx, mom_arr
                 gidx = Int(AMReX.grid_index(mfi))
                 tidx = Int(AMReX.local_tile_index(mfi))
-                np = Int(AMReX.tile_num_particles(sp.pc, Int32(lev), Int32(gidx), Int32(tidx)))
+                sv = AMReX.tile_soa_views(sp.pc, lev, gidx, tidx, Val(4), Val(0))
+                np = sv.np
                 np == 0 && return
                 B_arr = AMReX.array4(B_mf, mfi)
-                idv = AMReX.tile_idcpu_vec(sp.pc, lev, gidx, tidx)
-                pxv, pyv, pzv = AMReX.tile_pos_vecs(sp.pc, lev, gidx, tidx)
-                qpv = AMReX.tile_real_vec(sp.pc, lev, gidx, tidx, iqp_)
-                upv = AMReX.tile_real_vec(sp.pc, lev, gidx, tidx, iup_)
-                vpv = AMReX.tile_real_vec(sp.pc, lev, gidx, tidx, ivp_)
-                wpv = AMReX.tile_real_vec(sp.pc, lev, gidx, tidx, iwp_)
-                total_energy_ref[] += _sum_moments_tile!(
-                    mom_arr, B_arr, idv, pxv, pyv, pzv, qpv, upv, vpv, wpv, np,
+                @inbounds total_energy_ref[] += _sum_moments_tile!(
+                    mom_arr, B_arr, sv.idcpu, sv.px, sv.py, sv.pz,
+                    sv.real[iqp_], sv.real[iup_], sv.real[ivp_], sv.real[iwp_], np,
                     plo, inv_dx, inv_vol, m_over_abs_q, is_fake_2d
                 )
             end
@@ -1321,16 +1368,14 @@ function sum_moments!(
             AMReX.each_fab(mom_mf) do mfi, vbx, mom_arr
                 gidx = Int(AMReX.grid_index(mfi))
                 tidx = Int(AMReX.local_tile_index(mfi))
-                np = Int(AMReX.tile_num_particles(sp.pc, Int32(lev), Int32(gidx), Int32(tidx)))
+                sv = AMReX.tile_soa_views(sp.pc, lev, gidx, tidx, Val(4), Val(0))
+                np = sv.np
                 np == 0 && return
                 B_arr = AMReX.array4(B_mf, mfi)
-                idv = AMReX.tile_idcpu_vec(sp.pc, lev, gidx, tidx)
-                pxv, pyv, pzv = AMReX.tile_pos_vecs(sp.pc, lev, gidx, tidx)
-                qpv = AMReX.tile_real_vec(sp.pc, lev, gidx, tidx, iqp_)
-                upv = AMReX.tile_real_vec(sp.pc, lev, gidx, tidx, iup_)
-                vpv = AMReX.tile_real_vec(sp.pc, lev, gidx, tidx, ivp_)
-                wpv = AMReX.tile_real_vec(sp.pc, lev, gidx, tidx, iwp_)
-                push!(tiles, (mom_arr, B_arr, idv, pxv, pyv, pzv, qpv, upv, vpv, wpv, np))
+                @inbounds push!(tiles, (
+                    mom_arr, B_arr, sv.idcpu, sv.px, sv.py, sv.pz,
+                    sv.real[iqp_], sv.real[iup_], sv.real[ivp_], sv.real[iwp_], np
+                ))
             end
             ntiles = length(tiles)
             if ntiles > 0

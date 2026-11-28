@@ -419,6 +419,41 @@ function eval_coil_BE(field::ExternalCoilField, x::Float64, y::Float64, z::Float
     return ((bx, by, bz), (ex, ey, ez))
 end
 
+function eval_coil_BE(
+        field::ExternalCoilField, scales::AbstractVector{Tuple{Float64, Float64}},
+        x::Float64, y::Float64, z::Float64
+    )
+    bx = 0.0; by = 0.0; bz = 0.0
+    ex = 0.0; ey = 0.0; ez = 0.0
+    nwf = length(scales)
+
+    for c in field.loops
+        sb, se = 1 <= c.group <= nwf ? scales[c.group] : (1.0, 0.0)
+        b, e = eval_coil_loop_BE(c, sb, se, x, y, z)
+        bx += b[1]; by += b[2]; bz += b[3]
+        ex += e[1]; ey += e[2]; ez += e[3]
+    end
+    for w in field.segments
+        sb, se = 1 <= w.group <= nwf ? scales[w.group] : (1.0, 0.0)
+        b, e = eval_wire_segment_BE(w, sb, se, x, y, z)
+        bx += b[1]; by += b[2]; bz += b[3]
+        ex += e[1]; ey += e[2]; ez += e[3]
+    end
+    for f in field.filaments
+        sb, se = 1 <= f.group <= nwf ? scales[f.group] : (1.0, 0.0)
+        b, e = eval_filament2d_BE(f, sb, se, x, y, z)
+        bx += b[1]; by += b[2]; bz += b[3]
+        ex += e[1]; ey += e[2]; ez += e[3]
+    end
+    for tf in field.toroidals
+        sb, se = 1 <= tf.group <= nwf ? scales[tf.group] : (1.0, 0.0)
+        b, e = eval_toroidal_BE(tf, sb, se, x, y, z)
+        bx += b[1]; by += b[2]; bz += b[3]
+        ex += e[1]; ey += e[2]; ez += e[3]
+    end
+    return ((bx, by, bz), (ex, ey, ez))
+end
+
 @inline eval_coil_B(field::ExternalCoilField, x::Float64, y::Float64, z::Float64, t::Float64 = 0.0) =
     first(eval_coil_BE(field, x, y, z, t))
 
@@ -437,6 +472,7 @@ function populate_coil_fields!(
         t::Float64 = 0.0
     )
     is_fake_2d = grid.is_fake_2d
+    scales = Tuple{Float64, Float64}[eval_waveform(wf, t) for wf in field.waveforms]
     for lev in 0:(n_levels(grid) - 1)
         plo = prob_lo(grid, lev)
         dx = cell_size(grid, lev)
@@ -446,7 +482,7 @@ function populate_coil_fields!(
                 xc = plo[1] + (i + 0.5) * dx[1]
                 yc = plo[2] + (j + 0.5) * dx[2]
                 zc = is_fake_2d ? 0.0 : (plo[3] + (k + 0.5) * dx[3])
-                b, _ = eval_coil_BE(field, xc, yc, zc, t)
+                b, _ = eval_coil_BE(field, scales, xc, yc, zc)
                 arr[i, j, k, 1] = b[1]
                 arr[i, j, k, 2] = b[2]
                 arr[i, j, k, 3] = b[3]
@@ -459,7 +495,7 @@ function populate_coil_fields!(
                 xn = plo[1] + i * dx[1]
                 yn = plo[2] + j * dx[2]
                 zn = is_fake_2d ? 0.0 : (plo[3] + k * dx[3])
-                b, e = eval_coil_BE(field, xn, yn, zn, t)
+                b, e = eval_coil_BE(field, scales, xn, yn, zn)
                 arr_b[i, j, k, 1] = b[1]
                 arr_b[i, j, k, 2] = b[2]
                 arr_b[i, j, k, 3] = b[3]
