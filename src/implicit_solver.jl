@@ -262,7 +262,7 @@ function init_implicit_fields!(
         end
         apply_center_B_bc!(grid, lev, cB, sim.field_bc)
         average_center_to_node!(cB, sim.node_B[lev + 1]; is_fake_2d = grid.is_fake_2d)
-        apply_node_B_bc!(grid, lev, sim.node_B[lev + 1], sim.field_bc; b0 = sim.b0)
+        _apply_sim_node_B_bc!(sim, lev, sim.node_B[lev + 1])
 
         AMReX.each_fab(nE) do mfi, vbx, arr
             rx, ry, rz = AMReX.bounds(vbx)
@@ -1302,7 +1302,7 @@ function update_fields_from_E_theta!(sim::ImplicitPICSimulation, dt::Float64)
         AMReX.saxpy!(cB, -dt, cCurlE, 0, 0, 3, 0)
         apply_center_B_bc!(grid, lev, cB, sim.field_bc)
         average_center_to_node!(cB, sim.node_B[lev + 1]; is_fake_2d = grid.is_fake_2d)
-        apply_node_B_bc!(grid, lev, sim.node_B[lev + 1], sim.field_bc; b0 = sim.b0)
+        _apply_sim_node_B_bc!(sim, lev, sim.node_B[lev + 1])
 
         AMReX.lincomb!(nE, inv_th, nEth, 0, c_old, nE, 0, 0, 3, Int(AMReX.n_grow(nE)))
         apply_node_E_bc!(grid, lev, nE, sim.field_bc)
@@ -1357,7 +1357,7 @@ function solve_hyp_divB!(sim::ImplicitPICSimulation, dt::Float64)
         end
         apply_center_B_bc!(grid, lev, cB, sim.field_bc)
         average_center_to_node!(cB, sim.node_B[lev + 1]; is_fake_2d = is_fake_2d)
-        apply_node_B_bc!(grid, lev, sim.node_B[lev + 1], sim.field_bc; b0 = sim.b0)
+        _apply_sim_node_B_bc!(sim, lev, sim.node_B[lev + 1])
     end
     return nothing
 end
@@ -2234,7 +2234,7 @@ function _step_implicit_pic_cc!(sim::ImplicitPICSimulation, dt::Float64)
             AMReX.saxpy!(cBhalf, -th_dt, cCurlE, 0, 0, 3, 0)
             apply_center_B_bc!(grid, lev, cBhalf, sim.field_bc)
             average_center_to_node!(cBhalf, nBhalf; is_fake_2d = is_fake_2d)
-            apply_node_B_bc!(grid, lev, nBhalf, sim.field_bc; b0 = sim.b0)
+            _apply_sim_node_B_bc!(sim, lev, nBhalf)
             if sim.b0 !== nothing
                 AMReX.plus!(nBhalf, sim.b0.node_B0[lev + 1], 0, 0, 3, Int(AMReX.n_grow(nBhalf)))
             end

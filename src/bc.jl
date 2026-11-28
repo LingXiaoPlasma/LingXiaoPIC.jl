@@ -211,9 +211,6 @@ function apply_center_B_bc!(
     return nothing
 end
 
-"""
-    apply_node_B_bc!(grid::PICGrid, lev::Int, node_B::AMReX.JlMultiFab, bc::FieldBCConfig)
-"""
 @noinline function _apply_node_B_outer_bc!(
         grid::PICGrid, geom, node_B::AMReX.JlMultiFab, bc::FieldBCConfig,
     )
@@ -299,9 +296,9 @@ end
     return nothing
 end
 
-function apply_node_B_bc!(
-        grid::PICGrid, lev::Int, node_B::AMReX.JlMultiFab, bc::FieldBCConfig;
-        b0::Union{Nothing, IntrinsicB0Fields} = nothing
+function _apply_node_B_bc_core!(
+        grid::PICGrid, lev::Int, node_B::AMReX.JlMultiFab, bc::FieldBCConfig,
+        node_B0::Union{Nothing, AMReX.JlMultiFabAllocated},
     )
     geom = geometry(grid, lev)
     AMReX.fill_boundary!(node_B, geom)
@@ -312,15 +309,39 @@ function apply_node_B_bc!(
         _apply_lev_boundary_3c_bc!(node_B, grid.node_status[lev + 1])
     end
 
-    if b0 !== nothing
+    if node_B0 !== nothing
         bmode = bc.body_mode != BODY_NONE ? bc.body_mode : grid.config.body_field_bc
         if grid.config.use_body && bmode == BODY_CONDUCTING
-            project_conducting_body_B!(grid, lev, node_B, b0.node_B0[lev + 1])
+            project_conducting_body_B!(grid, lev, node_B, node_B0)
         end
     end
 
     apply_fake2d_k_clamp!(node_B, grid.is_fake_2d)
     return nothing
+end
+
+"""
+    apply_node_B_bc!(grid::PICGrid, lev::Int, node_B::AMReX.JlMultiFab, bc::FieldBCConfig; b0=nothing)
+    apply_node_B_bc!(sim, lev::Int, node_B::AMReX.JlMultiFab = sim.node_B[lev + 1])
+
+Synchronize periodic/MPI ghost cells and apply domain, AMR level-boundary, and
+conducting-body magnetic boundary conditions to `node_B` at level `lev`.
+"""
+function apply_node_B_bc!(
+        grid::PICGrid, lev::Int, node_B::AMReX.JlMultiFab, bc::FieldBCConfig;
+        b0::Union{Nothing, IntrinsicB0Fields} = nothing,
+    )
+    node_B0 = b0 === nothing ? nothing : b0.node_B0[lev + 1]
+    return _apply_node_B_bc_core!(grid, lev, node_B, bc, node_B0)
+end
+
+@inline function _apply_sim_node_B_bc!(sim, lev::Int, node_B::AMReX.JlMultiFab)
+    b0 = sim.b0
+    if b0 === nothing
+        return _apply_node_B_bc_core!(sim.grid, lev, node_B, sim.field_bc, nothing)
+    else
+        return _apply_node_B_bc_core!(sim.grid, lev, node_B, sim.field_bc, b0.node_B0[lev + 1])
+    end
 end
 
 @doc raw"""

@@ -60,6 +60,49 @@ mutable struct HybridSimulation <: AbstractTimedObject
     timer::TimerOutput
 end
 
+function _add_regional_dissipation_mf!(
+        eta_mf::AMReX.JlMultiFab, etah_mf::AMReX.JlMultiFab,
+        plo::NTuple{3, Float64}, dx::NTuple{3, Float64}, is_fake_2d::Bool,
+        shape::S, eta::Float64, eta_hyper::Float64,
+    ) where {S}
+    AMReX.each_fab(eta_mf) do mfi, _, arr_eta
+        arr_etah = AMReX.array4(etah_mf, mfi)
+        frx, fry, frz = axes(arr_eta)[1:3]
+        @inbounds for k in frz, j in fry, i in frx
+            xn = plo[1] + i * dx[1]
+            yn = plo[2] + j * dx[2]
+            zn = is_fake_2d ? 0.0 : (plo[3] + k * dx[3])
+            if contains_point(shape, xn, yn, zn)
+                arr_eta[i, j, k, 1] += eta
+                arr_etah[i, j, k, 1] += eta_hyper
+            end
+        end
+    end
+    return nothing
+end
+
+function _populate_regional_dissipation!(
+        node_eta_map::Vector{AMReX.JlMultiFabAllocated},
+        node_eta_hyper_map::Vector{AMReX.JlMultiFabAllocated},
+        grid::PICGrid,
+        regional_dissipation::Vector{RegionalDissipation},
+    )
+    isempty(regional_dissipation) && return nothing
+    for lev in 0:(n_levels(grid) - 1)
+        plo = prob_lo(grid, lev)
+        dx = cell_size(grid, lev)
+        eta_mf = node_eta_map[lev + 1]
+        etah_mf = node_eta_hyper_map[lev + 1]
+        for rd in regional_dissipation
+            _add_regional_dissipation_mf!(
+                eta_mf, etah_mf, plo, dx, grid.is_fake_2d,
+                rd.shape, rd.eta, rd.eta_hyper,
+            )
+        end
+    end
+    return nothing
+end
+
 function HybridSimulation(
         grid::PICGrid,
         species_cfgs::Vector{SpeciesConfig};
@@ -99,27 +142,7 @@ function HybridSimulation(
     center_Pe_Te = [allocate_cell_mf(grid, l, 1) for l in 0:(nlev - 1)]
     center_Pe_rho = [allocate_cell_mf(grid, l, 1) for l in 0:(nlev - 1)]
 
-    if !isempty(solver_cfg.regional_dissipation)
-        for lev in 0:(nlev - 1)
-            plo = prob_lo(grid, lev)
-            dx = cell_size(grid, lev)
-            AMReX.each_fab(node_eta_map[lev + 1]) do mfi, vbx, arr_eta
-                arr_etah = AMReX.array4(node_eta_hyper_map[lev + 1], mfi)
-                frx, fry, frz = axes(arr_eta)[1:3]
-                @inbounds for k in frz, j in fry, i in frx
-                    xn = plo[1] + i * dx[1]
-                    yn = plo[2] + j * dx[2]
-                    zn = grid.is_fake_2d ? 0.0 : (plo[3] + k * dx[3])
-                    for rd in solver_cfg.regional_dissipation
-                        if contains_point(rd.shape, xn, yn, zn)
-                            arr_eta[i, j, k, 1] += rd.eta
-                            arr_etah[i, j, k, 1] += rd.eta_hyper
-                        end
-                    end
-                end
-            end
-        end
-    end
+    _populate_regional_dissipation!(node_eta_map, node_eta_hyper_map, grid, solver_cfg.regional_dissipation)
 
     node_plasma = [
         [allocate_node_mf(grid, l, nMoments) for l in 0:(nlev - 1)]
@@ -144,6 +167,60 @@ function HybridSimulation(
         zeros(Float64, nspec), 0.0, 0.0, 0,
         TimerOutput("LingXiaoPIC Hybrid-PIC")
     )
+end
+
+"""
+    reallocate_fields!(sim::HybridSimulation) -> HybridSimulation
+
+Reallocate all per-level `MultiFab` field, scratch, dissipation-map, moment, and optional
+intrinsic `b0` buffers on `sim` to match the current `sim.grid` AMR hierarchy.
+"""
+function LingXiaoBase.reallocate_fields!(sim::HybridSimulation)
+    grid = sim.grid
+    nlev = n_levels(grid)
+    nspec = length(sim.species)
+    cfg = sim.solver_cfg
+
+    sim.center_B = [allocate_cell_mf(grid, l, 3) for l in 0:(nlev - 1)]
+    sim.node_B = [allocate_node_mf(grid, l, 3) for l in 0:(nlev - 1)]
+    sim.node_E = [allocate_node_mf(grid, l, 3) for l in 0:(nlev - 1)]
+    sim.node_J = [allocate_node_mf(grid, l, 3) for l in 0:(nlev - 1)]
+    sim.node_E_ambi = [allocate_node_mf(grid, l, 3) for l in 0:(nlev - 1)]
+    sim.center_Pe = [allocate_cell_mf(grid, l, 1) for l in 0:(nlev - 1)]
+    sim.center_Pe_state = [allocate_cell_mf(grid, l, 1) for l in 0:(nlev - 1)]
+    sim.node_rho_temp = [allocate_node_mf(grid, l, 1) for l in 0:(nlev - 1)]
+
+    sim.center_B_stage = [allocate_cell_mf(grid, l, 3) for l in 0:(nlev - 1)]
+    sim.center_B_start = [allocate_cell_mf(grid, l, 3) for l in 0:(nlev - 1)]
+    sim.center_B_star = [allocate_cell_mf(grid, l, 3) for l in 0:(nlev - 1)]
+    sim.node_E_stage = [allocate_node_mf(grid, l, 3) for l in 0:(nlev - 1)]
+    sim.node_B_stage = [allocate_node_mf(grid, l, 3) for l in 0:(nlev - 1)]
+    sim.k_stages = [ntuple(_ -> allocate_cell_mf(grid, l, 3), 4) for l in 0:(nlev - 1)]
+    sim.center_lap_B = [allocate_cell_mf(grid, l, 3) for l in 0:(nlev - 1)]
+    sim.node_hyper_E = [allocate_node_mf(grid, l, 3) for l in 0:(nlev - 1)]
+    sim.smooth_scratch = [allocate_node_mf(grid, l, nMoments) for l in 0:(nlev - 1)]
+    sim.center_hyp_phi = [allocate_cell_mf(grid, l, 1) for l in 0:(nlev - 1)]
+    sim.center_div_B = [allocate_cell_mf(grid, l, 1) for l in 0:(nlev - 1)]
+    sim.node_eta_map = [allocate_node_mf(grid, l, 1; init_val = cfg.eta_resistivity) for l in 0:(nlev - 1)]
+    sim.node_eta_hyper_map = [allocate_node_mf(grid, l, 1; init_val = cfg.eta_hyper) for l in 0:(nlev - 1)]
+    sim.node_ue = [allocate_node_mf(grid, l, 3) for l in 0:(nlev - 1)]
+    sim.center_Pe_Te = [allocate_cell_mf(grid, l, 1) for l in 0:(nlev - 1)]
+    sim.center_Pe_rho = [allocate_cell_mf(grid, l, 1) for l in 0:(nlev - 1)]
+
+    _populate_regional_dissipation!(sim.node_eta_map, sim.node_eta_hyper_map, grid, cfg.regional_dissipation)
+
+    sim.node_plasma = [
+        [allocate_node_mf(grid, l, nMoments) for l in 0:(nlev - 1)]
+            for _ in 1:(nspec + 1)
+    ]
+    sim.node_plasma_prev = [
+        [allocate_node_mf(grid, l, nHybridMomentsComps) for l in 0:(nlev - 1)]
+            for _ in 1:(nspec + 1)
+    ]
+    if sim.b0 !== nothing
+        sim.b0 = IntrinsicB0Fields(grid, sim.b0.field)
+    end
+    return sim
 end
 
 """
@@ -196,7 +273,7 @@ function init_hybrid_fields!(
         end
         apply_center_B_bc!(grid, lev, cB, sim.field_bc)
         average_center_to_node!(cB, sim.node_B[lev + 1]; is_fake_2d = grid.is_fake_2d)
-        apply_node_B_bc!(grid, lev, sim.node_B[lev + 1], sim.field_bc; b0 = sim.b0)
+        _apply_sim_node_B_bc!(sim, lev, sim.node_B[lev + 1])
     end
 
     # Deposit initial particle moments and seed previous-step moments
@@ -282,6 +359,12 @@ function sum_all_species_moments!(sim::HybridSimulation)
     return sim.total_plasma_energy
 end
 
+"""
+    save_current_moments_to_prev!(sim::HybridSimulation)
+
+Copy the current total deposited ion moments `sim.node_plasma[end]` into
+`sim.node_plasma_prev[end]` across all AMR levels and refresh ghost cells.
+"""
 function save_current_moments_to_prev!(sim::HybridSimulation)
     nspec = length(sim.species)
     itot = nspec + 1
@@ -299,6 +382,12 @@ function save_current_moments_to_prev!(sim::HybridSimulation)
     return nothing
 end
 
+"""
+    init_electron_pressure!(sim::HybridSimulation)
+
+Initialize `sim.center_Pe_state` from total ion density `sim.node_plasma[end]` via
+`polytropic_closure` and apply zero-gradient boundary conditions across all AMR levels.
+"""
 function init_electron_pressure!(sim::HybridSimulation)
     grid = sim.grid
     cfg = sim.solver_cfg
@@ -415,7 +504,7 @@ function assemble_ohm_E!(
     # 2. Node-centered B = average_center_to_node(B_in)
     nB = sim.node_B_stage[lev + 1]
     average_center_to_node!(B_in, nB; is_fake_2d = is_fake_2d)
-    apply_node_B_bc!(grid, lev, nB, sim.field_bc; b0 = sim.b0)
+    _apply_sim_node_B_bc!(sim, lev, nB)
     # Lorentz-force terms (u x B, J x B) use the total field B1 + B0
     if sim.b0 !== nothing
         AMReX.plus!(nB, sim.b0.node_B0[lev + 1], 0, 0, 3, Int(AMReX.n_grow(nB)))
@@ -755,7 +844,7 @@ function update_B_hybrid!(sim::HybridSimulation, dt::Float64)
     # Sync node_B and assemble E^{n+1}
     for lev in 0:(nlev - 1)
         average_center_to_node!(sim.center_B[lev + 1], sim.node_B[lev + 1]; is_fake_2d = grid.is_fake_2d)
-        apply_node_B_bc!(grid, lev, sim.node_B[lev + 1], sim.field_bc; b0 = sim.b0)
+        _apply_sim_node_B_bc!(sim, lev, sim.node_B[lev + 1])
         assemble_ohm_E!(sim, sim.center_B[lev + 1], sim.node_E[lev + 1], lev, 1.0, true)
 
         if cfg.smooth_E && cfg.n_smooth_E > 0
@@ -840,7 +929,7 @@ function step_hybrid!(sim::HybridSimulation, dt::Float64)
                     0, 3, Int(AMReX.n_grow(sim.center_B[lev + 1]))
                 )
                 average_center_to_node!(sim.center_B[lev + 1], sim.node_B[lev + 1]; is_fake_2d = grid.is_fake_2d)
-                apply_node_B_bc!(grid, lev, sim.node_B[lev + 1], sim.field_bc; b0 = sim.b0)
+                _apply_sim_node_B_bc!(sim, lev, sim.node_B[lev + 1])
             end
 
             # 5. Restore particles to t^n and execute corrector push with midpoint fields

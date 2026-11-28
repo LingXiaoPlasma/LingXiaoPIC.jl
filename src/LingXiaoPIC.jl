@@ -47,8 +47,8 @@ using LingXiaoBase: AbstractAMReXGrid, AbstractGeoShape, AbstractPlasmaUnits, Ab
     AbstractUnitSystem, Bit, BoxShape, LingXiaoBase, NormalizedUnits, ParaboloidShape, PhysicalUnits,
     PlanetaryUnits, QUANTITY_KINDS, ShellShape, SphereShape, cell_volume, code_speed_of_light,
     contains_point, inv_cell_volume, register_refine_shape!, si2no_factors, to_code, to_physical
-import LingXiaoBase: is_fake_1d, is_fake_2d, mark_refined_cells!, rebuild_status_masks!,
-    update_cell_status!, update_node_status!
+import LingXiaoBase: is_fake_1d, is_fake_2d, mark_refined_cells!, reallocate_fields!,
+    rebuild_status_masks!, update_cell_status!, update_node_status!
 using LingXiaoIO: LingXiaoIO, read_crustal_coefficients
 using PlasmaPopulations: C_SI, E_SI, EPS0_SI, KB_SI, ME_SI, MP_SI, MU0_SI
 using TimerOutputs: TimerOutputs, TimerOutput, @timeit, get_timer, print_timer, reset_timer!
@@ -132,7 +132,8 @@ export init_particles_maxwellian!, save_particles_for_pc!, restore_particles_fro
 export deposit_esirkepov!, push_particles!, update_position_to_half_stage!
 export sum_moments!, convert_to_fluid_moments!
 
-export HybridSimulation, polytropic_closure, init_hybrid_fields!
+export HybridSimulation, polytropic_closure, init_hybrid_fields!, init_electron_pressure!,
+    save_current_moments_to_prev!, reallocate_fields!
 export sum_all_species_moments!, compute_ambipolar_E!, assemble_ohm_E!
 export update_Pe_hybrid!, solve_hyp_divB!, calc_hybrid_dt_and_subcycle, calc_implicit_dt
 export update_B_hybrid!, step_hybrid!, calc_B_energy, calc_E_energy

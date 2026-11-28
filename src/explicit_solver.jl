@@ -123,7 +123,7 @@ end
 @inline function _sync_node_B!(sim, lev::Int)
     grid = sim.grid
     average_center_to_node!(sim.center_B[lev + 1], sim.node_B[lev + 1]; is_fake_2d = grid.is_fake_2d)
-    apply_node_B_bc!(grid, lev, sim.node_B[lev + 1], sim.field_bc; b0 = sim.b0)
+    _apply_sim_node_B_bc!(sim, lev, sim.node_B[lev + 1])
     return nothing
 end
 
@@ -345,4 +345,43 @@ function step_explicit_pic!(sim::ExplicitPICSimulation, dt::Float64)
         sim.step += 1
     end
     return nothing
+end
+
+"""
+    reallocate_fields!(sim::ExplicitPICSimulation) -> ExplicitPICSimulation
+
+Reallocate all per-level `MultiFab` field, predictor-corrector, scratch, moment, and
+optional intrinsic `b0` buffers on `sim` to match the current `sim.grid` AMR hierarchy.
+"""
+function LingXiaoBase.reallocate_fields!(sim::ExplicitPICSimulation)
+    grid = sim.grid
+    nlev = n_levels(grid)
+    nspec = length(sim.species)
+    cmf(n) = [allocate_cell_mf(grid, l, n) for l in 0:(nlev - 1)]
+    nmf(n) = [allocate_node_mf(grid, l, n) for l in 0:(nlev - 1)]
+
+    sim.center_B = cmf(3)
+    sim.node_B = nmf(3)
+    sim.node_E = nmf(3)
+    sim.node_J = nmf(3)
+    sim.center_B_n = cmf(3)
+    sim.node_B_n = nmf(3)
+    sim.node_E_n = nmf(3)
+    sim.center_curl_E = cmf(3)
+    sim.node_curl_B = nmf(3)
+    sim.smooth_scratch3 = nmf(3)
+    sim.node_net_charge = nmf(1)
+    sim.node_plasma = [nmf(nMoments) for _ in 1:(nspec + 1)]
+    if sim.b0 !== nothing
+        sim.b0 = IntrinsicB0Fields(grid, sim.b0.field)
+    end
+    return sim
+end
+
+function apply_node_B_bc!(
+        sim::Union{HybridSimulation, ImplicitPICSimulation, ExplicitPICSimulation},
+        lev::Int,
+        node_B::AMReX.JlMultiFab = sim.node_B[lev + 1],
+    )
+    return _apply_sim_node_B_bc!(sim, lev, node_B)
 end

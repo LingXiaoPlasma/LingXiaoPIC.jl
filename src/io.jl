@@ -703,7 +703,7 @@ function load_checkpoint!(sim::AbstractSimulation, dir::AbstractString)
         AMReX.vismf_read!(sim.node_E[lev + 1], joinpath(ldir, "node_E"))
         AMReX.vismf_read!(sim.node_B[lev + 1], joinpath(ldir, "node_B"))
         apply_center_B_bc!(sim.grid, lev, sim.center_B[lev + 1], sim.field_bc)
-        apply_node_B_bc!(sim.grid, lev, sim.node_B[lev + 1], sim.field_bc; b0 = sim.b0)
+        _apply_sim_node_B_bc!(sim, lev, sim.node_B[lev + 1])
         apply_node_E_bc!(sim.grid, lev, sim.node_E[lev + 1], sim.field_bc)
         if sim isa HybridSimulation
             AMReX.vismf_read!(sim.center_Pe_state[lev + 1], joinpath(ldir, "center_Pe_state"))
