@@ -123,7 +123,7 @@ end
 @inline function _sync_node_B!(sim, lev::Int)
     grid = sim.grid
     average_center_to_node!(sim.center_B[lev + 1], sim.node_B[lev + 1]; is_fake_2d = grid.is_fake_2d)
-    _apply_sim_node_B_bc!(sim, lev, sim.node_B[lev + 1])
+    _apply_sim_node_B_bc!(sim, lev, sim.node_B[lev + 1]; clamp_lev_boundary = (lev == 0))
     return nothing
 end
 
@@ -255,10 +255,14 @@ Advance the fields over `dt` with `n_subcycle` explicit Maxwell leapfrog substep
 2. $\mathbf E \mathrel{+}= \Delta t_s\,(\nabla\times\mathbf B - 4\pi\mathbf J)$,
 3. $\mathbf B \mathrel{-}= \tfrac12\Delta t_s\,\nabla\times\mathbf E$.
 """
-function update_EB_explicit_leapfrog!(sim::ExplicitPICSimulation, dt::Float64)
+function update_EB_explicit_leapfrog!(
+        sim::ExplicitPICSimulation, dt::Float64;
+        boundary_pin_cb::F = nothing,
+    ) where {F}
     grid = sim.grid
     nsub = sim.solver_cfg.n_subcycle
     dts = dt / nsub
+    t0 = sim.time
     for lev in 0:(n_levels(grid) - 1)
         inv_dx = inv_cell_size(grid, lev)
         cB = sim.center_B[lev + 1]
@@ -266,19 +270,29 @@ function update_EB_explicit_leapfrog!(sim::ExplicitPICSimulation, dt::Float64)
         cCurlE = sim.center_curl_E[lev + 1]
         nCurlB = sim.node_curl_B[lev + 1]
         J = sim.node_J[lev + 1]
-        for _ in 1:nsub
+        clamp_dom = (lev == 0)
+        for sub in 1:nsub
             curl_node_to_center!(nE, cCurlE, inv_dx; is_fake_2d = grid.is_fake_2d)
             AMReX.saxpy!(cB, -0.5 * dts, cCurlE, 0, 0, 3, 0)
-            apply_center_B_bc!(grid, lev, cB, sim.field_bc)
+            apply_center_B_bc!(grid, lev, cB, sim.field_bc; clamp_lev_boundary = clamp_dom)
+            if boundary_pin_cb !== nothing
+                boundary_pin_cb(sim, cB, lev, t0 + (sub - 0.5) * dts, :B)
+            end
 
             curl_center_to_node!(cB, nCurlB, inv_dx; is_fake_2d = grid.is_fake_2d)
             AMReX.saxpy!(nE, dts, nCurlB, 0, 0, 3, 0)
             AMReX.saxpy!(nE, -4π * dts, J, 0, 0, 3, 0)
-            apply_node_E_bc!(grid, lev, nE, sim.field_bc)
+            apply_node_E_bc!(grid, lev, nE, sim.field_bc; clamp_lev_boundary = clamp_dom)
+            if boundary_pin_cb !== nothing
+                boundary_pin_cb(sim, nE, lev, t0 + sub * dts, :E)
+            end
 
             curl_node_to_center!(nE, cCurlE, inv_dx; is_fake_2d = grid.is_fake_2d)
             AMReX.saxpy!(cB, -0.5 * dts, cCurlE, 0, 0, 3, 0)
-            apply_center_B_bc!(grid, lev, cB, sim.field_bc)
+            apply_center_B_bc!(grid, lev, cB, sim.field_bc; clamp_lev_boundary = clamp_dom)
+            if boundary_pin_cb !== nothing
+                boundary_pin_cb(sim, cB, lev, t0 + sub * dts, :B)
+            end
         end
         _sync_node_B!(sim, lev)
         AMReX.fill_boundary!(nE, geometry(grid, lev))
@@ -312,7 +326,10 @@ end
 One explicit full-PIC step (leapfrog or 2nd-order predictor-corrector, see
 [`ExplicitSolverConfig`](@ref)), followed by a moment/energy refresh.
 """
-function step_explicit_pic!(sim::ExplicitPICSimulation, dt::Float64)
+function step_explicit_pic!(
+        sim::ExplicitPICSimulation, dt::Float64;
+        boundary_pin_cb::F = nothing,
+    ) where {F}
     @timeit sim.timer "step_explicit_pic!" begin
         if sim.solver_cfg.use_predictor_corrector
             # Predictor: trial current at t^n without moving particles
@@ -321,7 +338,7 @@ function step_explicit_pic!(sim::ExplicitPICSimulation, dt::Float64)
             _copy_fields!(sim.node_E_n, sim.node_E)
             @timeit sim.timer "predictor" begin
                 push_and_deposit_explicit!(sim, dt; trial_only = true)
-                update_EB_explicit_leapfrog!(sim, dt)
+                update_EB_explicit_leapfrog!(sim, dt; boundary_pin_cb = boundary_pin_cb)
             end
             # Time-centred fields: (X^n + X*) / 2, stored in node_E / node_B
             for lev in eachindex(sim.node_E)
@@ -334,11 +351,11 @@ function step_explicit_pic!(sim::ExplicitPICSimulation, dt::Float64)
                 _copy_fields!(sim.center_B, sim.center_B_n)
                 _copy_fields!(sim.node_B, sim.node_B_n)
                 _copy_fields!(sim.node_E, sim.node_E_n)
-                update_EB_explicit_leapfrog!(sim, dt)
+                update_EB_explicit_leapfrog!(sim, dt; boundary_pin_cb = boundary_pin_cb)
             end
         else
             @timeit sim.timer "push_and_deposit" push_and_deposit_explicit!(sim, dt)
-            @timeit sim.timer "update_EB" update_EB_explicit_leapfrog!(sim, dt)
+            @timeit sim.timer "update_EB" update_EB_explicit_leapfrog!(sim, dt; boundary_pin_cb = boundary_pin_cb)
         end
         @timeit sim.timer "moments" sum_explicit_species_moments!(sim)
         sim.time += dt
@@ -381,7 +398,8 @@ end
 function apply_node_B_bc!(
         sim::Union{HybridSimulation, ImplicitPICSimulation, ExplicitPICSimulation},
         lev::Int,
-        node_B::AMReX.JlMultiFab = sim.node_B[lev + 1],
+        node_B::AMReX.JlMultiFab = sim.node_B[lev + 1];
+        clamp_lev_boundary::Bool = true,
     )
-    return _apply_sim_node_B_bc!(sim, lev, node_B)
+    return _apply_sim_node_B_bc!(sim, lev, node_B; clamp_lev_boundary = clamp_lev_boundary)
 end

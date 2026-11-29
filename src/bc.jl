@@ -195,14 +195,15 @@ function apply_center_B_bc!(
         grid::PICGrid, lev::Int, center_B::AMReX.JlMultiFab, bc::FieldBCConfig;
         time::Float64 = 0.0,
         wave_bc::Union{Nothing, WaveBoundaryManager} = nothing,
-        disc_bc::Union{Nothing, DiscontinuityBC} = nothing
+        disc_bc::Union{Nothing, DiscontinuityBC} = nothing,
+        clamp_lev_boundary::Bool = true,
     )
     geom = geometry(grid, lev)
     AMReX.fill_boundary!(center_B, geom)
 
     if lev == 0 && !all(grid.config.is_periodic)
         _apply_center_B_outer_bc!(grid, geom, center_B, bc, time, wave_bc, disc_bc)
-    elseif lev > 0
+    elseif lev > 0 && clamp_lev_boundary
         _apply_lev_boundary_3c_bc!(center_B, grid.cell_status[lev + 1])
     end
 
@@ -307,14 +308,15 @@ end
 
 function _apply_node_B_bc_core!(
         grid::PICGrid, lev::Int, node_B::AMReX.JlMultiFab, bc::FieldBCConfig,
-        node_B0::Union{Nothing, AMReX.JlMultiFabAllocated},
+        node_B0::Union{Nothing, AMReX.JlMultiFabAllocated};
+        clamp_lev_boundary::Bool = true,
     )
     geom = geometry(grid, lev)
     AMReX.fill_boundary!(node_B, geom)
 
     if lev == 0 && !all(grid.config.is_periodic)
         _apply_node_B_outer_bc!(grid, geom, node_B, bc)
-    elseif lev > 0
+    elseif lev > 0 && clamp_lev_boundary
         _apply_lev_boundary_3c_bc!(node_B, grid.node_status[lev + 1])
     end
 
@@ -339,17 +341,18 @@ conducting-body magnetic boundary conditions to `node_B` at level `lev`.
 function apply_node_B_bc!(
         grid::PICGrid, lev::Int, node_B::AMReX.JlMultiFab, bc::FieldBCConfig;
         b0::Union{Nothing, IntrinsicB0Fields} = nothing,
+        clamp_lev_boundary::Bool = true,
     )
     node_B0 = b0 === nothing ? nothing : b0.node_B0[lev + 1]
-    return _apply_node_B_bc_core!(grid, lev, node_B, bc, node_B0)
+    return _apply_node_B_bc_core!(grid, lev, node_B, bc, node_B0; clamp_lev_boundary = clamp_lev_boundary)
 end
 
-@inline function _apply_sim_node_B_bc!(sim, lev::Int, node_B::AMReX.JlMultiFab)
+@inline function _apply_sim_node_B_bc!(sim, lev::Int, node_B::AMReX.JlMultiFab; clamp_lev_boundary::Bool = true)
     b0 = sim.b0
     if b0 === nothing
-        return _apply_node_B_bc_core!(sim.grid, lev, node_B, sim.field_bc, nothing)
+        return _apply_node_B_bc_core!(sim.grid, lev, node_B, sim.field_bc, nothing; clamp_lev_boundary = clamp_lev_boundary)
     else
-        return _apply_node_B_bc_core!(sim.grid, lev, node_B, sim.field_bc, b0.node_B0[lev + 1])
+        return _apply_node_B_bc_core!(sim.grid, lev, node_B, sim.field_bc, b0.node_B0[lev + 1]; clamp_lev_boundary = clamp_lev_boundary)
     end
 end
 
@@ -515,14 +518,15 @@ function apply_node_E_bc!(
         grid::PICGrid, lev::Int, node_E::AMReX.JlMultiFab, bc::FieldBCConfig;
         time::Float64 = 0.0,
         wave_bc::Union{Nothing, WaveBoundaryManager} = nothing,
-        disc_bc::Union{Nothing, DiscontinuityBC} = nothing
+        disc_bc::Union{Nothing, DiscontinuityBC} = nothing,
+        clamp_lev_boundary::Bool = true,
     )
     geom = geometry(grid, lev)
     AMReX.fill_boundary!(node_E, geom)
 
     if lev == 0 && !all(grid.config.is_periodic)
         _apply_node_E_outer_bc!(grid, geom, node_E, bc, time, wave_bc, disc_bc)
-    elseif lev > 0
+    elseif lev > 0 && clamp_lev_boundary
         _apply_lev_boundary_3c_bc!(node_E, grid.node_status[lev + 1])
     end
 

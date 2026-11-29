@@ -1125,10 +1125,12 @@ function push_particles!(
                 np == 0 && return
                 B_arr = AMReX.array4(B_mf, mfi)
                 j_arr = has_current ? AMReX.array4(current_mf[lev + 1], mfi) : E_arr
-                @inbounds push!(tiles, (
-                    E_arr, B_arr, j_arr, sv.idcpu, sv.px, sv.py, sv.pz,
-                    sv.real[iqp_], sv.real[iup_], sv.real[ivp_], sv.real[iwp_], np
-                ))
+                @inbounds push!(
+                    tiles, (
+                        E_arr, B_arr, j_arr, sv.idcpu, sv.px, sv.py, sv.pz,
+                        sv.real[iqp_], sv.real[iup_], sv.real[ivp_], sv.real[iwp_], np,
+                    )
+                )
             end
             if Threads.nthreads() > 1 && length(tiles) > 1
                 Threads.@threads :static for t in eachindex(tiles)
@@ -1372,10 +1374,12 @@ function sum_moments!(
                 np = sv.np
                 np == 0 && return
                 B_arr = AMReX.array4(B_mf, mfi)
-                @inbounds push!(tiles, (
-                    mom_arr, B_arr, sv.idcpu, sv.px, sv.py, sv.pz,
-                    sv.real[iqp_], sv.real[iup_], sv.real[ivp_], sv.real[iwp_], np
-                ))
+                @inbounds push!(
+                    tiles, (
+                        mom_arr, B_arr, sv.idcpu, sv.px, sv.py, sv.pz,
+                        sv.real[iqp_], sv.real[iup_], sv.real[ivp_], sv.real[iwp_], np,
+                    )
+                )
             end
             ntiles = length(tiles)
             if ntiles > 0
@@ -1438,4 +1442,230 @@ function convert_to_fluid_moments!(sp::PicParticles, mom_mf::AMReX.JlMultiFab)
         end
     end
     return nothing
+end
+
+"""
+    populate_cells_from_arrays!(sp::PicParticles, grid::PICGrid, rho_mfs, u_mfs, uth_mfs,
+                                cell_pred; weight_scale = 1.0, rng = Random.default_rng(),
+                                random_pos = false, redistribute = true) -> Int
+
+Seed Maxwellian particles for species `sp` inside unrefined, non-body cells satisfying
+`cell_pred(status)::Bool` using local cell-centered `rho_mfs`, `u_mfs`, and `uth_mfs`
+per-level `MultiFab`s. Respects `sp.config.ppc` and `sp.config.quiet_start`.
+"""
+function populate_cells_from_arrays!(
+        sp::PicParticles, grid::PICGrid,
+        rho_mfs::AbstractVector{<:AMReX.JlMultiFab},
+        u_mfs::AbstractVector{<:AMReX.JlMultiFab},
+        uth_mfs::AbstractVector{<:AMReX.JlMultiFab},
+        cell_pred::F;
+        weight_scale::Float64 = 1.0,
+        rng::AbstractRNG = Random.default_rng(),
+        random_pos::Bool = false,
+        redistribute::Bool = true,
+    ) where {F}
+    nlev = n_levels(grid)
+    ppc = sp.config.ppc
+    nx_p = ppc[1]
+    ny_p = ppc[2]
+    nz_p = grid.is_fake_2d ? 1 : ppc[3]
+    npcel = nx_p * ny_p * nz_p
+    npcel <= 0 && return 0
+
+    my_rank = Int(AMReX.mpi_rank())
+    abs_q_over_m = sp.config.is_neutral ? 1.0 : (abs(sp.charge) / sp.mass)
+    total_ref = Ref(0)
+
+    for lev in 0:(nlev - 1)
+        cs = grid.cell_status[lev + 1]
+        rho_mf = rho_mfs[lev + 1]
+        u_mf = u_mfs[lev + 1]
+        uth_mf = uth_mfs[lev + 1]
+        plo = prob_lo(grid, lev)
+        dx = cell_size(grid, lev)
+        vol = cell_volume(grid, lev)
+        vol_per_part = sp.qom_sign * abs_q_over_m * vol / npcel
+
+        AMReX.each_fab(cs) do mfi, vbx, status_arr
+            grid_idx = Int(AMReX.grid_index(mfi))
+            tile_idx = Int(AMReX.local_tile_index(mfi))
+            rx, ry, rz = AMReX.bounds(vbx)
+            rho_arr = AMReX.array4(rho_mf, mfi)
+            u_arr = AMReX.array4(u_mf, mfi)
+            uth_arr = AMReX.array4(uth_mf, mfi)
+
+            px_new = Float64[]
+            py_new = Float64[]
+            pz_new = Float64[]
+            qp_new = Float64[]
+            up_new = Float64[]
+            vp_new = Float64[]
+            wp_new = Float64[]
+            idcpu_new = UInt64[]
+            sup_new = Int32[]
+
+            for k in rz, j in ry, i in rx
+                st = status_arr[i, j, k, 1]
+                (!Bit.is_refined(st) && !Bit.is_body(st) && cell_pred(st)) || continue
+                rho_val = rho_arr[i, j, k, 1]
+                rho_val > 0.0 || continue
+                ub = (u_arr[i, j, k, 1], u_arr[i, j, k, 2], u_arr[i, j, k, 3])
+                uth = (uth_arr[i, j, k, 1], uth_arr[i, j, k, 2], uth_arr[i, j, k, 3])
+                qp = vol_per_part * rho_val * weight_scale
+                qp == 0.0 && continue
+
+                has_pair = false
+                ut_cached = (0.0, 0.0, 0.0)
+                pos_cached = (0.0, 0.0, 0.0)
+
+                for kk in 0:(nz_p - 1), jj in 0:(ny_p - 1), ii in 0:(nx_p - 1)
+                    fx = random_pos ? rand(rng) : 0.5
+                    fy = random_pos ? rand(rng) : 0.5
+                    fz = grid.is_fake_2d ? 0.5 : (random_pos ? rand(rng) : 0.5)
+
+                    xp = plo[1] + (i + (ii + fx) / nx_p) * dx[1]
+                    yp = plo[2] + (j + (jj + fy) / ny_p) * dx[2]
+                    zp = grid.is_fake_2d ? 0.0 : (plo[3] + (k + (kk + fz) / nz_p) * dx[3])
+
+                    if sp.config.quiet_start && !random_pos && (nx_p % 2 == 0)
+                        if !has_pair
+                            xp = plo[1] + (i + (ii + 1.0) / nx_p) * dx[1]
+                            pos_cached = (xp, yp, zp)
+                        else
+                            xp, yp, zp = pos_cached
+                        end
+                    end
+
+                    if sp.config.quiet_start
+                        if !has_pair
+                            ut_cached = (
+                                uth[1] * randn(rng),
+                                uth[2] * randn(rng),
+                                uth[3] * randn(rng),
+                            )
+                            ut = ut_cached
+                            has_pair = true
+                        else
+                            ut = (-ut_cached[1], -ut_cached[2], -ut_cached[3])
+                            has_pair = false
+                        end
+                    else
+                        ut = (
+                            uth[1] * randn(rng),
+                            uth[2] * randn(rng),
+                            uth[3] * randn(rng),
+                        )
+                    end
+
+                    push!(px_new, xp)
+                    push!(py_new, yp)
+                    push!(pz_new, zp)
+                    push!(qp_new, qp)
+                    push!(up_new, ub[1] + ut[1])
+                    push!(vp_new, ub[2] + ut[2])
+                    push!(wp_new, ub[3] + ut[3])
+                    push!(idcpu_new, AMReX.pack_idcpu(sp.next_id, my_rank))
+                    push!(sup_new, Int32(sp.species_id))
+                    sp.next_id += 1
+                end
+            end
+
+            n_add = length(idcpu_new)
+            if n_add > 0
+                old_np = Int(AMReX.tile_num_particles(sp.pc, Int32(lev), Int32(grid_idx), Int32(tile_idx)))
+                AMReX.resize_tile!(sp.pc, Int32(lev), Int32(grid_idx), Int32(tile_idx), old_np + n_add)
+
+                sv = AMReX.tile_soa_views(sp.pc, lev, grid_idx, tile_idx, Val(4), Val(1))
+                idv = sv.idcpu
+                pxv, pyv, pzv = sv.px, sv.py, sv.pz
+                qpv, upv, vpv, wpv = sv.real[1], sv.real[2], sv.real[3], sv.real[4]
+                supv = sv.int[1]
+
+                @inbounds for idx in 1:n_add
+                    dst = old_np + idx
+                    idv[dst] = idcpu_new[idx]
+                    pxv[dst] = px_new[idx]
+                    pyv[dst] = py_new[idx]
+                    pzv[dst] = pz_new[idx]
+                    qpv[dst] = qp_new[idx]
+                    upv[dst] = up_new[idx]
+                    vpv[dst] = vp_new[idx]
+                    wpv[dst] = wp_new[idx]
+                    supv[dst] = sup_new[idx]
+                end
+                total_ref[] += n_add
+            end
+        end
+    end
+
+    if redistribute
+        AMReX.redistribute!(sp.pc)
+    end
+    return total_ref[]
+end
+
+"""
+    prune_and_refresh_buffer_particles!(sp::PicParticles, grid::PICGrid, rho_mfs, u_mfs, uth_mfs;
+                                        prune_exterior = true, refresh_buffer = true,
+                                        weight_scale = 1.0, rng = Random.default_rng(),
+                                        random_pos = false) -> Int
+
+Invalidate particles that exited `is_kinetic_active | is_kinetic_buffer` (when `prune_exterior`)
+and/or reside in `is_kinetic_buffer && !is_kinetic_active` (when `refresh_buffer`), call
+`AMReX.redistribute!(sp.pc)` once, and resample buffer cells from `rho_mfs, u_mfs, uth_mfs`.
+"""
+function prune_and_refresh_buffer_particles!(
+        sp::PicParticles, grid::PICGrid,
+        rho_mfs::AbstractVector{<:AMReX.JlMultiFab},
+        u_mfs::AbstractVector{<:AMReX.JlMultiFab},
+        uth_mfs::AbstractVector{<:AMReX.JlMultiFab};
+        prune_exterior::Bool = true,
+        refresh_buffer::Bool = true,
+        weight_scale::Float64 = 1.0,
+        rng::AbstractRNG = Random.default_rng(),
+        random_pos::Bool = false,
+    )
+    if prune_exterior || refresh_buffer
+        nlev = n_levels(grid)
+        for lev in 0:(nlev - 1)
+            cs = grid.cell_status[lev + 1]
+            plo = prob_lo(grid, lev)
+            inv_dx = inv_cell_size(grid, lev)
+            AMReX.each_fab(cs) do mfi, vbx, status_arr
+                gidx = Int(AMReX.grid_index(mfi))
+                tidx = Int(AMReX.local_tile_index(mfi))
+                np = Int(AMReX.tile_num_particles(sp.pc, Int32(lev), Int32(gidx), Int32(tidx)))
+                np == 0 && return nothing
+                rx, ry, rz = AMReX.bounds(vbx)
+                sv = AMReX.tile_soa_views(sp.pc, lev, gidx, tidx, Val(4), Val(1))
+                idv = sv.idcpu
+                pxv, pyv, pzv = sv.px, sv.py, sv.pz
+                @inbounds for p in 1:np
+                    AMReX.is_valid_idcpu(idv[p]) || continue
+                    ic = clamp(floor(Int, (pxv[p] - plo[1]) * inv_dx[1]), first(rx), last(rx))
+                    jc = clamp(floor(Int, (pyv[p] - plo[2]) * inv_dx[2]), first(ry), last(ry))
+                    kc = grid.is_fake_2d ? first(rz) : clamp(floor(Int, (pzv[p] - plo[3]) * inv_dx[3]), first(rz), last(rz))
+                    st = status_arr[ic, jc, kc, 1]
+                    in_act = Bit.is_kinetic_active(st)
+                    in_buf = Bit.is_kinetic_buffer(st)
+                    drop = (prune_exterior && !(in_act || in_buf)) ||
+                        (refresh_buffer && in_buf && !in_act) ||
+                        Bit.is_refined(st) || Bit.is_body(st)
+                    if drop
+                        idv[p] = AMReX.make_invalid_idcpu(idv[p])
+                    end
+                end
+            end
+        end
+        AMReX.redistribute!(sp.pc)
+    end
+
+    if refresh_buffer
+        return populate_cells_from_arrays!(
+            sp, grid, rho_mfs, u_mfs, uth_mfs,
+            st -> Bit.is_kinetic_buffer(st) && !Bit.is_kinetic_active(st);
+            weight_scale = weight_scale, rng = rng, random_pos = random_pos, redistribute = true,
+        )
+    end
+    return 0
 end

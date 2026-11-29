@@ -112,7 +112,8 @@ export interpolate_node_vector_cic, deposit_node_vector_cic!, deposit_node_scala
 export PICGrid, finest_level, n_levels, geometry, box_array, node_box_array, dist_map
 export cell_size, inv_cell_size, prob_lo, prob_hi, cell_volume, inv_cell_volume
 export allocate_cell_mf, allocate_node_mf, allocate_cell_imf, allocate_node_imf
-export rebuild_status_masks!, update_cell_status!, update_node_status!, mark_refined_cells!
+export rebuild_status_masks!, update_cell_status!, update_node_status!, mark_refined_cells!,
+    mark_node_region_bits!
 
 export curl_center_to_node!, curl_node_to_center!
 export grad_center_to_node!, grad_node_to_center!
@@ -128,7 +129,8 @@ export iRho_, iUx_, iUy_, iUz_, iMx_, iMy_, iMz_
 export iPxx_, iPyy_, iPzz_, iPxy_, iPxz_, iPyz_, iPpar_, iPperp_, iNum_, iWeight_, nMoments, nHybridMomentsComps
 export iqp_, iup_, ivp_, iwp_, isupID_
 export PicParticles, boris_push_nonrelativistic, boris_push_relativistic
-export init_particles_maxwellian!, save_particles_for_pc!, restore_particles_from_pc!
+export init_particles_maxwellian!, populate_cells_from_arrays!, prune_and_refresh_buffer_particles!
+export save_particles_for_pc!, restore_particles_from_pc!
 export deposit_esirkepov!, push_particles!, update_position_to_half_stage!
 export sum_moments!, convert_to_fluid_moments!
 

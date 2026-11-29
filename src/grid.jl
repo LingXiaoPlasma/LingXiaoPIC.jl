@@ -162,3 +162,49 @@ function mark_refined_cells!(g::PICGrid)
     LingXiaoBase.mark_refined_cells!(g.cell_status, g; mark_neighbours = true)
     return nothing
 end
+
+"""
+    mark_node_region_bits!(grid::PICGrid, in_active_fn, in_buffer_fn)
+
+Evaluate `in_active_fn(x, y, z)` and `in_buffer_fn(x, y, z)` directly at each node
+coordinate of `grid.node_status[lev + 1]` across all AMR levels and update
+`Bit.iKineticActive_` / `Bit.iKineticBuffer_` (plus legacy `Bit.iPicActive_` /
+`Bit.iPicBuffer_`), then synchronize ghost nodes via `AMReX.fill_boundary!`.
+"""
+function mark_node_region_bits!(
+        g::PICGrid, in_active_fn::FA, in_buffer_fn::FB
+    ) where {FA, FB}
+    nlev = n_levels(g)
+    is_f2d = g.is_fake_2d
+    for lev in 0:(nlev - 1)
+        ns = g.node_status[lev + 1]
+        geom = geometry(g, lev)
+        plo = prob_lo(g, lev)
+        phi = prob_hi(g, lev)
+        dx = cell_size(g, lev)
+        z_mid = 0.5 * (plo[3] + phi[3])
+        AMReX.each_fab(ns) do _, vbx, arr
+            rx, ry, rz = AMReX.bounds(vbx)
+            @inbounds for k in rz, j in ry, i in rx
+                x = plo[1] + i * dx[1]
+                y = plo[2] + j * dx[2]
+                z = is_f2d ? z_mid : (plo[3] + k * dx[3])
+                st = arr[i, j, k, 1]
+                st = Bit.remove_kinetic_active(st)
+                st = Bit.remove_kinetic_buffer(st)
+                st = Bit.remove_pic_active(st)
+                st = Bit.remove_pic_buffer(st)
+                if in_active_fn(x, y, z)
+                    st = Bit.set_kinetic_active(st)
+                    st = Bit.set_pic_active(st)
+                elseif in_buffer_fn(x, y, z)
+                    st = Bit.set_kinetic_buffer(st)
+                    st = Bit.set_pic_buffer(st)
+                end
+                arr[i, j, k, 1] = st
+            end
+        end
+        AMReX.fill_boundary!(ns, geom)
+    end
+    return nothing
+end

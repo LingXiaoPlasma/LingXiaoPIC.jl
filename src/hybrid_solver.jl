@@ -420,7 +420,7 @@ function compute_ambipolar_E!(sim::HybridSimulation)
     grid = sim.grid
     nlev = n_levels(grid)
 
-    if cfg.electron_temperature <= 0.0
+    if cfg.electron_temperature <= 0.0 && !cfg.use_electron_pressure_eq
         for lev in 0:(nlev - 1)
             AMReX.set_val!(sim.node_E_ambi[lev + 1], 0.0)
         end
@@ -696,12 +696,16 @@ Assemble `node_E_stage` from `B_in` on all levels and compute `k_stages[lev+1][s
 """
 function faraday_stage_rhs!(
         sim::HybridSimulation, B_in::AbstractVector{<:AMReX.JlMultiFab},
-        stage_idx::Int, hstep::Float64, include_ambi::Bool
-    )
+        stage_idx::Int, hstep::Float64, include_ambi::Bool;
+        boundary_pin_cb::F = nothing, t_abs::Float64 = sim.time + hstep * 0.0,
+    ) where {F}
     grid = sim.grid
     nlev = n_levels(grid)
     for lev in 0:(nlev - 1)
         assemble_ohm_E!(sim, B_in[lev + 1], sim.node_E_stage[lev + 1], lev, hstep, include_ambi)
+        if boundary_pin_cb !== nothing
+            boundary_pin_cb(sim, sim.node_E_stage[lev + 1], lev, t_abs, :E)
+        end
     end
     for lev in 0:(nlev - 1)
         curl_node_to_center!(
@@ -715,12 +719,12 @@ function faraday_stage_rhs!(
 end
 
 """
-    update_B_hybrid!(sim::HybridSimulation, dt::Float64)
+    update_B_hybrid!(sim::HybridSimulation, dt::Float64; boundary_pin_cb = nothing)
 
 Advance cell-centered `center_B` over `[t^n, t^{n+1}]` using subcycled RK4 or SSPRK3
 Faraday integration `dB/dt = -curl(E_Ohm(B))`, update `node_B`, and assemble `node_E`.
 """
-function update_B_hybrid!(sim::HybridSimulation, dt::Float64)
+function update_B_hybrid!(sim::HybridSimulation, dt::Float64; boundary_pin_cb::F = nothing) where {F}
     if dt <= 0.0
         return nothing
     end
@@ -736,10 +740,13 @@ function update_B_hybrid!(sim::HybridSimulation, dt::Float64)
     sub_dt = dt / n_sub
     inv_sub = 1.0 / n_sub
     use_pc = cfg.use_predictor_corrector
-    ambi_in_stages = cfg.electron_temperature > 0.0
+    ambi_in_stages = cfg.electron_temperature > 0.0 || cfg.use_electron_pressure_eq
 
     for lev in 0:(nlev - 1)
         apply_center_B_bc!(grid, lev, sim.center_B[lev + 1], sim.field_bc; time = sim.time)
+        if boundary_pin_cb !== nothing
+            boundary_pin_cb(sim, sim.center_B[lev + 1], lev, sim.time, :B)
+        end
     end
 
     compute_ambipolar_E!(sim)
@@ -754,10 +761,14 @@ function update_B_hybrid!(sim::HybridSimulation, dt::Float64)
         if cfg.use_rk4
             c_stage = (0.5, 0.5, 1.0)
             h_stage = (h_start, h_half, h_half, h_end)
+            t_e_stage = (t_sub, t_sub + 0.5 * sub_dt, t_sub + 0.5 * sub_dt, t_sub + sub_dt)
 
             for s in 1:3
                 B_src = s == 1 ? sim.center_B : sim.center_B_stage
-                faraday_stage_rhs!(sim, B_src, s, h_stage[s], ambi_in_stages)
+                faraday_stage_rhs!(
+                    sim, B_src, s, h_stage[s], ambi_in_stages;
+                    boundary_pin_cb = boundary_pin_cb, t_abs = t_e_stage[s],
+                )
                 t_st = t_sub + c_stage[s] * sub_dt
                 for lev in 0:(nlev - 1)
                     AMReX.lincomb!(
@@ -767,11 +778,17 @@ function update_B_hybrid!(sim::HybridSimulation, dt::Float64)
                         0, 3, 0
                     )
                     apply_center_B_bc!(grid, lev, sim.center_B_stage[lev + 1], sim.field_bc; time = t_st)
+                    if boundary_pin_cb !== nothing
+                        boundary_pin_cb(sim, sim.center_B_stage[lev + 1], lev, t_st, :B)
+                    end
                 end
             end
 
             # Stage 4 and final RK4 combination
-            faraday_stage_rhs!(sim, sim.center_B_stage, 4, h_stage[4], ambi_in_stages)
+            faraday_stage_rhs!(
+                sim, sim.center_B_stage, 4, h_stage[4], ambi_in_stages;
+                boundary_pin_cb = boundary_pin_cb, t_abs = t_e_stage[4],
+            )
             dt_sixth = -sub_dt / 6.0
             dt_third = -sub_dt / 3.0
             t_end = t_sub + sub_dt
@@ -783,6 +800,9 @@ function update_B_hybrid!(sim::HybridSimulation, dt::Float64)
                 AMReX.saxpy!(cB, dt_third, ks[3], 0, 0, 3, 0)
                 AMReX.saxpy!(cB, dt_sixth, ks[4], 0, 0, 3, 0)
                 apply_center_B_bc!(grid, lev, cB, sim.field_bc; time = t_end)
+                if boundary_pin_cb !== nothing
+                    boundary_pin_cb(sim, cB, lev, t_end, :B)
+                end
             end
         else
             # 3-stage Shu-Osher SSPRK3
@@ -791,7 +811,10 @@ function update_B_hybrid!(sim::HybridSimulation, dt::Float64)
             end
 
             # Stage 1: B1 = B_n - sub_dt * curl(E(B_n))
-            faraday_stage_rhs!(sim, sim.center_B, 1, h_start, ambi_in_stages)
+            faraday_stage_rhs!(
+                sim, sim.center_B, 1, h_start, ambi_in_stages;
+                boundary_pin_cb = boundary_pin_cb, t_abs = t_sub,
+            )
             for lev in 0:(nlev - 1)
                 AMReX.lincomb!(
                     sim.center_B_stage[lev + 1],
@@ -800,10 +823,16 @@ function update_B_hybrid!(sim::HybridSimulation, dt::Float64)
                     0, 3, 0
                 )
                 apply_center_B_bc!(grid, lev, sim.center_B_stage[lev + 1], sim.field_bc; time = (t_sub + sub_dt))
+                if boundary_pin_cb !== nothing
+                    boundary_pin_cb(sim, sim.center_B_stage[lev + 1], lev, t_sub + sub_dt, :B)
+                end
             end
 
             # Stage 2: B2 = 3/4 B_n + 1/4 (B1 - sub_dt * curl(E(B1)))
-            faraday_stage_rhs!(sim, sim.center_B_stage, 2, h_end, ambi_in_stages)
+            faraday_stage_rhs!(
+                sim, sim.center_B_stage, 2, h_end, ambi_in_stages;
+                boundary_pin_cb = boundary_pin_cb, t_abs = t_sub + sub_dt,
+            )
             for lev in 0:(nlev - 1)
                 AMReX.lincomb!(
                     sim.center_B_stage[lev + 1],
@@ -813,10 +842,16 @@ function update_B_hybrid!(sim::HybridSimulation, dt::Float64)
                 )
                 AMReX.saxpy!(sim.center_B_stage[lev + 1], -0.25 * sub_dt, sim.k_stages[lev + 1][2], 0, 0, 3, 0)
                 apply_center_B_bc!(grid, lev, sim.center_B_stage[lev + 1], sim.field_bc; time = (t_sub + 0.5 * sub_dt))
+                if boundary_pin_cb !== nothing
+                    boundary_pin_cb(sim, sim.center_B_stage[lev + 1], lev, t_sub + 0.5 * sub_dt, :B)
+                end
             end
 
             # Stage 3: B^{n+1} = 1/3 B_n + 2/3 (B2 - sub_dt * curl(E(B2)))
-            faraday_stage_rhs!(sim, sim.center_B_stage, 3, h_half, ambi_in_stages)
+            faraday_stage_rhs!(
+                sim, sim.center_B_stage, 3, h_half, ambi_in_stages;
+                boundary_pin_cb = boundary_pin_cb, t_abs = t_sub + 0.5 * sub_dt,
+            )
             for lev in 0:(nlev - 1)
                 AMReX.lincomb!(
                     sim.center_B[lev + 1],
@@ -826,6 +861,9 @@ function update_B_hybrid!(sim::HybridSimulation, dt::Float64)
                 )
                 AMReX.saxpy!(sim.center_B[lev + 1], (-2.0 / 3.0) * sub_dt, sim.k_stages[lev + 1][3], 0, 0, 3, 0)
                 apply_center_B_bc!(grid, lev, sim.center_B[lev + 1], sim.field_bc; time = (t_sub + sub_dt))
+                if boundary_pin_cb !== nothing
+                    boundary_pin_cb(sim, sim.center_B[lev + 1], lev, t_sub + sub_dt, :B)
+                end
             end
         end
     end
@@ -833,6 +871,11 @@ function update_B_hybrid!(sim::HybridSimulation, dt::Float64)
     # Optional hyperbolic div(B) cleaning (Dedner auxiliary scalar phi_B)
     if cfg.use_hyperbolic_divB_cleaning
         solve_hyp_divB!(sim, dt)
+        if boundary_pin_cb !== nothing
+            for lev in 0:(nlev - 1)
+                boundary_pin_cb(sim, sim.center_B[lev + 1], lev, sim.time + dt, :B)
+            end
+        end
     end
 
     # Sync node_B and assemble E^{n+1}
@@ -840,6 +883,9 @@ function update_B_hybrid!(sim::HybridSimulation, dt::Float64)
         average_center_to_node!(sim.center_B[lev + 1], sim.node_B[lev + 1]; is_fake_2d = grid.is_fake_2d)
         _apply_sim_node_B_bc!(sim, lev, sim.node_B[lev + 1])
         assemble_ohm_E!(sim, sim.center_B[lev + 1], sim.node_E[lev + 1], lev, 1.0, true)
+        if boundary_pin_cb !== nothing
+            boundary_pin_cb(sim, sim.node_E[lev + 1], lev, sim.time + dt, :E)
+        end
 
         if cfg.smooth_E && cfg.n_smooth_E > 0
             geom = geometry(grid, lev)
@@ -850,18 +896,21 @@ function update_B_hybrid!(sim::HybridSimulation, dt::Float64)
                 )
             end
             apply_node_E_bc!(grid, lev, sim.node_E[lev + 1], sim.field_bc)
+            if boundary_pin_cb !== nothing
+                boundary_pin_cb(sim, sim.node_E[lev + 1], lev, sim.time + dt, :E)
+            end
         end
     end
     return nothing
 end
 
 """
-    step_hybrid!(sim::HybridSimulation, dt::Float64)
+    step_hybrid!(sim::HybridSimulation, dt::Float64; boundary_pin_cb = nothing)
 
 Execute a complete Hybrid-PIC timestep of size `dt` (supporting both standard leapfrog
 and predictor-corrector time integration).
 """
-function step_hybrid!(sim::HybridSimulation, dt::Float64)
+function step_hybrid!(sim::HybridSimulation, dt::Float64; boundary_pin_cb::F = nothing) where {F}
     @timeit sim.timer "step_hybrid!" begin
         grid = sim.grid
         cfg = sim.solver_cfg
@@ -880,11 +929,17 @@ function step_hybrid!(sim::HybridSimulation, dt::Float64)
             @timeit sim.timer "sum_all_species_moments!" begin
                 save_current_moments_to_prev!(sim)
                 sum_all_species_moments!(sim)
+                if boundary_pin_cb !== nothing
+                    itot = length(sim.species) + 1
+                    for lev in 0:(nlev - 1)
+                        boundary_pin_cb(sim, sim.node_plasma[itot][lev + 1], lev, sim.time + dt, :moments)
+                    end
+                end
             end
 
             # 3. Subcycle Faraday's law B^n -> B^{n+1} and assemble E^{n+1}
             @timeit sim.timer "update_B_hybrid!" begin
-                update_B_hybrid!(sim, dt)
+                update_B_hybrid!(sim, dt; boundary_pin_cb = boundary_pin_cb)
             end
         else
             # Predictor-Corrector Hybrid-PIC step:
@@ -905,11 +960,17 @@ function step_hybrid!(sim::HybridSimulation, dt::Float64)
             end
             @timeit sim.timer "sum_all_species_moments!" begin
                 sum_all_species_moments!(sim)
+                if boundary_pin_cb !== nothing
+                    itot = length(sim.species) + 1
+                    for lev in 0:(nlev - 1)
+                        boundary_pin_cb(sim, sim.node_plasma[itot][lev + 1], lev, sim.time + dt, :moments)
+                    end
+                end
             end
 
             # 3. Predictor field advance B^n -> B^*_{n+1} and E^*_{n+1}
             @timeit sim.timer "update_B_hybrid!" begin
-                update_B_hybrid!(sim, dt)
+                update_B_hybrid!(sim, dt; boundary_pin_cb = boundary_pin_cb)
             end
 
             # 4. Form midpoint fields E^{n+1/2} = 0.5*(E^n + E^*_{n+1}), B^{n+1/2} = 0.5*(B^n + B^*_{n+1})
@@ -924,6 +985,10 @@ function step_hybrid!(sim::HybridSimulation, dt::Float64)
                 )
                 average_center_to_node!(sim.center_B[lev + 1], sim.node_B[lev + 1]; is_fake_2d = grid.is_fake_2d)
                 _apply_sim_node_B_bc!(sim, lev, sim.node_B[lev + 1])
+                if boundary_pin_cb !== nothing
+                    boundary_pin_cb(sim, sim.center_B[lev + 1], lev, sim.time + 0.5 * dt, :B)
+                    boundary_pin_cb(sim, sim.node_E[lev + 1], lev, sim.time + 0.5 * dt, :E)
+                end
             end
 
             # 5. Restore particles to t^n and execute corrector push with midpoint fields
@@ -935,6 +1000,12 @@ function step_hybrid!(sim::HybridSimulation, dt::Float64)
             end
             @timeit sim.timer "sum_all_species_moments!" begin
                 sum_all_species_moments!(sim)
+                if boundary_pin_cb !== nothing
+                    itot = length(sim.species) + 1
+                    for lev in 0:(nlev - 1)
+                        boundary_pin_cb(sim, sim.node_plasma[itot][lev + 1], lev, sim.time + dt, :moments)
+                    end
+                end
             end
 
             # 6. Restore B^n and execute final Faraday advance B^n -> B^{n+1}
@@ -942,7 +1013,7 @@ function step_hybrid!(sim::HybridSimulation, dt::Float64)
                 AMReX.copy!(sim.center_B[lev + 1], sim.center_B_star[lev + 1], 0, 0, 3, Int(AMReX.n_grow(sim.center_B[lev + 1])))
             end
             @timeit sim.timer "update_B_hybrid!" begin
-                update_B_hybrid!(sim, dt)
+                update_B_hybrid!(sim, dt; boundary_pin_cb = boundary_pin_cb)
             end
         end
 
@@ -1295,7 +1366,10 @@ function calc_hybrid_dt_and_subcycle(sim::HybridSimulation; dt_override::Float64
                     rho_eff = max(rho, rho_min_ohm)
                     rho_eff < rho_min_fab && (rho_min_fab = rho_eff)
                     if !fixed_umax
-                        ux = arr_m[i, j, k, iUx_]; uy = arr_m[i, j, k, iUy_]; uz = arr_m[i, j, k, iUz_]
+                        inv_rho = 1.0 / rho
+                        ux = arr_m[i, j, k, iUx_] * inv_rho
+                        uy = arr_m[i, j, k, iUy_] * inv_rho
+                        uz = arr_m[i, j, k, iUz_] * inv_rho
                         vth = sqrt(max(0.0, (arr_m[i, j, k, iPxx_] + arr_m[i, j, k, iPyy_] + arr_m[i, j, k, iPzz_]) / (3.0 * rho)))
                         um = sqrt(ux * ux + uy * uy + uz * uz) + 3.0 * vth
                         um > u_fab && (u_fab = um)
@@ -1305,16 +1379,17 @@ function calc_hybrid_dt_and_subcycle(sim::HybridSimulation; dt_override::Float64
             rho_min_fab < rho_min_ref[] && (rho_min_ref[] = rho_min_fab)
             (!fixed_umax && u_fab > u_max_ref[]) && (u_max_ref[] = u_fab)
         end
-        u_max = u_max_ref[]
-        b_max = b_max_ref[]
-        rho_min_obs = rho_min_ref[]
+        u_max = AMReX.parallel_reduce_max_real(u_max_ref[])
+        b_max = AMReX.parallel_reduce_max_real(b_max_ref[])
+        rho_min_loc = isfinite(rho_min_ref[]) ? rho_min_ref[] : 1.0e300
+        rho_min_obs = AMReX.parallel_reduce_min_real(rho_min_loc)
 
         if u_max > 1.0e-12
             dt_macro = min(dt_macro, cfg.cfl * dx_min / u_max)
         end
 
         # 2. Whistler/Hall dispersion limit: ω_w ~ (π / dx)^2 * B / (4π ρ_eff)
-        if cfg.use_hall && b_max > 0.0 && isfinite(rho_min_obs)
+        if cfg.use_hall && b_max > 0.0 && rho_min_obs < 1.0e299
             k_nyq = π * inv_dx_max
             omega_w = (b_max / (fourPI * rho_min_obs)) * k_nyq * k_nyq
             if omega_w > 1.0e-12

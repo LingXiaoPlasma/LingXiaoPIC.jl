@@ -461,44 +461,35 @@ function sync_amr_fields!(
         )
     end
 
-    # 2. Coarse-to-fine prolongation and boundary fill from level 0 to finest level
+    # 2. Coarse-to-fine ghost prolongation (preserving fine interiors) and boundary fill
     for lev in 0:(nlev - 1)
-        apply_center_B_bc!(grid, lev, center_B[lev + 1], field_bc)
-        apply_node_B_bc!(grid, lev, node_B[lev + 1], field_bc)
-        apply_node_E_bc!(grid, lev, node_E[lev + 1], field_bc)
-
         if lev > 0
             clev = lev - 1
-            rx, ry, rz = Int32.(AMReX.ref_ratio_tuple(grid.amr, clev))
+            rr = Int32.(AMReX.ref_ratio_tuple(grid.amr, clev))
             cgeom = AMReX.geometry(grid, clev)
             fgeom = AMReX.geometry(grid, lev)
-            ng_c = Int32(AMReX.n_grow(center_B[lev + 1]))
-            ng_n = Int32(AMReX.n_grow(node_B[lev + 1]))
-            AMReX.interp_from_coarse_to_fine!(
+            AMReX.fill_patch_two_levels!(
+                center_B[lev + 1], 0.0,
                 center_B[lev], center_B[lev + 1],
-                Int32(0), Int32(3),
-                rx, ry, rz,
-                cgeom, fgeom,
-                Int32(AMReX.CellConservativeLinear), ng_c
+                0, 0, 3,
+                cgeom, fgeom, rr, AMReX.CellConservativeLinear,
             )
-            AMReX.interp_from_coarse_to_fine!(
+            AMReX.fill_patch_two_levels!(
+                node_B[lev + 1], 0.0,
                 node_B[lev], node_B[lev + 1],
-                Int32(0), Int32(3),
-                rx, ry, rz,
-                cgeom, fgeom,
-                Int32(AMReX.NodeBilinear), ng_n
+                0, 0, 3,
+                cgeom, fgeom, rr, AMReX.NodeBilinear,
             )
-            AMReX.interp_from_coarse_to_fine!(
+            AMReX.fill_patch_two_levels!(
+                node_E[lev + 1], 0.0,
                 node_E[lev], node_E[lev + 1],
-                Int32(0), Int32(3),
-                rx, ry, rz,
-                cgeom, fgeom,
-                Int32(AMReX.NodeBilinear), ng_n
+                0, 0, 3,
+                cgeom, fgeom, rr, AMReX.NodeBilinear,
             )
-            apply_center_B_bc!(grid, lev, center_B[lev + 1], field_bc)
-            apply_node_B_bc!(grid, lev, node_B[lev + 1], field_bc)
-            apply_node_E_bc!(grid, lev, node_E[lev + 1], field_bc)
         end
+        apply_center_B_bc!(grid, lev, center_B[lev + 1], field_bc; clamp_lev_boundary = (lev == 0))
+        apply_node_B_bc!(grid, lev, node_B[lev + 1], field_bc; clamp_lev_boundary = (lev == 0))
+        apply_node_E_bc!(grid, lev, node_E[lev + 1], field_bc; clamp_lev_boundary = (lev == 0))
     end
     return nothing
 end
