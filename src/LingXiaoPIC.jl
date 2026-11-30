@@ -52,7 +52,9 @@ using LingXiaoBase: AbstractAMReXGrid, AbstractGeoShape, AbstractPlasmaUnits, Ab
 import LingXiaoBase: is_fake_1d, is_fake_2d, mark_refined_cells!, reallocate_fields!,
     rebuild_status_masks!, update_cell_status!, update_node_status!
 using LingXiaoIO: LingXiaoIO, EventSchedule, next_event_time, read_crustal_coefficients
-using PlasmaPopulations: C_SI, E_SI, EPS0_SI, KB_SI, ME_SI, MP_SI, MU0_SI
+using MagnetostaticsCore: AbstractMagneticField
+using PlasmaPopulations: AbstractVDF, C_SI, E_SI, EPS0_SI, KB_SI, ME_SI, MP_SI, MU0_SI,
+    Oriented, Population
 using TimerOutputs: TimerOutputs, TimerOutput, @timeit, get_timer, print_timer, reset_timer!
 import FastInterpolations
 using PrecompileTools: @setup_workload, @compile_workload
@@ -132,7 +134,7 @@ export iRho_, iUx_, iUy_, iUz_, iMx_, iMy_, iMz_
 export iPxx_, iPyy_, iPzz_, iPxy_, iPxz_, iPyz_, iPpar_, iPperp_, iNum_, iWeight_, nMoments, nHybridMomentsComps
 export iqp_, iup_, ivp_, iwp_, isupID_
 export PicParticles, boris_push_nonrelativistic, boris_push_relativistic
-export init_particles_maxwellian!, populate_cells_from_arrays!, prune_and_refresh_buffer_particles!
+export init_particles_maxwellian!, init_particles_vdf!, populate_cells_from_arrays!, prune_and_refresh_buffer_particles!
 export save_particles_for_pc!, restore_particles_from_pc!
 export deposit_esirkepov!, push_particles!, update_position_to_half_stage!
 export sum_moments!, convert_to_fluid_moments!

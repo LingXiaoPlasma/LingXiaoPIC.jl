@@ -11,7 +11,7 @@
 Analytic dipole in code units: ``\\mathbf B = [3(\\mathbf m\\cdot\\hat{\\mathbf r})\\hat{\\mathbf r} - \\mathbf m]/r^3``,
 with `r` measured from `center`.
 """
-struct DipoleB0
+struct DipoleB0 <: AbstractMagneticField
     center::SVector{3, Float64}
     moment::SVector{3, Float64}
 end
@@ -25,7 +25,7 @@ folded into `coefC`/`coefD`, exactly like C++ `IntrinsicBField::rescale_coeffici
 Evaluation uses internal scratch arrays, so a single instance is not thread-safe (it is
 only evaluated once, when B0 is populated).
 """
-struct CrustalB0
+struct CrustalB0 <: AbstractMagneticField
     center::SVector{3, Float64}
     r_planet::Float64
     nmax::Int
@@ -57,17 +57,24 @@ function CrustalB0(center, r_planet::Float64, C::AbstractMatrix, D::AbstractMatr
 end
 
 """
-    IntrinsicBField(dipole=nothing, crustal=nothing)
+    IntrinsicBField(; dipole=nothing, crustal=nothing, extra=nothing)
 
-Static intrinsic field: sum of an optional [`DipoleB0`](@ref) and an optional
-[`CrustalB0`](@ref). Parametrized on the component types so every combination is
-type-stable.
+Static intrinsic field: sum of an optional [`DipoleB0`](@ref), an optional
+[`CrustalB0`](@ref), and an optional extra `MagnetostaticsCore.AbstractMagneticField`.
+Parametrized on the component types so every combination is type-stable.
 """
-struct IntrinsicBField{D <: Union{Nothing, DipoleB0}, C <: Union{Nothing, CrustalB0}}
+struct IntrinsicBField{
+        D <: Union{Nothing, DipoleB0},
+        C <: Union{Nothing, CrustalB0},
+        E <: Union{Nothing, AbstractMagneticField},
+    } <: AbstractMagneticField
     dipole::D
     crustal::C
+    extra::E
 end
-IntrinsicBField(; dipole = nothing, crustal = nothing) = IntrinsicBField(dipole, crustal)
+IntrinsicBField(dipole, crustal) = IntrinsicBField(dipole, crustal, nothing)
+IntrinsicBField(; dipole = nothing, crustal = nothing, extra = nothing) =
+    IntrinsicBField(dipole, crustal, extra)
 
 """
     eval_dipole_b(d::DipoleB0, x, y, z) -> SVector{3, Float64}
@@ -182,19 +189,28 @@ function eval_crustal_b(c::CrustalB0, x::Float64, y::Float64, z::Float64)
 end
 
 """
-    eval_b0(field::IntrinsicBField, x, y, z) -> SVector{3, Float64}
+    eval_b0(field::AbstractMagneticField, x, y, z) -> SVector{3, Float64}
 
 Total intrinsic field at a point (code units).
 """
-@inline eval_b0(f::IntrinsicBField{Nothing, Nothing}, x::Float64, y::Float64, z::Float64) =
-    zero(SVector{3, Float64})
-@inline eval_b0(f::IntrinsicBField{DipoleB0, Nothing}, x::Float64, y::Float64, z::Float64) =
-    eval_dipole_b(f.dipole, x, y, z)
-@inline eval_b0(f::IntrinsicBField{Nothing, CrustalB0}, x::Float64, y::Float64, z::Float64) =
-    eval_crustal_b(f.crustal, x, y, z)
-@inline eval_b0(f::IntrinsicBField{DipoleB0, CrustalB0}, x::Float64, y::Float64, z::Float64) =
-    eval_dipole_b(f.dipole, x, y, z) + eval_crustal_b(f.crustal, x, y, z)
+@inline function eval_b0(f::IntrinsicBField, x::Float64, y::Float64, z::Float64)
+    b = zero(SVector{3, Float64})
+    f.dipole !== nothing && (b += eval_dipole_b(f.dipole, x, y, z))
+    f.crustal !== nothing && (b += eval_crustal_b(f.crustal, x, y, z))
+    f.extra !== nothing && (b += SVector{3, Float64}(f.extra(x, y, z)))
+    return b
+end
+@inline eval_b0(f::AbstractMagneticField, x::Float64, y::Float64, z::Float64) =
+    SVector{3, Float64}(f(x, y, z))
 
+@inline (f::DipoleB0)(x::Real, y::Real, z::Real) =
+    eval_dipole_b(f, Float64(x), Float64(y), Float64(z))
+@inline (f::CrustalB0)(x::Real, y::Real, z::Real) =
+    eval_crustal_b(f, Float64(x), Float64(y), Float64(z))
+@inline (f::IntrinsicBField)(x::Real, y::Real, z::Real) =
+    eval_b0(f, Float64(x), Float64(y), Float64(z))
+
+_b0_center_z(::AbstractMagneticField) = 0.0
 _b0_center_z(f::IntrinsicBField) =
     f.dipole !== nothing ? f.dipole.center[3] : (f.crustal !== nothing ? f.crustal.center[3] : 0.0)
 
@@ -296,7 +312,7 @@ intrinsic_field(us::AbstractUnitSystem; dipole = nothing, crustal = nothing) =
 Per-level nodal and cell-centered B0 MultiFabs plus a scratch nodal total field
 `node_B_tot = node_B + node_B0` used by the particle pushers and the Lorentz-force terms.
 """
-struct IntrinsicB0Fields{F <: IntrinsicBField}
+struct IntrinsicB0Fields{F <: AbstractMagneticField}
     field::F
     node_B0::Vector{AMReX.JlMultiFabAllocated}
     center_B0::Vector{AMReX.JlMultiFabAllocated}
@@ -309,7 +325,7 @@ end
 Allocate and populate nodal/cell-centered B0 on every level (including ghost cells,
 evaluated analytically so no boundary exchange is needed).
 """
-function IntrinsicB0Fields(grid::PICGrid, field::IntrinsicBField)
+function IntrinsicB0Fields(grid::PICGrid, field::AbstractMagneticField)
     nlev = n_levels(grid)
     node_B0 = [allocate_node_mf(grid, l, 3) for l in 0:(nlev - 1)]
     center_B0 = [allocate_cell_mf(grid, l, 3) for l in 0:(nlev - 1)]

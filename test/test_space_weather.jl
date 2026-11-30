@@ -1,5 +1,8 @@
 using Exosphere
 using IonosphereElectrodynamics
+using MagnetostaticsCore: MagnetostaticsCore
+using PlasmaPopulations: BiMaxwellian, Oriented, Population, Proton
+using Random: MersenneTwister
 using StaticArrays
 
 @testset "M2C: General Exosphere Two-Way Reactions & BODY_IONOSPHERE (Hybrid & Implicit PIC)" begin
@@ -192,4 +195,86 @@ using StaticArrays
         @test max_ei > 0.0
         @test max_ebi < 1.0e-12
     end
+end
+
+@testset "M3A: MagnetostaticsCore IntrinsicB0 & PlasmaPopulations init_particles_vdf!" begin
+    if !AMReX.amrex_initialized()
+        AMReX.amrex_init(false)
+    end
+
+    dip_pic = DipoleB0(SVector(0.0, 0.0, 0.0), SVector(0.0, 0.0, -1.5))
+    dip_core = MagnetostaticsCore.Dipole(SVector(0.0, 0.0, -1.5); k = 1.0)
+    @test dip_pic isa MagnetostaticsCore.AbstractMagneticField
+    @test dip_pic(1.2, -0.4, 0.6) ≈ dip_core(1.2, -0.4, 0.6) atol = 1.0e-14
+
+    comp = IntrinsicBField(; dipole = dip_pic, extra = MagnetostaticsCore.UniformField(SVector(0.05, 0.0, 0.0)))
+    @test comp isa MagnetostaticsCore.AbstractMagneticField
+    @test eval_b0(comp, 1.2, -0.4, 0.6) ≈ dip_core(1.2, -0.4, 0.6) + SVector(0.05, 0.0, 0.0) atol = 1.0e-14
+
+    cfg = GridConfig(
+        n_cells = (4, 4, 4),
+        prob_lo = (-2.0, -2.0, -2.0),
+        prob_hi = (2.0, 2.0, 2.0),
+        is_periodic = (false, false, false),
+        max_grid_size = 4,
+    )
+    grid = PICGrid(cfg)
+    sp_cfg = SpeciesConfig(name = "H+", charge = 1.0, mass = 1.0, ppc = (4, 4, 4), density = 1.0)
+    sim = HybridSimulation(
+        grid, [sp_cfg];
+        solver_cfg = HybridSolverConfig(electron_temperature = 0.05),
+        intrinsic_field = dip_core,
+    )
+    init_hybrid_fields!(sim; B_fn = (x, y, z) -> (0.0, 0.0, 0.0))
+    init_particles_maxwellian!(sim.species[1], grid; rng = MersenneTwister(11))
+    step_hybrid!(sim, 0.01)
+    @test isfinite(calc_B0_energy(grid, sim.b0)) && calc_B0_energy(grid, sim.b0) > 0.0
+    @test isfinite(calc_B_energy(grid, sim.center_B))
+
+    function _collect_velocities(sp::PicParticles)
+        ux = Float64[]; uy = Float64[]; uz = Float64[]
+        for lev in 0:(n_levels(grid) - 1)
+            AMReX.each_fab(grid.cell_status[lev + 1]) do mfi, _, _
+                gidx = Int(AMReX.grid_index(mfi))
+                tidx = Int(AMReX.local_tile_index(mfi))
+                np = Int(AMReX.tile_num_particles(sp.pc, Int32(lev), Int32(gidx), Int32(tidx)))
+                np == 0 && return
+                sv = AMReX.tile_soa_views(sp.pc, lev, gidx, tidx, Val(4), Val(1))
+                append!(ux, sv.real[2][1:np])
+                append!(uy, sv.real[3][1:np])
+                append!(uz, sv.real[4][1:np])
+            end
+        end
+        return ux, uy, uz
+    end
+
+    # 1. BiMaxwellian (drift along z, anisotropic T_perp > T_para)
+    sp1 = PicParticles(grid, sp_cfg, 1)
+    vdf1 = BiMaxwellian(; vth_perp = 0.2, vth_para = 0.05, vd_para = 0.3)
+    n1 = init_particles_vdf!(sp1, grid, vdf1; rng = MersenneTwister(101))
+    @test n1 == 4^6
+    ux1, uy1, uz1 = _collect_velocities(sp1)
+    @test abs(sum(uz1) / length(uz1) - 0.3) < 0.01
+    var_x1 = sum(ux1 .^ 2) / length(ux1)
+    var_z1 = sum((uz1 .- 0.3) .^ 2) / length(uz1)
+    @test var_x1 > 8.0 * var_z1
+
+    # 2. Oriented BiMaxwellian (aligned with +y)
+    sp2 = PicParticles(grid, sp_cfg, 1)
+    vdf2 = Oriented(BiMaxwellian(; vth_perp = 0.2, vth_para = 0.04, vd_para = -0.2), SVector(0.0, 1.0, 0.0))
+    n2 = init_particles_vdf!(sp2, grid, vdf2; rng = MersenneTwister(102))
+    @test n2 == 4^6
+    ux2, uy2, uz2 = _collect_velocities(sp2)
+    @test abs(sum(uy2) / length(uy2) + 0.2) < 0.01
+    var_x2 = sum(ux2 .^ 2) / length(ux2)
+    var_y2 = sum((uy2 .+ 0.2) .^ 2) / length(uy2)
+    @test var_x2 > 10.0 * var_y2
+
+    # 3. Population with velocity_scale & callable spatial VDF
+    sp3 = PicParticles(grid, sp_cfg, 1)
+    pop = Population(Proton, BiMaxwellian(; vth_perp = 1.0e4, vth_para = 1.0e4, vd_para = 2.0e4); n = 1.0e6)
+    n3 = init_particles_vdf!(sp3, grid, (x, y, z) -> pop; velocity_scale = 1.0e-5, rng = MersenneTwister(103))
+    @test n3 == 4^6
+    _, _, uz3 = _collect_velocities(sp3)
+    @test abs(sum(uz3) / length(uz3) - 0.2) < 0.01
 end

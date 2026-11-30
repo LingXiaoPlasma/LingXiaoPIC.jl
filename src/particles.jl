@@ -165,40 +165,28 @@ Relativistic Boris velocity update (`c = 1` in normalized CGS units) matching `T
     return (unp1 * inv_gamma_final, vnp1 * inv_gamma_final, wnp1 * inv_gamma_final)
 end
 
-"""
-    init_particles_maxwellian!(sp::PicParticles, grid::PICGrid;
-                               density_fn=nothing, u_bulk_fn=nothing, u_th_fn=nothing,
-                               weight_mod_fn=nothing, rng=Random.default_rng(), random_pos::Bool=false)
+@inline _draw_vdf_velocity(rng::AbstractRNG, d::AbstractVDF) = SVector{3, Float64}(rand(rng, d))
+@inline _draw_vdf_velocity(rng::AbstractRNG, pop::Population) = SVector{3, Float64}(rand(rng, pop.vdf))
 
-Populate `sp` across all unrefined cells on all AMR levels.
-- `density_fn(x, y, z)` returns mass density `rho` (defaults to `sp.config.density`).
-- `u_bulk_fn(x, y, z)` returns `(ux, uy, uz)` (defaults to `sp.config.u_bulk`).
-- `u_th_fn(x, y, z)` returns `(uth_x, uth_y, uth_z)` (defaults to `sp.config.u_th`).
-- If `sp.config.quiet_start == true`, particles are initialized in opposite-thermal-velocity pairs
-  at identical sub-cell positions so initial net thermal momentum is identically zero.
-"""
-function init_particles_maxwellian!(
-        sp::PicParticles, grid::PICGrid;
-        density_fn::FD = nothing, u_bulk_fn::FU = nothing, u_th_fn::FT = nothing,
-        weight_mod_fn::FW = nothing, rng::AbstractRNG = Random.default_rng(),
-        random_pos::Bool = false
-    ) where {FD, FU, FT, FW}
+function _populate_particles_cells!(
+        sp::PicParticles, grid::PICGrid, sample_vel!::SV;
+        density_fn::FD = nothing, weight_mod_fn::FW = nothing,
+        rng::AbstractRNG = Random.default_rng(), random_pos::Bool = false,
+        allow_quiet_start::Bool = false
+    ) where {SV, FD, FW}
     nlev = n_levels(grid)
     ppc = sp.config.ppc
     nx_p = ppc[1]
     ny_p = ppc[2]
     nz_p = grid.is_fake_2d ? 1 : ppc[3]
     npcel = nx_p * ny_p * nz_p
-    if npcel <= 0
-        return 0
-    end
+    npcel <= 0 && return 0
 
     my_rank = Int(AMReX.mpi_rank())
     abs_q_over_m = sp.config.is_neutral ? 1.0 : (abs(sp.charge) / sp.mass)
     use_body = grid.config.use_body
     bcenter = grid.config.body_center
     brad2 = grid.config.body_radius^2
-
     total_ref = Ref(0)
 
     for lev in 0:(nlev - 1)
@@ -213,7 +201,6 @@ function init_particles_maxwellian!(
             tile_idx = Int(AMReX.local_tile_index(mfi))
             rx, ry, rz = AMReX.bounds(vbx)
 
-            # Count max possible particles in this FAB to preallocate vectors
             px_new = Float64[]
             py_new = Float64[]
             pz_new = Float64[]
@@ -225,17 +212,12 @@ function init_particles_maxwellian!(
             sup_new = Int32[]
 
             for k in rz, j in ry, i in rx
-                st = status_arr[i, j, k, 1]
-                if Bit.is_refined(st)
-                    continue
-                end
+                Bit.is_refined(status_arr[i, j, k, 1]) && continue
                 if use_body
                     xc = plo[1] + (i + 0.5) * dx[1]
                     yc = plo[2] + (j + 0.5) * dx[2]
                     zc = grid.is_fake_2d ? bcenter[3] : (plo[3] + (k + 0.5) * dx[3])
-                    if (xc - bcenter[1])^2 + (yc - bcenter[2])^2 + (zc - bcenter[3])^2 < brad2
-                        continue
-                    end
+                    (xc - bcenter[1])^2 + (yc - bcenter[2])^2 + (zc - bcenter[3])^2 < brad2 && continue
                 end
 
                 has_pair = false
@@ -256,7 +238,7 @@ function init_particles_maxwellian!(
                     y0 = plo[2] + (j + (jj + 0.5) / ny_p) * dx[2]
                     z0 = grid.is_fake_2d ? 0.0 : (plo[3] + (k + (kk + 0.5) / nz_p) * dx[3])
 
-                    if sp.config.quiet_start && !random_pos && (nx_p % 2 == 0)
+                    if allow_quiet_start && sp.config.quiet_start && !random_pos && (nx_p % 2 == 0)
                         if !has_pair
                             # Co-locate the quiet-start pair at the midpoint between ii and ii+1
                             xp = plo[1] + (i + (ii + 1.0) / nx_p) * dx[1]
@@ -269,48 +251,22 @@ function init_particles_maxwellian!(
                     end
 
                     rho_val = density_fn === nothing ? sp.config.density : density_fn(x0, y0, z0)
-                    if rho_val <= 0.0
-                        continue
-                    end
+                    rho_val <= 0.0 && continue
                     qp = vol_per_part * rho_val
                     if weight_mod_fn !== nothing
                         qp = weight_mod_fn(xp, yp, zp, qp)
                     end
-                    if qp == 0.0
-                        continue
-                    end
+                    qp == 0.0 && continue
 
-                    ub = u_bulk_fn === nothing ? sp.config.u_bulk : u_bulk_fn(xp, yp, zp)
-                    uth = u_th_fn === nothing ? sp.config.u_th : u_th_fn(xp, yp, zp)
-
-                    if sp.config.quiet_start
-                        if !has_pair
-                            ut_cached = (
-                                uth[1] * randn(rng),
-                                uth[2] * randn(rng),
-                                uth[3] * randn(rng),
-                            )
-                            ut = ut_cached
-                            has_pair = true
-                        else
-                            ut = (-ut_cached[1], -ut_cached[2], -ut_cached[3])
-                            has_pair = false
-                        end
-                    else
-                        ut = (
-                            uth[1] * randn(rng),
-                            uth[2] * randn(rng),
-                            uth[3] * randn(rng),
-                        )
-                    end
+                    vx, vy, vz, has_pair, ut_cached = sample_vel!(xp, yp, zp, has_pair, ut_cached, rng)
 
                     push!(px_new, xp)
                     push!(py_new, yp)
                     push!(pz_new, zp)
                     push!(qp_new, qp)
-                    push!(up_new, ub[1] + ut[1])
-                    push!(vp_new, ub[2] + ut[2])
-                    push!(wp_new, ub[3] + ut[3])
+                    push!(up_new, vx)
+                    push!(vp_new, vy)
+                    push!(wp_new, vz)
                     push!(idcpu_new, AMReX.pack_idcpu(sp.next_id, my_rank))
                     push!(sup_new, Int32(sp.species_id))
                     sp.next_id += 1
@@ -347,6 +303,83 @@ function init_particles_maxwellian!(
 
     AMReX.redistribute!(sp.pc)
     return total_ref[]
+end
+
+"""
+    init_particles_maxwellian!(sp::PicParticles, grid::PICGrid;
+                               density_fn=nothing, u_bulk_fn=nothing, u_th_fn=nothing,
+                               weight_mod_fn=nothing, rng=Random.default_rng(), random_pos::Bool=false)
+
+Populate `sp` across all unrefined cells on all AMR levels.
+- `density_fn(x, y, z)` returns mass density `rho` (defaults to `sp.config.density`).
+- `u_bulk_fn(x, y, z)` returns `(ux, uy, uz)` (defaults to `sp.config.u_bulk`).
+- `u_th_fn(x, y, z)` returns `(uth_x, uth_y, uth_z)` (defaults to `sp.config.u_th`).
+- If `sp.config.quiet_start == true`, particles are initialized in opposite-thermal-velocity pairs
+  at identical sub-cell positions so initial net thermal momentum is identically zero.
+"""
+function init_particles_maxwellian!(
+        sp::PicParticles, grid::PICGrid;
+        density_fn::FD = nothing, u_bulk_fn::FU = nothing, u_th_fn::FT = nothing,
+        weight_mod_fn::FW = nothing, rng::AbstractRNG = Random.default_rng(),
+        random_pos::Bool = false
+    ) where {FD, FU, FT, FW}
+    sample_vel! = (xp, yp, zp, has_pair, ut_cached, local_rng) -> begin
+        ub = u_bulk_fn === nothing ? sp.config.u_bulk : u_bulk_fn(xp, yp, zp)
+        uth = u_th_fn === nothing ? sp.config.u_th : u_th_fn(xp, yp, zp)
+        if sp.config.quiet_start
+            if !has_pair
+                ut = (uth[1] * randn(local_rng), uth[2] * randn(local_rng), uth[3] * randn(local_rng))
+                return (ub[1] + ut[1], ub[2] + ut[2], ub[3] + ut[3], true, ut)
+            else
+                ut = (-ut_cached[1], -ut_cached[2], -ut_cached[3])
+                return (ub[1] + ut[1], ub[2] + ut[2], ub[3] + ut[3], false, ut_cached)
+            end
+        end
+        ut = (uth[1] * randn(local_rng), uth[2] * randn(local_rng), uth[3] * randn(local_rng))
+        return (ub[1] + ut[1], ub[2] + ut[2], ub[3] + ut[3], has_pair, ut_cached)
+    end
+    return _populate_particles_cells!(
+        sp, grid, sample_vel!;
+        density_fn = density_fn, weight_mod_fn = weight_mod_fn,
+        rng = rng, random_pos = random_pos, allow_quiet_start = true,
+    )
+end
+
+"""
+    init_particles_vdf!(sp::PicParticles, grid::PICGrid, vdf;
+                        density_fn=nothing, u_bulk_fn=nothing, weight_mod_fn=nothing,
+                        velocity_scale::Float64=1.0, rng=Random.default_rng(), random_pos::Bool=false)
+
+Populate `sp` across all unrefined cells on all AMR levels by sampling velocities from a
+`PlasmaPopulations` distribution (`AbstractVDF`, `Oriented`, or `Population`), or a spatially
+varying callable `vdf(x, y, z)`. Drawn velocities are multiplied by `velocity_scale` and
+optionally shifted by `u_bulk_fn(xp, yp, zp)`.
+"""
+function init_particles_vdf!(
+        sp::PicParticles, grid::PICGrid, vdf;
+        density_fn::FD = nothing, u_bulk_fn::FU = nothing,
+        weight_mod_fn::FW = nothing, velocity_scale::Float64 = 1.0,
+        rng::AbstractRNG = Random.default_rng(), random_pos::Bool = false
+    ) where {FD, FU, FW}
+    sample_vel! = (xp, yp, zp, has_pair, ut_cached, local_rng) -> begin
+        local_vdf = vdf isa Function ? vdf(xp, yp, zp) : vdf
+        v = _draw_vdf_velocity(local_rng, local_vdf)
+        vx = velocity_scale * Float64(v[1])
+        vy = velocity_scale * Float64(v[2])
+        vz = velocity_scale * Float64(v[3])
+        if u_bulk_fn !== nothing
+            ub = u_bulk_fn(xp, yp, zp)
+            vx += ub[1]
+            vy += ub[2]
+            vz += ub[3]
+        end
+        return (vx, vy, vz, false, ut_cached)
+    end
+    return _populate_particles_cells!(
+        sp, grid, sample_vel!;
+        density_fn = density_fn, weight_mod_fn = weight_mod_fn,
+        rng = rng, random_pos = random_pos, allow_quiet_start = false,
+    )
 end
 
 """

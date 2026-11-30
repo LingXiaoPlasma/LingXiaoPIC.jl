@@ -112,7 +112,7 @@ function HybridSimulation(
         field_bc::FieldBCConfig = FieldBCConfig(),
         part_bc::ParticleBCConfig = ParticleBCConfig(),
         units::AbstractUnitSystem = NormalizedUnits(),
-        intrinsic_field::Union{Nothing, IntrinsicBField} = nothing,
+        intrinsic_field::Union{Nothing, AbstractMagneticField} = nothing,
         ionosphere = nothing,
     )
     nlev = n_levels(grid)

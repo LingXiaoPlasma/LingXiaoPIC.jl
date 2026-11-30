@@ -59,7 +59,7 @@ function ExplicitPICSimulation(
         field_bc::FieldBCConfig = FieldBCConfig(),
         part_bc::ParticleBCConfig = ParticleBCConfig(),
         units::AbstractUnitSystem = NormalizedUnits(),
-        intrinsic_field::Union{Nothing, IntrinsicBField} = nothing
+        intrinsic_field::Union{Nothing, AbstractMagneticField} = nothing
     )
     solver_cfg.n_subcycle >= 1 || throw(ArgumentError("ExplicitSolverConfig: n_subcycle must be >= 1"))
     nlev = n_levels(grid)
