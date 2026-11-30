@@ -83,6 +83,7 @@ include("physical_inputs.jl")
 include("initial_conditions.jl")
 include("exosphere.jl")
 include("reactions.jl")
+include("collisions.jl")
 include("ionosphere.jl")
 include("io.jl")
 include("diagnostics.jl")
@@ -94,13 +95,14 @@ const _PICTimed = Union{HybridSimulation, ImplicitPICSimulation, ExplicitPICSimu
 @inline TimerOutputs.print_timer(io::IO, obj::_PICTimed; kwargs...) = TimerOutputs.print_timer(io, obj.timer; kwargs...)
 
 export Bit
-export FieldBCType, BC_PERIODIC, BC_FIXED, BC_INFLOW, BC_OUTFLOW, BC_CONDUCTING, BC_WAVE, BC_ABSORB, BC_VACUUM
+export FieldBCType, BC_PERIODIC, BC_FIXED, BC_INFLOW, BC_OUTFLOW, BC_CONDUCTING, BC_WAVE, BC_ABSORB, BC_VACUUM, BC_SILVER_MULLER
 export ParticleBCType, PBC_PERIODIC, PBC_ABSORB, PBC_REFLECT, PBC_OPEN, PBC_INFLOW, PBC_OUTFLOW
 export BodyFieldBCType, BODY_NONE, BODY_INSULATING, BODY_LINETIED, BODY_CONDUCTING, BODY_IONOSPHERE
 export PrecondType, PRECOND_NONE, PRECOND_DIAG, PRECOND_BLOCK_JACOBI, PRECOND_DILU, PRECOND_MBILU, PRECOND_BILU
 export KrylovSolverType, SOLVER_GMRES, SOLVER_BICGSTAB
 export PusherType, PUSHER_BORIS, PUSHER_VAY, PUSHER_HIGUERA_CARY
-export FieldBCConfig, ParticleBCConfig, AbsorbLayerConfig, InflowSpeciesState, InflowBCConfig
+export FieldBCConfig, ParticleBCConfig, AbsorbLayerConfig, CPMLConfig, CPMLState
+export InflowSpeciesState, InflowBCConfig
 export RegionalDissipation, GridConfig, SpeciesConfig, HybridSolverConfig, ImplicitSolverConfig, SplitMergeConfig
 export WaveProfileType, WAVE_MONO, WAVE_PACKET, WAVE_SPECTRAL, WAVE_CUSTOM
 export WaveFieldType, WAVE_FIELD_B, WAVE_FIELD_E, WAVE_FIELD_V, WAVE_FIELD_N
@@ -109,7 +111,7 @@ export TurbulentInflow, eval_turbulent_inflow, WaveBoundaryManager, eval_wave_B,
 export DiscontinuityType, DISC_TD, DISC_RD, DISC_GENERAL
 export DiscontinuitySpeciesState, DiscontinuityBC, phase_distance, alpha_at
 export eval_disc_B, eval_disc_u_bulk, eval_disc_E, eval_disc_species
-export apply_absorbing_layer!, drifting_maxwellian_inward_flux, sample_drifting_maxwellian_flux
+export apply_absorbing_layer!, apply_silver_muller_bc!, apply_cpml_curl_E!, apply_cpml_curl_B!, drifting_maxwellian_inward_flux, sample_drifting_maxwellian_flux
 export inject_inflow_particles!, inject_open_particles!
 
 export AbstractGeoShape, BoxShape, SphereShape, ShellShape, ParaboloidShape, contains_point
@@ -192,6 +194,9 @@ export build_neutral_average, build_neutral_kinematics
 export ElectronImpact, Recombination, ChemistryReaction, SourceParticles, IonosphereEmission, ReactionSet
 export stiff_factor, set_source!, apply_particle_loss!, add_particles_source!
 export emission_shell_weights, emit_ionosphere_particles!, apply_reactions!, step_with_reactions!
+export CoulombCollisionConfig, apply_coulomb_collisions!
+export MCCProcessType, MCC_ELASTIC, MCC_EXCITATION, MCC_IONIZATION, MCC_CHARGE_EXCHANGE
+export MCCProcess, MCCBackground, apply_mcc_collisions!
 export PICIonosphereCoupler, extract_fac!, update_ionosphere!, apply_ionosphere_E_bc!
 export extract_level_grid_data, build_scalar_interpolant, VectorFieldInterpolant
 export build_vector_field_interpolant, field_jacobian, grad_field_magnitude, interpolate_along_line!

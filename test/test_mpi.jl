@@ -205,6 +205,56 @@ try
         @test isapprox(eb_max, eb_min; rtol = 1.0e-12)
     end
     AMReX.parallel_barrier()
+
+    # M3D.2: 2-Rank Binary Coulomb Collisions & MLMG divE_cleaning!
+    function _mpi_ke(sp_loc::PicParticles, g_loc::PICGrid)
+        ke_loc = 0.0
+        moq = sp_loc.mass / abs(sp_loc.charge)
+        for lev in 0:(n_levels(g_loc) - 1)
+            AMReX.each_particle_tile(sp_loc.pc, lev) do pti
+                np = Int(AMReX.num_particles(pti))
+                idv = AMReX.idcpu_vec(pti)
+                qpv = AMReX.real_vec(pti, iqp_)
+                upv = AMReX.real_vec(pti, iup_)
+                vpv = AMReX.real_vec(pti, ivp_)
+                wpv = AMReX.real_vec(pti, iwp_)
+                for p in 1:np
+                    AMReX.is_valid_idcpu(idv[p]) || continue
+                    ke_loc += 0.5 * abs(qpv[p]) * moq * (upv[p]^2 + vpv[p]^2 + wpv[p]^2)
+                end
+            end
+        end
+        return AMReX.parallel_reduce_sum(ke_loc)
+    end
+
+    ke_cc_0 = _mpi_ke(sim.species[1], grid)
+    n_cc_pairs = apply_coulomb_collisions!(
+        sim.species[1], sim.species[1], grid, 0.02,
+        CoulombCollisionConfig(coulomb_log = 10.0, nu0 = 0.2);
+        rng = Random.MersenneTwister(5500 + rank),
+    )
+    ke_cc_1 = _mpi_ke(sim.species[1], grid)
+
+    isim_mlmg = ImplicitPICSimulation(
+        grid,
+        [
+            SpeciesConfig(name = "ion", charge = 1.0, mass = 25.0, ppc = (2, 2, 1), density = 25.0, u_th = (0.01, 0.01, 0.01)),
+            SpeciesConfig(name = "electron", charge = -1.0, mass = 1.0, ppc = (2, 2, 1), density = 1.0, u_th = (0.02, 0.02, 0.02)),
+        ];
+        solver_cfg = ImplicitSolverConfig(correct_divE = true, divE_solver = :mlmg, divE_tol = 1.0e-7),
+    )
+    for (s, sp_m) in enumerate(isim_mlmg.species)
+        init_particles_maxwellian!(sp_m, grid; rng = Random.MersenneTwister(6000 + 100 * s + rank))
+    end
+    init_implicit_fields!(isim_mlmg; E_fn = (x, y, z) -> (0.005 * sin(2π * x / 4.0), 0.0, 0.0))
+    divE_cleaning!(isim_mlmg, 0.01)
+
+    @testset "MPI ($nprocs ranks) M3D.2 Coulomb Collisions & MLMG divE" begin
+        @test n_cc_pairs > 0
+        @test isapprox(ke_cc_1, ke_cc_0; rtol = 1.0e-12)
+        @test isim_mlmg.total_plasma_energy > 0.0
+    end
+    AMReX.parallel_barrier()
 finally
     GC.gc()
     AMReX.amrex_finalize()

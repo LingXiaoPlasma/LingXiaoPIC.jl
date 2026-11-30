@@ -10,6 +10,9 @@ Domain boundary condition types for electromagnetic fields:
 - `BC_OUTFLOW`: Zero-gradient Neumann outflow boundary.
 - `BC_CONDUCTING`: Perfect electric conductor (PEC) wall boundary.
 - `BC_WAVE`: Time-harmonic polarized electromagnetic wave driver boundary.
+- `BC_ABSORB`: Polynomial absorbing sponge layer (`AbsorbLayerConfig`).
+- `BC_VACUUM`: Vacuum/extrapolation boundary.
+- `BC_SILVER_MULLER`: First-order Silver–Müller outgoing electromagnetic radiation boundary condition.
 """
 @enum FieldBCType begin
     BC_PERIODIC
@@ -20,6 +23,7 @@ Domain boundary condition types for electromagnetic fields:
     BC_WAVE
     BC_ABSORB
     BC_VACUUM
+    BC_SILVER_MULLER
 end
 
 """
@@ -147,6 +151,24 @@ Base.@kwdef struct AbsorbLayerConfig
     power::Float64 = 2.0
     B_ref::NTuple{3, Float64} = (0.0, 0.0, 0.0)
     E_ref::NTuple{3, Float64} = (0.0, 0.0, 0.0)
+end
+
+"""
+    CPMLConfig(; n_cells_lo=(0,0,0), n_cells_hi=(0,0,0), sigma_max=0.0, kappa_max=1.0,
+                 alpha_max=0.05, poly_order=3.0, alpha_order=1.0)
+
+Configuration for Convolutional Perfectly Matched Layer (CPML) absorbing boundaries in
+[`ExplicitPICSimulation`](@ref). When `sigma_max <= 0`, an optimal polynomial grading
+`0.8 * (poly_order + 1) / dx_d` is chosen automatically per axis (`c = 1` in code units).
+"""
+Base.@kwdef struct CPMLConfig
+    n_cells_lo::NTuple{3, Int} = (0, 0, 0)
+    n_cells_hi::NTuple{3, Int} = (0, 0, 0)
+    sigma_max::Float64 = 0.0
+    kappa_max::Float64 = 1.0
+    alpha_max::Float64 = 0.05
+    poly_order::Float64 = 3.0
+    alpha_order::Float64 = 1.0
 end
 
 """
@@ -317,6 +339,7 @@ Base.@kwdef struct ImplicitSolverConfig
     pusher::PusherType = PUSHER_BORIS
     relativistic::Bool = false
     shape_order::Int = 1
+    divE_solver::Symbol = :gmres
 
     function ImplicitSolverConfig(
             theta::Real, rho_theta::Real, tol::Real, max_iter::Integer,
@@ -330,7 +353,8 @@ Base.@kwdef struct ImplicitSolverConfig
             use_upwind_E::Bool, c_max_E::Real, solve_em::Bool, comoving_vel::NTuple{3, Real},
             cfl::Real, fixed_umax::Real,
             smooth_E::Bool, n_smooth_E::Integer, coef_smooth_E::Real,
-            pusher::PusherType, relativistic::Bool, shape_order::Integer
+            pusher::PusherType, relativistic::Bool, shape_order::Integer,
+            divE_solver::Symbol
         )
         th = Float64(theta)
         th == 0.5 || throw(
@@ -340,6 +364,9 @@ Base.@kwdef struct ImplicitSolverConfig
         )
         so = Int(shape_order)
         (1 <= so <= 3) || throw(ArgumentError("ImplicitSolverConfig requires 1 <= shape_order <= 3 (got $so)."))
+        (divE_solver === :gmres || divE_solver === :mlmg) || throw(
+            ArgumentError("ImplicitSolverConfig requires divE_solver === :gmres or :mlmg (got :$divE_solver).")
+        )
         return new(
             th, Float64(rho_theta), Float64(tol), Int(max_iter),
             krylov_type, precond_type,
@@ -352,7 +379,7 @@ Base.@kwdef struct ImplicitSolverConfig
             use_upwind_E, Float64(c_max_E), solve_em, (Float64(comoving_vel[1]), Float64(comoving_vel[2]), Float64(comoving_vel[3])),
             Float64(cfl), Float64(fixed_umax),
             smooth_E, Int(n_smooth_E), Float64(coef_smooth_E),
-            pusher, relativistic, so
+            pusher, relativistic, so, divE_solver
         )
     end
 end

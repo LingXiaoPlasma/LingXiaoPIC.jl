@@ -45,6 +45,7 @@ const TEST_SUITES = [
     ("solver_physics", "test_solver_physics.jl", ["solver_physics", "electron_pressure", "divb", "precond"]),
     ("space_weather", "test_space_weather.jl", ["space_weather", "ionosphere", "exosphere"]),
     ("phase3_m3d1", "test_phase3_m3d1.jl", ["phase3", "m3d1", "regrid", "vay", "bspline", "diagnostics"]),
+    ("phase3_m3d2", "test_phase3_m3d2.jl", ["phase3", "m3d2", "collisions", "coulomb", "mcc", "cpml", "silver_muller", "bilu", "mlmg"]),
 ]
 
 function should_run_suite(name::String, aliases::Vector{String}, filters::Vector{String})

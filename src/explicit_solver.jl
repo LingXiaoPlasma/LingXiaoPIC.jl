@@ -47,6 +47,7 @@ mutable struct ExplicitPICSimulation <: AbstractTimedObject
     const species_energy::Vector{Float64}
     total_plasma_energy::Float64
 
+    cpml::Union{Nothing, CPMLState}
     time::Float64
     step::Int
     const timer::TimerOutput
@@ -59,7 +60,8 @@ function ExplicitPICSimulation(
         field_bc::FieldBCConfig = FieldBCConfig(),
         part_bc::ParticleBCConfig = ParticleBCConfig(),
         units::AbstractUnitSystem = NormalizedUnits(),
-        intrinsic_field::Union{Nothing, AbstractMagneticField} = nothing
+        intrinsic_field::Union{Nothing, AbstractMagneticField} = nothing,
+        cpml_cfg::Union{Nothing, CPMLConfig} = nothing,
     )
     solver_cfg.n_subcycle >= 1 || throw(ArgumentError("ExplicitSolverConfig: n_subcycle must be >= 1"))
     (1 <= solver_cfg.shape_order <= 3) || throw(
@@ -75,13 +77,14 @@ function ExplicitPICSimulation(
     nmf(n) = [allocate_node_mf(grid, l, n) for l in 0:(nlev - 1)]
     node_plasma = [nmf(nMoments) for _ in 1:(nspec + 1)]
     b0 = intrinsic_field === nothing ? nothing : IntrinsicB0Fields(grid, intrinsic_field)
+    cpml = cpml_cfg === nothing ? nothing : CPMLState(grid, cpml_cfg)
     return ExplicitPICSimulation(
         grid, solver_cfg, field_bc, part_bc, units, b0, species,
         cmf(3), nmf(3), nmf(3), nmf(3),
         cmf(3), nmf(3), nmf(3),
         cmf(3), nmf(3), nmf(3), nmf(1),
         node_plasma, zeros(Float64, nspec), 0.0,
-        0.0, 0, TimerOutput("LingXiaoPIC Explicit-PIC")
+        cpml, 0.0, 0, TimerOutput("LingXiaoPIC Explicit-PIC")
     )
 end
 
@@ -275,6 +278,8 @@ function update_EB_explicit_leapfrog!(
     nsub = sim.solver_cfg.n_subcycle
     dts = dt / nsub
     t0 = sim.time
+    cpml = sim.cpml
+    has_sm = any(==(BC_SILVER_MULLER), sim.field_bc.lo) || any(==(BC_SILVER_MULLER), sim.field_bc.hi)
     for lev in 0:(n_levels(grid) - 1)
         inv_dx = inv_cell_size(grid, lev)
         cB = sim.center_B[lev + 1]
@@ -285,6 +290,7 @@ function update_EB_explicit_leapfrog!(
         clamp_dom = (lev == 0)
         for sub in 1:nsub
             curl_node_to_center!(nE, cCurlE, inv_dx; is_fake_2d = grid.is_fake_2d)
+            cpml !== nothing && apply_cpml_curl_E!(cpml, grid, lev, nE, cCurlE, 0.5 * dts)
             AMReX.saxpy!(cB, -0.5 * dts, cCurlE, 0, 0, 3, 0)
             apply_center_B_bc!(grid, lev, cB, sim.field_bc; clamp_lev_boundary = clamp_dom)
             if boundary_pin_cb !== nothing
@@ -292,14 +298,20 @@ function update_EB_explicit_leapfrog!(
             end
 
             curl_center_to_node!(cB, nCurlB, inv_dx; is_fake_2d = grid.is_fake_2d)
+            cpml !== nothing && apply_cpml_curl_B!(cpml, grid, lev, cB, nCurlB, dts)
             AMReX.saxpy!(nE, dts, nCurlB, 0, 0, 3, 0)
             AMReX.saxpy!(nE, -4π * dts, J, 0, 0, 3, 0)
-            apply_node_E_bc!(grid, lev, nE, sim.field_bc; clamp_lev_boundary = clamp_dom)
+            if has_sm && lev == 0
+                apply_silver_muller_bc!(grid, lev, cB, nE, nCurlB, J, sim.field_bc, dts)
+            else
+                apply_node_E_bc!(grid, lev, nE, sim.field_bc; clamp_lev_boundary = clamp_dom)
+            end
             if boundary_pin_cb !== nothing
                 boundary_pin_cb(sim, nE, lev, t0 + sub * dts, :E)
             end
 
             curl_node_to_center!(nE, cCurlE, inv_dx; is_fake_2d = grid.is_fake_2d)
+            cpml !== nothing && apply_cpml_curl_E!(cpml, grid, lev, nE, cCurlE, 0.5 * dts)
             AMReX.saxpy!(cB, -0.5 * dts, cCurlE, 0, 0, 3, 0)
             apply_center_B_bc!(grid, lev, cB, sim.field_bc; clamp_lev_boundary = clamp_dom)
             if boundary_pin_cb !== nothing
@@ -406,6 +418,9 @@ function LingXiaoBase.reallocate_fields!(sim::ExplicitPICSimulation)
     sim.node_plasma = [nmf(nMoments) for _ in 1:(nspec + 1)]
     if sim.b0 !== nothing
         sim.b0 = IntrinsicB0Fields(grid, sim.b0.field)
+    end
+    if sim.cpml !== nothing
+        sim.cpml = CPMLState(grid, sim.cpml.cfg)
     end
     return sim
 end

@@ -85,7 +85,7 @@ end
                             i_edge = d == 1 ? dlo[1] : i
                             j_edge = d == 2 ? dlo[2] : j
                             k_edge = d == 3 ? dlo[3] : k
-                            if btype_lo == BC_OUTFLOW || btype_lo == BC_ABSORB || btype_lo == BC_VACUUM
+                            if btype_lo == BC_OUTFLOW || btype_lo == BC_ABSORB || btype_lo == BC_VACUUM || btype_lo == BC_SILVER_MULLER
                                 for c in 1:3
                                     arr[i, j, k, c] = arr[i_edge, j_edge, k_edge, c]
                                 end
@@ -132,7 +132,7 @@ end
                             i_edge = d == 1 ? dhi[1] : i
                             j_edge = d == 2 ? dhi[2] : j
                             k_edge = d == 3 ? dhi[3] : k
-                            if btype_hi == BC_OUTFLOW || btype_hi == BC_ABSORB || btype_hi == BC_VACUUM
+                            if btype_hi == BC_OUTFLOW || btype_hi == BC_ABSORB || btype_hi == BC_VACUUM || btype_hi == BC_SILVER_MULLER
                                 for c in 1:3
                                     arr[i, j, k, c] = arr[i_edge, j_edge, k_edge, c]
                                 end
@@ -242,7 +242,7 @@ end
                             i_in = d == 1 ? (dlo[1] + 1) : i
                             j_in = d == 2 ? (dlo[2] + 1) : j
                             k_in = d == 3 ? (dlo[3] + 1) : k
-                            if btype_lo == BC_OUTFLOW
+                            if btype_lo == BC_OUTFLOW || btype_lo == BC_SILVER_MULLER || btype_lo == BC_ABSORB || btype_lo == BC_VACUUM
                                 if idx_d < dlo[d]
                                     for c in 1:3
                                         arr[i, j, k, c] = arr[i_edge, j_edge, k_edge, c]
@@ -278,7 +278,7 @@ end
                             i_in = d == 1 ? (dhi[1] - 1) : i
                             j_in = d == 2 ? (dhi[2] - 1) : j
                             k_in = d == 3 ? (dhi[3] - 1) : k
-                            if btype_hi == BC_OUTFLOW
+                            if btype_hi == BC_OUTFLOW || btype_hi == BC_SILVER_MULLER || btype_hi == BC_ABSORB || btype_hi == BC_VACUUM
                                 if idx_d > dhi[d]
                                     for c in 1:3
                                         arr[i, j, k, c] = arr[i_edge, j_edge, k_edge, c]
@@ -432,7 +432,7 @@ Apply boundary conditions to node-centered electric field `node_E` (`CONDUCTING`
                             i_edge = d == 1 ? dlo[1] : i
                             j_edge = d == 2 ? dlo[2] : j
                             k_edge = d == 3 ? dlo[3] : k
-                            if btype_lo == BC_OUTFLOW || btype_lo == BC_ABSORB || btype_lo == BC_VACUUM
+                            if btype_lo == BC_OUTFLOW || btype_lo == BC_ABSORB || btype_lo == BC_VACUUM || btype_lo == BC_SILVER_MULLER
                                 if idx_d < dlo[d]
                                     for c in 1:3
                                         arr[i, j, k, c] = arr[i_edge, j_edge, k_edge, c]
@@ -469,7 +469,7 @@ Apply boundary conditions to node-centered electric field `node_E` (`CONDUCTING`
                             i_edge = d == 1 ? dhi[1] : i
                             j_edge = d == 2 ? dhi[2] : j
                             k_edge = d == 3 ? dhi[3] : k
-                            if btype_hi == BC_OUTFLOW || btype_hi == BC_ABSORB || btype_hi == BC_VACUUM
+                            if btype_hi == BC_OUTFLOW || btype_hi == BC_ABSORB || btype_hi == BC_VACUUM || btype_hi == BC_SILVER_MULLER
                                 if idx_d > dhi[d]
                                     for c in 1:3
                                         arr[i, j, k, c] = arr[i_edge, j_edge, k_edge, c]
@@ -1052,6 +1052,478 @@ function inject_inflow_particles!(
         AMReX.redistribute!(sp.pc)
     end
     return n_added_total
+end
+
+# ---------------------------------------------------------------------------
+# Silver–Müller Outgoing Radiation BC & Convolutional PML (CPML)
+# ---------------------------------------------------------------------------
+
+"""
+    apply_silver_muller_bc!(grid::PICGrid, lev::Int,
+                            center_B::AMReX.JlMultiFab, node_E::AMReX.JlMultiFab,
+                            node_E_old::AMReX.JlMultiFab, bc::FieldBCConfig, dt::Float64; c=1.0)
+    apply_silver_muller_bc!(grid::PICGrid, lev::Int,
+                            center_B::AMReX.JlMultiFab, node_E::AMReX.JlMultiFab,
+                            node_curl_B::AMReX.JlMultiFab, node_J::AMReX.JlMultiFab,
+                            bc::FieldBCConfig, dt::Float64; c=1.0)
+
+Apply the first-order Silver–Müller outgoing electromagnetic radiation boundary condition
+`(E_t^{n+1/2} + n̂ × B^{n+1/2}) = 0` on `lev == 0` non-periodic domain faces configured with
+`BC_SILVER_MULLER`. The 6-argument overload reads `node_E_old` directly; the 7-argument
+overload reconstructs `E_old = E - dt * (curl(B) - 4π J)` on boundary nodes with zero
+extra MultiFab allocations.
+"""
+function _apply_silver_muller_face_node!(
+        e_arr, b_arr, i::Int, j::Int, k::Int, d::Int, s::Float64,
+        icell::Int, drx::UnitRange{Int}, dry::UnitRange{Int}, drz::UnitRange{Int},
+        e_old_1::Float64, e_old_2::Float64, e_old_3::Float64,
+        c_old::Float64, c_b::Float64, is_fake_2d::Bool
+    )
+    if is_fake_2d
+        j0 = clamp(j - 1, first(dry), last(dry))
+        j1 = clamp(j, first(dry), last(dry))
+        i0 = clamp(i - 1, first(drx), last(drx))
+        i1 = clamp(i, first(drx), last(drx))
+        if d == 1
+            bx = 0.5 * (b_arr[icell, j0, 0, 1] + b_arr[icell, j1, 0, 1])
+            by = 0.5 * (b_arr[icell, j0, 0, 2] + b_arr[icell, j1, 0, 2])
+            bz = 0.5 * (b_arr[icell, j0, 0, 3] + b_arr[icell, j1, 0, 3])
+        else
+            bx = 0.5 * (b_arr[i0, icell, 0, 1] + b_arr[i1, icell, 0, 1])
+            by = 0.5 * (b_arr[i0, icell, 0, 2] + b_arr[i1, icell, 0, 2])
+            bz = 0.5 * (b_arr[i0, icell, 0, 3] + b_arr[i1, icell, 0, 3])
+        end
+    else
+        i0 = clamp(i - 1, first(drx), last(drx)); i1 = clamp(i, first(drx), last(drx))
+        j0 = clamp(j - 1, first(dry), last(dry)); j1 = clamp(j, first(dry), last(dry))
+        k0 = clamp(k - 1, first(drz), last(drz)); k1 = clamp(k, first(drz), last(drz))
+        if d == 1
+            bx = 0.25 * (b_arr[icell, j0, k0, 1] + b_arr[icell, j1, k0, 1] + b_arr[icell, j0, k1, 1] + b_arr[icell, j1, k1, 1])
+            by = 0.25 * (b_arr[icell, j0, k0, 2] + b_arr[icell, j1, k0, 2] + b_arr[icell, j0, k1, 2] + b_arr[icell, j1, k1, 2])
+            bz = 0.25 * (b_arr[icell, j0, k0, 3] + b_arr[icell, j1, k0, 3] + b_arr[icell, j0, k1, 3] + b_arr[icell, j1, k1, 3])
+        elseif d == 2
+            bx = 0.25 * (b_arr[i0, icell, k0, 1] + b_arr[i1, icell, k0, 1] + b_arr[i0, icell, k1, 1] + b_arr[i1, icell, k1, 1])
+            by = 0.25 * (b_arr[i0, icell, k0, 2] + b_arr[i1, icell, k0, 2] + b_arr[i0, icell, k1, 2] + b_arr[i1, icell, k1, 2])
+            bz = 0.25 * (b_arr[i0, icell, k0, 3] + b_arr[i1, icell, k0, 3] + b_arr[i0, icell, k1, 3] + b_arr[i1, icell, k1, 3])
+        else
+            bx = 0.25 * (b_arr[i0, j0, icell, 1] + b_arr[i1, j0, icell, 1] + b_arr[i0, j1, icell, 1] + b_arr[i1, j1, icell, 1])
+            by = 0.25 * (b_arr[i0, j0, icell, 2] + b_arr[i1, j0, icell, 2] + b_arr[i0, j1, icell, 2] + b_arr[i1, j1, icell, 2])
+            bz = 0.25 * (b_arr[i0, j0, icell, 3] + b_arr[i1, j0, icell, 3] + b_arr[i0, j1, icell, 3] + b_arr[i1, j1, icell, 3])
+        end
+    end
+
+    # Target E_t = -(n̂ × B) with n̂ = s * e_d
+    if d == 1
+        e_arr[i, j, k, 2] = c_old * e_old_2 + c_b * (s * bz)
+        e_arr[i, j, k, 3] = c_old * e_old_3 + c_b * (-s * by)
+    elseif d == 2
+        e_arr[i, j, k, 1] = c_old * e_old_1 + c_b * (-s * bz)
+        e_arr[i, j, k, 3] = c_old * e_old_3 + c_b * (s * bx)
+    else
+        e_arr[i, j, k, 1] = c_old * e_old_1 + c_b * (s * by)
+        e_arr[i, j, k, 2] = c_old * e_old_2 + c_b * (-s * bx)
+    end
+    return nothing
+end
+
+function apply_silver_muller_bc!(
+        grid::PICGrid, lev::Int,
+        center_B::AMReX.JlMultiFab, node_E::AMReX.JlMultiFab,
+        node_E_old::AMReX.JlMultiFab, bc::FieldBCConfig, dt::Float64;
+        c::Float64 = 1.0,
+    )
+    lev == 0 || return nothing
+    has_sm = any(==(BC_SILVER_MULLER), bc.lo) || any(==(BC_SILVER_MULLER), bc.hi)
+    has_sm || return nothing
+
+    is_fake_2d = grid.is_fake_2d
+    max_d = is_fake_2d ? 2 : 3
+    drx, dry, drz = grid.domain_bounds[1]
+    dlo = (first(drx), first(dry), first(drz))
+    dhi = (last(drx) + 1, last(dry) + 1, last(drz) + 1)
+    inv_dx = inv_cell_size(grid, 0)
+
+    AMReX.each_fab(node_E) do mfi, vbx, e_arr
+        b_arr = AMReX.array4(center_B, mfi)
+        eo_arr = AMReX.array4(node_E_old, mfi)
+        rx, ry, rz = AMReX.bounds(vbx)
+
+        for d in 1:max_d
+            grid.config.is_periodic[d] && continue
+            alpha = c * dt * inv_dx[d]
+            c_old = (1.0 - alpha) / (1.0 + alpha)
+            c_b = 2.0 * alpha / (1.0 + alpha)
+
+            if bc.lo[d] == BC_SILVER_MULLER
+                idx_f = dlo[d]
+                ir = d == 1 ? (idx_f:idx_f) : rx
+                jr = d == 2 ? (idx_f:idx_f) : ry
+                kr = d == 3 ? (idx_f:idx_f) : rz
+                if (idx_f in (d == 1 ? rx : (d == 2 ? ry : rz)))
+                    @inbounds for k in kr, j in jr, i in ir
+                        _apply_silver_muller_face_node!(
+                            e_arr, b_arr, i, j, k, d, -1.0, idx_f, drx, dry, drz,
+                            eo_arr[i, j, k, 1], eo_arr[i, j, k, 2], eo_arr[i, j, k, 3],
+                            c_old, c_b, is_fake_2d
+                        )
+                    end
+                end
+            end
+            if bc.hi[d] == BC_SILVER_MULLER
+                idx_f = dhi[d]
+                icell = last((d == 1 ? drx : (d == 2 ? dry : drz)))
+                ir = d == 1 ? (idx_f:idx_f) : rx
+                jr = d == 2 ? (idx_f:idx_f) : ry
+                kr = d == 3 ? (idx_f:idx_f) : rz
+                if (idx_f in (d == 1 ? rx : (d == 2 ? ry : rz)))
+                    @inbounds for k in kr, j in jr, i in ir
+                        _apply_silver_muller_face_node!(
+                            e_arr, b_arr, i, j, k, d, 1.0, icell, drx, dry, drz,
+                            eo_arr[i, j, k, 1], eo_arr[i, j, k, 2], eo_arr[i, j, k, 3],
+                            c_old, c_b, is_fake_2d
+                        )
+                    end
+                end
+            end
+        end
+    end
+    apply_node_E_bc!(grid, lev, node_E, bc; clamp_lev_boundary = true)
+    return nothing
+end
+
+function apply_silver_muller_bc!(
+        grid::PICGrid, lev::Int,
+        center_B::AMReX.JlMultiFab, node_E::AMReX.JlMultiFab,
+        node_curl_B::AMReX.JlMultiFab, node_J::AMReX.JlMultiFab,
+        bc::FieldBCConfig, dt::Float64;
+        c::Float64 = 1.0,
+    )
+    lev == 0 || return nothing
+    has_sm = any(==(BC_SILVER_MULLER), bc.lo) || any(==(BC_SILVER_MULLER), bc.hi)
+    has_sm || return nothing
+
+    is_fake_2d = grid.is_fake_2d
+    max_d = is_fake_2d ? 2 : 3
+    drx, dry, drz = grid.domain_bounds[1]
+    dlo = (first(drx), first(dry), first(drz))
+    dhi = (last(drx) + 1, last(dry) + 1, last(drz) + 1)
+    inv_dx = inv_cell_size(grid, 0)
+    four_pi_dt = 4.0 * π * dt
+
+    AMReX.each_fab(node_E) do mfi, vbx, e_arr
+        b_arr = AMReX.array4(center_B, mfi)
+        cb_arr = AMReX.array4(node_curl_B, mfi)
+        j_arr = AMReX.array4(node_J, mfi)
+        rx, ry, rz = AMReX.bounds(vbx)
+
+        for d in 1:max_d
+            grid.config.is_periodic[d] && continue
+            alpha = c * dt * inv_dx[d]
+            c_old = (1.0 - alpha) / (1.0 + alpha)
+            c_b = 2.0 * alpha / (1.0 + alpha)
+
+            if bc.lo[d] == BC_SILVER_MULLER
+                idx_f = dlo[d]
+                ir = d == 1 ? (idx_f:idx_f) : rx
+                jr = d == 2 ? (idx_f:idx_f) : ry
+                kr = d == 3 ? (idx_f:idx_f) : rz
+                if (idx_f in (d == 1 ? rx : (d == 2 ? ry : rz)))
+                    @inbounds for k in kr, j in jr, i in ir
+                        eo1 = e_arr[i, j, k, 1] - dt * cb_arr[i, j, k, 1] + four_pi_dt * j_arr[i, j, k, 1]
+                        eo2 = e_arr[i, j, k, 2] - dt * cb_arr[i, j, k, 2] + four_pi_dt * j_arr[i, j, k, 2]
+                        eo3 = e_arr[i, j, k, 3] - dt * cb_arr[i, j, k, 3] + four_pi_dt * j_arr[i, j, k, 3]
+                        _apply_silver_muller_face_node!(
+                            e_arr, b_arr, i, j, k, d, -1.0, idx_f, drx, dry, drz,
+                            eo1, eo2, eo3, c_old, c_b, is_fake_2d
+                        )
+                    end
+                end
+            end
+            if bc.hi[d] == BC_SILVER_MULLER
+                idx_f = dhi[d]
+                icell = last((d == 1 ? drx : (d == 2 ? dry : drz)))
+                ir = d == 1 ? (idx_f:idx_f) : rx
+                jr = d == 2 ? (idx_f:idx_f) : ry
+                kr = d == 3 ? (idx_f:idx_f) : rz
+                if (idx_f in (d == 1 ? rx : (d == 2 ? ry : rz)))
+                    @inbounds for k in kr, j in jr, i in ir
+                        eo1 = e_arr[i, j, k, 1] - dt * cb_arr[i, j, k, 1] + four_pi_dt * j_arr[i, j, k, 1]
+                        eo2 = e_arr[i, j, k, 2] - dt * cb_arr[i, j, k, 2] + four_pi_dt * j_arr[i, j, k, 2]
+                        eo3 = e_arr[i, j, k, 3] - dt * cb_arr[i, j, k, 3] + four_pi_dt * j_arr[i, j, k, 3]
+                        _apply_silver_muller_face_node!(
+                            e_arr, b_arr, i, j, k, d, 1.0, icell, drx, dry, drz,
+                            eo1, eo2, eo3, c_old, c_b, is_fake_2d
+                        )
+                    end
+                end
+            end
+        end
+    end
+    apply_node_E_bc!(grid, lev, node_E, bc; clamp_lev_boundary = true)
+    return nothing
+end
+
+"""
+    CPMLState(grid::PICGrid, cfg::CPMLConfig)
+
+Per-level Convolutional Perfectly Matched Layer (CPML) auxiliary memory `MultiFab` state
+holding 6 cell-centered `psi_E` components and 6 node-centered `psi_B` components across
+all AMR levels.
+"""
+mutable struct CPMLState
+    const cfg::CPMLConfig
+    psi_E::Vector{AMReX.JlMultiFabAllocated}
+    psi_B::Vector{AMReX.JlMultiFabAllocated}
+end
+
+function CPMLState(grid::PICGrid, cfg::CPMLConfig)
+    nlev = n_levels(grid)
+    psi_E = [allocate_cell_mf(grid, l, 6, 0; init_val = 0.0) for l in 0:(nlev - 1)]
+    psi_B = [allocate_node_mf(grid, l, 6, 0; init_val = 0.0) for l in 0:(nlev - 1)]
+    return CPMLState(cfg, psi_E, psi_B)
+end
+
+@inline function _cpml_axis_coeffs(
+        pos_d::Float64, plo_d::Float64, phi_d::Float64, dx_d::Float64,
+        n_lo::Int, n_hi::Int, cfg::CPMLConfig, dt::Float64
+    )::NTuple{3, Float64}
+    s = 0.0
+    if n_lo > 0
+        l_lo = n_lo * dx_d
+        dist = pos_d - plo_d
+        if dist < l_lo
+            s = clamp(1.0 - dist / l_lo, 0.0, 1.0)
+        end
+    end
+    if n_hi > 0
+        l_hi = n_hi * dx_d
+        dist = phi_d - pos_d
+        if dist < l_hi
+            s_hi = clamp(1.0 - dist / l_hi, 0.0, 1.0)
+            s_hi > s && (s = s_hi)
+        end
+    end
+    s <= 0.0 && return (1.0, 1.0, 0.0)
+
+    sig_max = cfg.sigma_max > 0.0 ? cfg.sigma_max : (0.8 * (cfg.poly_order + 1.0) / dx_d)
+    sp = s^cfg.poly_order
+    sigma = sig_max * sp
+    kappa = 1.0 + (cfg.kappa_max - 1.0) * sp
+    alpha = cfg.alpha_max * (1.0 - s)^cfg.alpha_order
+    b = exp(-(sigma / kappa + alpha) * dt)
+    denom = sigma * kappa + kappa * kappa * alpha
+    c = denom > 1.0e-30 ? (sigma / denom) * (b - 1.0) : 0.0
+    return (1.0 / kappa, b, c)
+end
+
+"""
+    apply_cpml_curl_E!(cpml::CPMLState, grid::PICGrid, lev::Int,
+                       node_E::AMReX.JlMultiFab, center_curl_E::AMReX.JlMultiFab, dt::Float64)
+
+Advance the 6 cell-centered CPML auxiliary variables `cpml.psi_E` over `dt` and apply the
+stretched-coordinate correction to `center_curl_E` computed from `node_E`.
+"""
+function apply_cpml_curl_E!(
+        cpml::CPMLState, grid::PICGrid, lev::Int,
+        node_E::AMReX.JlMultiFab, center_curl_E::AMReX.JlMultiFab, dt::Float64
+    )
+    cfg = cpml.cfg
+    any(>(0), cfg.n_cells_lo) || any(>(0), cfg.n_cells_hi) || return nothing
+
+    is_fake_2d = grid.is_fake_2d
+    plo = prob_lo(grid, 0)
+    phi = prob_hi(grid, 0)
+    dx_lev = cell_size(grid, lev)
+    idx, idy, idz = inv_cell_size(grid, lev)
+    lev_plo = prob_lo(grid, lev)
+    psi_mf = cpml.psi_E[lev + 1]
+
+    AMReX.each_fab(center_curl_E) do mfi, vbx, c_arr
+        n_arr = AMReX.array4(node_E, mfi)
+        p_arr = AMReX.array4(psi_mf, mfi)
+        rx, ry, rz = AMReX.bounds(vbx)
+
+        if is_fake_2d
+            cx = 0.5 * idx
+            cy = 0.5 * idy
+            @inbounds for k in rz, j in ry, i in rx
+                yc = lev_plo[2] + (j + 0.5) * dx_lev[2]
+                xc = lev_plo[1] + (i + 0.5) * dx_lev[1]
+                ikx, bx, cx_m = _cpml_axis_coeffs(xc, plo[1], phi[1], dx_lev[1], cfg.n_cells_lo[1], cfg.n_cells_hi[1], cfg, dt)
+                iky, by, cy_m = _cpml_axis_coeffs(yc, plo[2], phi[2], dx_lev[2], cfg.n_cells_lo[2], cfg.n_cells_hi[2], cfg, dt)
+
+                if bx != 1.0 || ikx != 1.0
+                    dEy_dx = cx * (n_arr[i + 1, j, 0, 2] + n_arr[i + 1, j + 1, 0, 2] - n_arr[i, j, 0, 2] - n_arr[i, j + 1, 0, 2])
+                    dEz_dx = cx * (n_arr[i + 1, j, 0, 3] + n_arr[i + 1, j + 1, 0, 3] - n_arr[i, j, 0, 3] - n_arr[i, j + 1, 0, 3])
+                    p3 = bx * p_arr[i, j, k, 3] + cx_m * dEy_dx
+                    p5 = bx * p_arr[i, j, k, 5] + cx_m * dEz_dx
+                    p_arr[i, j, k, 3] = p3
+                    p_arr[i, j, k, 5] = p5
+                    c_arr[i, j, k, 2] -= (ikx - 1.0) * dEz_dx + p5
+                    c_arr[i, j, k, 3] += (ikx - 1.0) * dEy_dx + p3
+                end
+                if by != 1.0 || iky != 1.0
+                    dEx_dy = cy * (n_arr[i, j + 1, 0, 1] + n_arr[i + 1, j + 1, 0, 1] - n_arr[i, j, 0, 1] - n_arr[i + 1, j, 0, 1])
+                    dEz_dy = cy * (n_arr[i, j + 1, 0, 3] + n_arr[i + 1, j + 1, 0, 3] - n_arr[i, j, 0, 3] - n_arr[i + 1, j, 0, 3])
+                    p1 = by * p_arr[i, j, k, 1] + cy_m * dEx_dy
+                    p6 = by * p_arr[i, j, k, 6] + cy_m * dEz_dy
+                    p_arr[i, j, k, 1] = p1
+                    p_arr[i, j, k, 6] = p6
+                    c_arr[i, j, k, 1] += (iky - 1.0) * dEz_dy + p6
+                    c_arr[i, j, k, 3] -= (iky - 1.0) * dEx_dy + p1
+                end
+            end
+        else
+            cx = 0.25 * idx; cy = 0.25 * idy; cz = 0.25 * idz
+            @inbounds for k in rz, j in ry, i in rx
+                xc = lev_plo[1] + (i + 0.5) * dx_lev[1]
+                yc = lev_plo[2] + (j + 0.5) * dx_lev[2]
+                zc = lev_plo[3] + (k + 0.5) * dx_lev[3]
+                ikx, bx, cx_m = _cpml_axis_coeffs(xc, plo[1], phi[1], dx_lev[1], cfg.n_cells_lo[1], cfg.n_cells_hi[1], cfg, dt)
+                iky, by, cy_m = _cpml_axis_coeffs(yc, plo[2], phi[2], dx_lev[2], cfg.n_cells_lo[2], cfg.n_cells_hi[2], cfg, dt)
+                ikz, bz, cz_m = _cpml_axis_coeffs(zc, plo[3], phi[3], dx_lev[3], cfg.n_cells_lo[3], cfg.n_cells_hi[3], cfg, dt)
+
+                if bx != 1.0 || ikx != 1.0
+                    dEy_dx = cx * ((n_arr[i + 1, j, k, 2] + n_arr[i + 1, j + 1, k, 2] + n_arr[i + 1, j, k + 1, 2] + n_arr[i + 1, j + 1, k + 1, 2]) -
+                                   (n_arr[i, j, k, 2] + n_arr[i, j + 1, k, 2] + n_arr[i, j, k + 1, 2] + n_arr[i, j + 1, k + 1, 2]))
+                    dEz_dx = cx * ((n_arr[i + 1, j, k, 3] + n_arr[i + 1, j + 1, k, 3] + n_arr[i + 1, j, k + 1, 3] + n_arr[i + 1, j + 1, k + 1, 3]) -
+                                   (n_arr[i, j, k, 3] + n_arr[i, j + 1, k, 3] + n_arr[i, j, k + 1, 3] + n_arr[i, j + 1, k + 1, 3]))
+                    p3 = bx * p_arr[i, j, k, 3] + cx_m * dEy_dx
+                    p5 = bx * p_arr[i, j, k, 5] + cx_m * dEz_dx
+                    p_arr[i, j, k, 3] = p3; p_arr[i, j, k, 5] = p5
+                    c_arr[i, j, k, 2] -= (ikx - 1.0) * dEz_dx + p5
+                    c_arr[i, j, k, 3] += (ikx - 1.0) * dEy_dx + p3
+                end
+                if by != 1.0 || iky != 1.0
+                    dEx_dy = cy * ((n_arr[i, j + 1, k, 1] + n_arr[i + 1, j + 1, k, 1] + n_arr[i, j + 1, k + 1, 1] + n_arr[i + 1, j + 1, k + 1, 1]) -
+                                   (n_arr[i, j, k, 1] + n_arr[i + 1, j, k, 1] + n_arr[i, j, k + 1, 1] + n_arr[i + 1, j, k + 1, 1]))
+                    dEz_dy = cy * ((n_arr[i, j + 1, k, 3] + n_arr[i + 1, j + 1, k, 3] + n_arr[i, j + 1, k + 1, 3] + n_arr[i + 1, j + 1, k + 1, 3]) -
+                                   (n_arr[i, j, k, 3] + n_arr[i + 1, j, k, 3] + n_arr[i, j, k + 1, 3] + n_arr[i + 1, j, k + 1, 3]))
+                    p1 = by * p_arr[i, j, k, 1] + cy_m * dEx_dy
+                    p6 = by * p_arr[i, j, k, 6] + cy_m * dEz_dy
+                    p_arr[i, j, k, 1] = p1; p_arr[i, j, k, 6] = p6
+                    c_arr[i, j, k, 1] += (iky - 1.0) * dEz_dy + p6
+                    c_arr[i, j, k, 3] -= (iky - 1.0) * dEx_dy + p1
+                end
+                if bz != 1.0 || ikz != 1.0
+                    dEx_dz = cz * ((n_arr[i, j, k + 1, 1] + n_arr[i + 1, j, k + 1, 1] + n_arr[i, j + 1, k + 1, 1] + n_arr[i + 1, j + 1, k + 1, 1]) -
+                                   (n_arr[i, j, k, 1] + n_arr[i + 1, j, k, 1] + n_arr[i, j + 1, k, 1] + n_arr[i + 1, j + 1, k, 1]))
+                    dEy_dz = cz * ((n_arr[i, j, k + 1, 2] + n_arr[i + 1, j, k + 1, 2] + n_arr[i, j + 1, k + 1, 2] + n_arr[i + 1, j + 1, k + 1, 2]) -
+                                   (n_arr[i, j, k, 2] + n_arr[i + 1, j, k, 2] + n_arr[i, j + 1, k, 2] + n_arr[i + 1, j + 1, k, 2]))
+                    p2 = bz * p_arr[i, j, k, 2] + cz_m * dEx_dz
+                    p4 = bz * p_arr[i, j, k, 4] + cz_m * dEy_dz
+                    p_arr[i, j, k, 2] = p2; p_arr[i, j, k, 4] = p4
+                    c_arr[i, j, k, 1] -= (ikz - 1.0) * dEy_dz + p4
+                    c_arr[i, j, k, 2] += (ikz - 1.0) * dEx_dz + p2
+                end
+            end
+        end
+    end
+    return nothing
+end
+
+"""
+    apply_cpml_curl_B!(cpml::CPMLState, grid::PICGrid, lev::Int,
+                       center_B::AMReX.JlMultiFab, node_curl_B::AMReX.JlMultiFab, dt::Float64)
+
+Advance the 6 node-centered CPML auxiliary variables `cpml.psi_B` over `dt` and apply the
+stretched-coordinate correction to `node_curl_B` computed from `center_B`.
+"""
+function apply_cpml_curl_B!(
+        cpml::CPMLState, grid::PICGrid, lev::Int,
+        center_B::AMReX.JlMultiFab, node_curl_B::AMReX.JlMultiFab, dt::Float64
+    )
+    cfg = cpml.cfg
+    any(>(0), cfg.n_cells_lo) || any(>(0), cfg.n_cells_hi) || return nothing
+
+    is_fake_2d = grid.is_fake_2d
+    plo = prob_lo(grid, 0)
+    phi = prob_hi(grid, 0)
+    dx_lev = cell_size(grid, lev)
+    idx, idy, idz = inv_cell_size(grid, lev)
+    lev_plo = prob_lo(grid, lev)
+    psi_mf = cpml.psi_B[lev + 1]
+
+    AMReX.each_fab(node_curl_B) do mfi, vbx, n_arr
+        b_arr = AMReX.array4(center_B, mfi)
+        p_arr = AMReX.array4(psi_mf, mfi)
+        rx, ry, rz = AMReX.bounds(vbx)
+
+        if is_fake_2d
+            cx = 0.5 * idx
+            cy = 0.5 * idy
+            @inbounds for k in rz, j in ry, i in rx
+                xn = lev_plo[1] + i * dx_lev[1]
+                yn = lev_plo[2] + j * dx_lev[2]
+                ikx, bx, cx_m = _cpml_axis_coeffs(xn, plo[1], phi[1], dx_lev[1], cfg.n_cells_lo[1], cfg.n_cells_hi[1], cfg, dt)
+                iky, by, cy_m = _cpml_axis_coeffs(yn, plo[2], phi[2], dx_lev[2], cfg.n_cells_lo[2], cfg.n_cells_hi[2], cfg, dt)
+
+                if bx != 1.0 || ikx != 1.0
+                    dBy_dx = cx * (b_arr[i, j, 0, 2] + b_arr[i, j - 1, 0, 2] - b_arr[i - 1, j, 0, 2] - b_arr[i - 1, j - 1, 0, 2])
+                    dBz_dx = cx * (b_arr[i, j, 0, 3] + b_arr[i, j - 1, 0, 3] - b_arr[i - 1, j, 0, 3] - b_arr[i - 1, j - 1, 0, 3])
+                    p3 = bx * p_arr[i, j, k, 3] + cx_m * dBy_dx
+                    p5 = bx * p_arr[i, j, k, 5] + cx_m * dBz_dx
+                    p_arr[i, j, k, 3] = p3; p_arr[i, j, k, 5] = p5
+                    n_arr[i, j, k, 2] -= (ikx - 1.0) * dBz_dx + p5
+                    n_arr[i, j, k, 3] += (ikx - 1.0) * dBy_dx + p3
+                end
+                if by != 1.0 || iky != 1.0
+                    dBx_dy = cy * (b_arr[i, j, 0, 1] + b_arr[i - 1, j, 0, 1] - b_arr[i, j - 1, 0, 1] - b_arr[i - 1, j - 1, 0, 1])
+                    dBz_dy = cy * (b_arr[i, j, 0, 3] + b_arr[i - 1, j, 0, 3] - b_arr[i, j - 1, 0, 3] - b_arr[i - 1, j - 1, 0, 3])
+                    p1 = by * p_arr[i, j, k, 1] + cy_m * dBx_dy
+                    p6 = by * p_arr[i, j, k, 6] + cy_m * dBz_dy
+                    p_arr[i, j, k, 1] = p1; p_arr[i, j, k, 6] = p6
+                    n_arr[i, j, k, 1] += (iky - 1.0) * dBz_dy + p6
+                    n_arr[i, j, k, 3] -= (iky - 1.0) * dBx_dy + p1
+                end
+            end
+        else
+            cx = 0.25 * idx; cy = 0.25 * idy; cz = 0.25 * idz
+            @inbounds for k in rz, j in ry, i in rx
+                xn = lev_plo[1] + i * dx_lev[1]
+                yn = lev_plo[2] + j * dx_lev[2]
+                zn = lev_plo[3] + k * dx_lev[3]
+                ikx, bx, cx_m = _cpml_axis_coeffs(xn, plo[1], phi[1], dx_lev[1], cfg.n_cells_lo[1], cfg.n_cells_hi[1], cfg, dt)
+                iky, by, cy_m = _cpml_axis_coeffs(yn, plo[2], phi[2], dx_lev[2], cfg.n_cells_lo[2], cfg.n_cells_hi[2], cfg, dt)
+                ikz, bz, cz_m = _cpml_axis_coeffs(zn, plo[3], phi[3], dx_lev[3], cfg.n_cells_lo[3], cfg.n_cells_hi[3], cfg, dt)
+
+                if bx != 1.0 || ikx != 1.0
+                    dBy_dx = cx * ((b_arr[i, j, k, 2] + b_arr[i, j - 1, k, 2] + b_arr[i, j, k - 1, 2] + b_arr[i, j - 1, k - 1, 2]) -
+                                   (b_arr[i - 1, j, k, 2] + b_arr[i - 1, j - 1, k, 2] + b_arr[i - 1, j, k - 1, 2] + b_arr[i - 1, j - 1, k - 1, 2]))
+                    dBz_dx = cx * ((b_arr[i, j, k, 3] + b_arr[i, j - 1, k, 3] + b_arr[i, j, k - 1, 3] + b_arr[i, j - 1, k - 1, 3]) -
+                                   (b_arr[i - 1, j, k, 3] + b_arr[i - 1, j - 1, k, 3] + b_arr[i - 1, j, k - 1, 3] + b_arr[i - 1, j - 1, k - 1, 3]))
+                    p3 = bx * p_arr[i, j, k, 3] + cx_m * dBy_dx
+                    p5 = bx * p_arr[i, j, k, 5] + cx_m * dBz_dx
+                    p_arr[i, j, k, 3] = p3; p_arr[i, j, k, 5] = p5
+                    n_arr[i, j, k, 2] -= (ikx - 1.0) * dBz_dx + p5
+                    n_arr[i, j, k, 3] += (ikx - 1.0) * dBy_dx + p3
+                end
+                if by != 1.0 || iky != 1.0
+                    dBx_dy = cy * ((b_arr[i, j, k, 1] + b_arr[i - 1, j, k, 1] + b_arr[i, j, k - 1, 1] + b_arr[i - 1, j, k - 1, 1]) -
+                                   (b_arr[i, j - 1, k, 1] + b_arr[i - 1, j - 1, k, 1] + b_arr[i, j - 1, k - 1, 1] + b_arr[i - 1, j - 1, k - 1, 1]))
+                    dBz_dy = cy * ((b_arr[i, j, k, 3] + b_arr[i - 1, j, k, 3] + b_arr[i, j, k - 1, 3] + b_arr[i - 1, j, k - 1, 3]) -
+                                   (b_arr[i, j - 1, k, 3] + b_arr[i - 1, j - 1, k, 3] + b_arr[i, j - 1, k - 1, 3] + b_arr[i - 1, j - 1, k - 1, 3]))
+                    p1 = by * p_arr[i, j, k, 1] + cy_m * dBx_dy
+                    p6 = by * p_arr[i, j, k, 6] + cy_m * dBz_dy
+                    p_arr[i, j, k, 1] = p1; p_arr[i, j, k, 6] = p6
+                    n_arr[i, j, k, 1] += (iky - 1.0) * dBz_dy + p6
+                    n_arr[i, j, k, 3] -= (iky - 1.0) * dBx_dy + p1
+                end
+                if bz != 1.0 || ikz != 1.0
+                    dBx_dz = cz * ((b_arr[i, j, k, 1] + b_arr[i - 1, j, k, 1] + b_arr[i, j - 1, k, 1] + b_arr[i - 1, j - 1, k, 1]) -
+                                   (b_arr[i, j, k - 1, 1] + b_arr[i - 1, j, k - 1, 1] + b_arr[i, j - 1, k - 1, 1] + b_arr[i - 1, j - 1, k - 1, 1]))
+                    dBy_dz = cz * ((b_arr[i, j, k, 2] + b_arr[i - 1, j, k, 2] + b_arr[i, j - 1, k, 2] + b_arr[i - 1, j - 1, k, 2]) -
+                                   (b_arr[i, j, k - 1, 2] + b_arr[i - 1, j, k - 1, 2] + b_arr[i, j - 1, k - 1, 2] + b_arr[i - 1, j - 1, k - 1, 2]))
+                    p2 = bz * p_arr[i, j, k, 2] + cz_m * dBx_dz
+                    p4 = bz * p_arr[i, j, k, 4] + cz_m * dBy_dz
+                    p_arr[i, j, k, 2] = p2; p_arr[i, j, k, 4] = p4
+                    n_arr[i, j, k, 1] -= (ikz - 1.0) * dBy_dz + p4
+                    n_arr[i, j, k, 2] += (ikz - 1.0) * dBx_dz + p2
+                end
+            end
+        end
+    end
+    return nothing
 end
 
 """

@@ -1141,46 +1141,368 @@ function LinearAlgebra.mul!(y::AbstractVector{Float64}, op::_MaxwellLinearOp, x:
     return y
 end
 
+@inline function _curl_curl_block(
+        di::Int, dj::Int, dk::Int,
+        idx2::Float64, idy2::Float64, idz2::Float64,
+        idx::Float64, idy::Float64, idz::Float64,
+        is_fake_2d::Bool,
+    )::SMatrix{3, 3, Float64, 9}
+    lx = (di == 0 ? 2.0 : -1.0) * idx2
+    ly = (dj == 0 ? 2.0 : -1.0) * idy2
+    mx = di == 0 ? 0.5 : 0.25
+    my = dj == 0 ? 0.5 : 0.25
+    gx = (di == 0 ? 0.0 : (di > 0 ? 0.5 : -0.5)) * idx
+    gy = (dj == 0 ? 0.0 : (dj > 0 ? 0.5 : -0.5)) * idy
+    if is_fake_2d
+        mz = 1.0; lz = 0.0; gz = 0.0
+    else
+        mz = dk == 0 ? 0.5 : 0.25
+        lz = (dk == 0 ? 2.0 : -1.0) * idz2
+        gz = (dk == 0 ? 0.0 : (dk > 0 ? 0.5 : -0.5)) * idz
+    end
+    c11 = ly * mx * mz + lz * mx * my
+    c22 = lx * my * mz + lz * mx * my
+    c33 = lx * my * mz + ly * mx * mz
+    c12 = gx * gy * mz
+    c13 = gx * my * gz
+    c23 = mx * gy * gz
+    return SMatrix{3, 3, Float64, 9}(
+        c11, c12, c13,
+        c12, c22, c23,
+        c13, c23, c33
+    )
+end
+
+struct _BlockILUFactors
+    invD::Vector{SMatrix{3, 3, Float64, 9}}
+    L_ptr::Vector{Int}
+    L_col::Vector{Int}
+    L_val::Vector{SMatrix{3, 3, Float64, 9}}
+    U_ptr::Vector{Int}
+    U_col::Vector{Int}
+    U_val::Vector{SMatrix{3, 3, Float64, 9}}
+    tmp::Vector{Float64}
+    is_dilu::Bool
+end
+
+@inline function _find_sorted_col(cols::Vector{Int}, lo::Int, hi::Int, target::Int)::Int
+    while lo <= hi
+        mid = (lo + hi) >>> 1
+        @inbounds c = cols[mid]
+        if c == target
+            return mid
+        elseif c < target
+            lo = mid + 1
+        else
+            hi = mid - 1
+        end
+    end
+    return 0
+end
+
+@inline function _safe_inv_3x3(
+        B::SMatrix{3, 3, Float64, 9}, fallback::SMatrix{3, 3, Float64, 9}
+    )::SMatrix{3, 3, Float64, 9}
+    d = det(B)
+    if isfinite(d) && abs(d) > 1.0e-18
+        return inv(B)
+    end
+    return inv(fallback)
+end
+
+function _build_block_ilu(
+        sim::ImplicitPICSimulation, dt::Float64,
+        dofs::Vector{Tuple{Int, Int, Int, Int, SMatrix{3, 3, Float64, 9}}},
+        ptype::PrecondType; active_only::Bool = false
+    )::Union{Nothing, _BlockILUFactors}
+    (ptype == PRECOND_DILU || ptype == PRECOND_MBILU || ptype == PRECOND_BILU) || return nothing
+    n_nodes = length(dofs)
+    n_nodes == 0 && return nothing
+
+    grid = sim.grid
+    nlev = n_levels(grid)
+    is_fake_2d = grid.is_fake_2d
+    theta = sim.solver_cfg.theta
+    th_dt = theta * dt
+    c_curl2 = th_dt * th_dt
+    c_mm = fourPI * th_dt
+    is_per = grid.config.is_periodic
+
+    dof_map = Dict{NTuple{4, Int}, Int}()
+    sizehint!(dof_map, n_nodes)
+    @inbounds for u in 1:n_nodes
+        lev, i, j, k, _ = dofs[u]
+        dof_map[(lev, i, j, k)] = u
+    end
+
+    # Domain cell counts per level (periodic nodal wrap period = nx_c, etc.)
+    dom_lo = Vector{NTuple{3, Int}}(undef, nlev)
+    dom_n = Vector{NTuple{3, Int}}(undef, nlev)
+    lev_inv_dx = Vector{NTuple{3, Float64}}(undef, nlev)
+    for lev in 0:(nlev - 1)
+        drx, dry, drz = grid.domain_bounds[lev + 1]
+        dom_lo[lev + 1] = (first(drx), first(dry), first(drz))
+        dom_n[lev + 1] = (length(drx), length(dry), length(drz))
+        lev_inv_dx[lev + 1] = inv_cell_size(grid, lev)
+    end
+
+    # Build L and U pattern + block values in compressed row order
+    D_orig = Vector{SMatrix{3, 3, Float64, 9}}(undef, n_nodes)
+    D_tilde = Vector{SMatrix{3, 3, Float64, 9}}(undef, n_nodes)
+    L_ptr = Vector{Int}(undef, n_nodes + 1)
+    U_ptr = Vector{Int}(undef, n_nodes + 1)
+    L_col = Int[]
+    U_col = Int[]
+    L_val = SMatrix{3, 3, Float64, 9}[]
+    U_val = SMatrix{3, 3, Float64, 9}[]
+    sizehint!(L_col, 6 * n_nodes)
+    sizehint!(U_col, 6 * n_nodes)
+    sizehint!(L_val, 6 * n_nodes)
+    sizehint!(U_val, 6 * n_nodes)
+
+    nbr_l = Vector{Tuple{Int, SMatrix{3, 3, Float64, 9}}}()
+    nbr_u = Vector{Tuple{Int, SMatrix{3, 3, Float64, 9}}}()
+    I3 = SMatrix{3, 3, Float64, 9}(1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0)
+    k_range = is_fake_2d ? (0:0) : (-1:1)
+
+    for lev in 0:(nlev - 1)
+        m_mf = sim.node_mm[lev + 1]
+        ns_mf = grid.node_status[lev + 1]
+        idx, idy, idz = lev_inv_dx[lev + 1]
+        idx2 = idx * idx; idy2 = idy * idy; idz2 = is_fake_2d ? 0.0 : (idz * idz)
+        xlo_d, ylo_d, zlo_d = dom_lo[lev + 1]
+        nx_d, ny_d, nz_d = dom_n[lev + 1]
+
+        AMReX.each_fab(m_mf) do mfi, vbx, m_arr
+            ns_arr = AMReX.iarray4(ns_mf, mfi)
+            rx, ry, rz = AMReX.bounds(vbx)
+            @inbounds for k in rz, j in ry, i in rx
+                st = ns_arr[i, j, k, 1]
+                (Bit.is_owner(st) && (!active_only || Bit.is_kinetic_active(st))) || continue
+                u = dof_map[(lev, i, j, k)]
+                L_ptr[u] = length(L_col) + 1
+                U_ptr[u] = length(U_col) + 1
+                empty!(nbr_l)
+                empty!(nbr_u)
+
+                for dk in k_range, dj in -1:1, di in -1:1
+                    base = stencil_offset_to_idx(di, dj, dk, is_fake_2d) * 9
+                    M_blk = SMatrix{3, 3, Float64, 9}(
+                        m_arr[i, j, k, base + 1], m_arr[i, j, k, base + 2], m_arr[i, j, k, base + 3],
+                        m_arr[i, j, k, base + 4], m_arr[i, j, k, base + 5], m_arr[i, j, k, base + 6],
+                        m_arr[i, j, k, base + 7], m_arr[i, j, k, base + 8], m_arr[i, j, k, base + 9],
+                    )
+                    C_blk = _curl_curl_block(di, dj, dk, idx2, idy2, idz2, idx, idy, idz, is_fake_2d)
+                    A_blk = c_curl2 * C_blk + c_mm * M_blk
+                    if di == 0 && dj == 0 && dk == 0
+                        D_blk = I3 + A_blk
+                        D_orig[u] = D_blk
+                        D_tilde[u] = D_blk
+                    else
+                        ni = (lev == 0 && is_per[1]) ? (xlo_d + mod(i + di - xlo_d, nx_d)) : (i + di)
+                        nj = (lev == 0 && is_per[2]) ? (ylo_d + mod(j + dj - ylo_d, ny_d)) : (j + dj)
+                        nk = is_fake_2d ? k : ((lev == 0 && is_per[3]) ? (zlo_d + mod(k + dk - zlo_d, nz_d)) : (k + dk))
+                        v = get(dof_map, (lev, ni, nj, nk), 0)
+                        if v > 0 && v != u
+                            if v < u
+                                push!(nbr_l, (v, A_blk))
+                            else
+                                push!(nbr_u, (v, A_blk))
+                            end
+                        end
+                    end
+                end
+
+                # Sort neighbors by column index and merge duplicate wrapped offsets (e.g. small periodic dims)
+                if length(nbr_l) > 1
+                    sort!(nbr_l; by = first)
+                end
+                for idx_l in eachindex(nbr_l)
+                    col_l, val_l = nbr_l[idx_l]
+                    if !isempty(L_col) && length(L_col) >= L_ptr[u] && L_col[end] == col_l
+                        L_val[end] = L_val[end] + val_l
+                    else
+                        push!(L_col, col_l)
+                        push!(L_val, val_l)
+                    end
+                end
+                if length(nbr_u) > 1
+                    sort!(nbr_u; by = first)
+                end
+                for idx_u in eachindex(nbr_u)
+                    col_u, val_u = nbr_u[idx_u]
+                    if !isempty(U_col) && length(U_col) >= U_ptr[u] && U_col[end] == col_u
+                        U_val[end] = U_val[end] + val_u
+                    else
+                        push!(U_col, col_u)
+                        push!(U_val, val_u)
+                    end
+                end
+            end
+        end
+    end
+    L_ptr[n_nodes + 1] = length(L_col) + 1
+    U_ptr[n_nodes + 1] = length(U_col) + 1
+
+    invD = Vector{SMatrix{3, 3, Float64, 9}}(undef, n_nodes)
+    is_dilu = (ptype == PRECOND_DILU)
+    omega_mbilu = ptype == PRECOND_MBILU ? 0.5 : 0.0
+
+    @inbounds if is_dilu
+        # Block-DILU: keep L and U unmodified, update diagonal Schur approximations forward
+        for u in 1:n_nodes
+            invD_u = _safe_inv_3x3(D_tilde[u], D_orig[u])
+            invD[u] = invD_u
+            for pu in U_ptr[u]:(U_ptr[u + 1] - 1)
+                v = U_col[pu]
+                pl = _find_sorted_col(L_col, L_ptr[v], L_ptr[v + 1] - 1, u)
+                if pl != 0
+                    D_tilde[v] = D_tilde[v] - L_val[pl] * invD_u * U_val[pu]
+                end
+            end
+        end
+    else
+        # Real 3x3 Block-ILU(0) (DILU-free full zero-fill block LU in place)
+        for u in 1:n_nodes
+            for pk in L_ptr[u]:(L_ptr[u + 1] - 1)
+                k = L_col[pk]
+                Lk = L_val[pk] * invD[k]
+                L_val[pk] = Lk
+                for pj in U_ptr[k]:(U_ptr[k + 1] - 1)
+                    j = U_col[pj]
+                    prod = Lk * U_val[pj]
+                    if j == u
+                        D_tilde[u] = D_tilde[u] - prod
+                    elseif j < u
+                        pl = _find_sorted_col(L_col, L_ptr[u], L_ptr[u + 1] - 1, j)
+                        if pl != 0
+                            L_val[pl] = L_val[pl] - prod
+                        elseif omega_mbilu > 0.0
+                            D_tilde[u] = D_tilde[u] - omega_mbilu * prod
+                        end
+                    else
+                        pu = _find_sorted_col(U_col, U_ptr[u], U_ptr[u + 1] - 1, j)
+                        if pu != 0
+                            U_val[pu] = U_val[pu] - prod
+                        elseif omega_mbilu > 0.0
+                            D_tilde[u] = D_tilde[u] - omega_mbilu * prod
+                        end
+                    end
+                end
+            end
+            invD[u] = _safe_inv_3x3(D_tilde[u], D_orig[u])
+        end
+    end
+
+    return _BlockILUFactors(invD, L_ptr, L_col, L_val, U_ptr, U_col, U_val, Vector{Float64}(undef, 3 * n_nodes), is_dilu)
+end
+
 struct _ImplicitPrecondOp
     dofs::Vector{Tuple{Int, Int, Int, Int, SMatrix{3, 3, Float64, 9}}}
     precond_type::PrecondType
     ndof::Int
+    ilu::Union{Nothing, _BlockILUFactors}
 end
+_ImplicitPrecondOp(dofs, precond_type::PrecondType, ndof::Int) = _ImplicitPrecondOp(dofs, precond_type, ndof, nothing)
 Base.eltype(::Type{_ImplicitPrecondOp}) = Float64
 Base.eltype(::_ImplicitPrecondOp) = Float64
 Base.size(op::_ImplicitPrecondOp) = (op.ndof, op.ndof)
 Base.size(op::_ImplicitPrecondOp, ::Integer) = op.ndof
+
+@inline function _mul_block3_sub(
+        B::SMatrix{3, 3, Float64, 9}, x::AbstractVector{Float64}, off::Int,
+        v1::Float64, v2::Float64, v3::Float64
+    )::NTuple{3, Float64}
+    @inbounds begin
+        z1 = x[off + 1]; z2 = x[off + 2]; z3 = x[off + 3]
+        return (
+            v1 - (B[1, 1] * z1 + B[1, 2] * z2 + B[1, 3] * z3),
+            v2 - (B[2, 1] * z1 + B[2, 2] * z2 + B[2, 3] * z3),
+            v3 - (B[3, 1] * z1 + B[3, 2] * z2 + B[3, 3] * z3),
+        )
+    end
+end
+
 function LinearAlgebra.mul!(y::AbstractVector{Float64}, op::_ImplicitPrecondOp, x::AbstractVector{Float64})
     ptype = op.precond_type
     if ptype == PRECOND_NONE
         copyto!(y, x)
         return y
     end
-    dofs = op.dofs
-    @inbounds for n in eachindex(dofs)
-        inv_B = dofs[n][5]
-        base = 3 * (n - 1)
-        x1 = x[base + 1]
-        x2 = x[base + 2]
-        x3 = x[base + 3]
-        y[base + 1] = inv_B[1, 1] * x1 + inv_B[1, 2] * x2 + inv_B[1, 3] * x3
-        y[base + 2] = inv_B[2, 1] * x1 + inv_B[2, 2] * x2 + inv_B[2, 3] * x3
-        y[base + 3] = inv_B[3, 1] * x1 + inv_B[3, 2] * x2 + inv_B[3, 3] * x3
-    end
-    if (ptype == PRECOND_DILU || ptype == PRECOND_MBILU || ptype == PRECOND_BILU) && length(dofs) > 2
-        omega_ilu = ptype == PRECOND_MBILU ? 0.65 : (ptype == PRECOND_BILU ? 0.8 : 0.5)
-        c_n = 0.5 * omega_ilu * (1.0 - omega_ilu)
-        @inbounds for n in 2:length(dofs)
-            b0 = 3 * (n - 1); bp = 3 * (n - 2)
-            y[b0 + 1] += c_n * y[bp + 1]
-            y[b0 + 2] += c_n * y[bp + 2]
-            y[b0 + 3] += c_n * y[bp + 3]
+    ilu = op.ilu
+    if ilu === nothing
+        dofs = op.dofs
+        @inbounds for n in eachindex(dofs)
+            inv_B = dofs[n][5]
+            base = 3 * (n - 1)
+            x1 = x[base + 1]; x2 = x[base + 2]; x3 = x[base + 3]
+            y[base + 1] = inv_B[1, 1] * x1 + inv_B[1, 2] * x2 + inv_B[1, 3] * x3
+            y[base + 2] = inv_B[2, 1] * x1 + inv_B[2, 2] * x2 + inv_B[2, 3] * x3
+            y[base + 3] = inv_B[3, 1] * x1 + inv_B[3, 2] * x2 + inv_B[3, 3] * x3
         end
-        @inbounds for n in (length(dofs) - 1):-1:1
-            b0 = 3 * (n - 1); bn = 3 * n
-            y[b0 + 1] += c_n * y[bn + 1]
-            y[b0 + 2] += c_n * y[bn + 2]
-            y[b0 + 3] += c_n * y[bn + 3]
+        return y
+    end
+
+    invD = ilu.invD
+    L_ptr = ilu.L_ptr; L_col = ilu.L_col; L_val = ilu.L_val
+    U_ptr = ilu.U_ptr; U_col = ilu.U_col; U_val = ilu.U_val
+    tmp = ilu.tmp
+    n_nodes = length(invD)
+
+    @inbounds if ilu.is_dilu
+        # (D + L) D^{-1} (D + U) y = x
+        # 1. w_u = D^{-1} (x_u - sum_{c < u} L_{uc} w_c)
+        for u in 1:n_nodes
+            bu = 3 * (u - 1)
+            r1 = x[bu + 1]; r2 = x[bu + 2]; r3 = x[bu + 3]
+            for pl in L_ptr[u]:(L_ptr[u + 1] - 1)
+                c = L_col[pl]
+                r1, r2, r3 = _mul_block3_sub(L_val[pl], tmp, 3 * (c - 1), r1, r2, r3)
+            end
+            invD_u = invD[u]
+            tmp[bu + 1] = invD_u[1, 1] * r1 + invD_u[1, 2] * r2 + invD_u[1, 3] * r3
+            tmp[bu + 2] = invD_u[2, 1] * r1 + invD_u[2, 2] * r2 + invD_u[2, 3] * r3
+            tmp[bu + 3] = invD_u[3, 1] * r1 + invD_u[3, 2] * r2 + invD_u[3, 3] * r3
+        end
+        # 2. y_u = w_u - D^{-1} sum_{j > u} U_{uj} y_j
+        for u in n_nodes:-1:1
+            bu = 3 * (u - 1)
+            r1 = 0.0; r2 = 0.0; r3 = 0.0
+            for pu in U_ptr[u]:(U_ptr[u + 1] - 1)
+                j = U_col[pu]
+                r1, r2, r3 = _mul_block3_sub(U_val[pu], y, 3 * (j - 1), r1, r2, r3) # r = -sum U y
+            end
+            invD_u = invD[u]
+            y[bu + 1] = tmp[bu + 1] + (invD_u[1, 1] * r1 + invD_u[1, 2] * r2 + invD_u[1, 3] * r3)
+            y[bu + 2] = tmp[bu + 2] + (invD_u[2, 1] * r1 + invD_u[2, 2] * r2 + invD_u[2, 3] * r3)
+            y[bu + 3] = tmp[bu + 3] + (invD_u[3, 1] * r1 + invD_u[3, 2] * r2 + invD_u[3, 3] * r3)
+        end
+    else
+        # (I + L_tilde) (D + U) y = x
+        # 1. z_u = x_u - sum_{c < u} L_tilde_{uc} z_c
+        for u in 1:n_nodes
+            bu = 3 * (u - 1)
+            r1 = x[bu + 1]; r2 = x[bu + 2]; r3 = x[bu + 3]
+            for pl in L_ptr[u]:(L_ptr[u + 1] - 1)
+                c = L_col[pl]
+                r1, r2, r3 = _mul_block3_sub(L_val[pl], tmp, 3 * (c - 1), r1, r2, r3)
+            end
+            tmp[bu + 1] = r1
+            tmp[bu + 2] = r2
+            tmp[bu + 3] = r3
+        end
+        # 2. y_u = D^{-1} (z_u - sum_{j > u} U_{uj} y_j)
+        for u in n_nodes:-1:1
+            bu = 3 * (u - 1)
+            r1 = tmp[bu + 1]; r2 = tmp[bu + 2]; r3 = tmp[bu + 3]
+            for pu in U_ptr[u]:(U_ptr[u + 1] - 1)
+                j = U_col[pu]
+                r1, r2, r3 = _mul_block3_sub(U_val[pu], y, 3 * (j - 1), r1, r2, r3)
+            end
+            invD_u = invD[u]
+            y[bu + 1] = invD_u[1, 1] * r1 + invD_u[1, 2] * r2 + invD_u[1, 3] * r3
+            y[bu + 2] = invD_u[2, 1] * r1 + invD_u[2, 2] * r2 + invD_u[2, 3] * r3
+            y[bu + 3] = invD_u[3, 1] * r1 + invD_u[3, 2] * r2 + invD_u[3, 3] * r3
         end
     end
     return y
@@ -1254,7 +1576,8 @@ function solve_implicit_E!(
 
     # Step 2 (Homogeneous matvec): operator keeps non-active nodes at 0
     A_op = _MaxwellLinearOp(sim, dt, ndof, active_only)
-    P_op = _ImplicitPrecondOp(dofs, cfg.precond_type, ndof)
+    ilu_factors = _build_block_ilu(sim, dt, dofs, cfg.precond_type; active_only = active_only)
+    P_op = _ImplicitPrecondOp(dofs, cfg.precond_type, ndof, ilu_factors)
     b_dist = MPIDistVector(b_vec)
     x0_dist = MPIDistVector(x0_vec)
 
@@ -2035,6 +2358,92 @@ function LinearAlgebra.mul!(y::AbstractVector{Float64}, op::_DivELinearOp, x::Ab
     return y
 end
 
+function _solve_divE_mlmg!(sim::ImplicitPICSimulation)
+    grid = sim.grid
+    cfg = sim.solver_cfg
+    nlev = n_levels(grid)
+    is_fake_2d = grid.is_fake_2d
+    chi_floor = sim.chi_floor_ref[]
+    is_per = grid.config.is_periodic
+
+    info = AMReX.LPInfo()
+    op = AMReX.MLABecLaplacian(grid.amr; info = info, ncomp = 1)
+    bc_axis(d::Int) = (is_per[d] || (is_fake_2d && d == 3)) ? AMReX.LOPeriodic : AMReX.LONeumann
+    lo_bc = (bc_axis(1), bc_axis(2), bc_axis(3))
+    AMReX.set_domain_bc!(op, lo_bc, lo_bc)
+    AMReX.set_scalars!(op, 0.0, 1.0)
+
+    for lev in 0:(nlev - 1)
+        chi_mf = sim.node_chi[lev + 1]
+        bfx = AMReX.allocate_face_mf(grid.amr, lev, 1, 1, 0; init_val = 0.0)
+        bfy = AMReX.allocate_face_mf(grid.amr, lev, 2, 1, 0; init_val = 0.0)
+        bfz = AMReX.allocate_face_mf(grid.amr, lev, 3, 1, 0; init_val = fourPI * chi_floor)
+
+        AMReX.each_fab(bfx) do mfi, vbx, arr_x
+            chi_arr = AMReX.array4(chi_mf, mfi)
+            rx, ry, rz = AMReX.bounds(vbx)
+            if is_fake_2d
+                @inbounds for k in rz, j in ry, i in rx
+                    c1 = max(chi_arr[i, j, 0, 1], chi_floor)
+                    c2 = max(chi_arr[i, j + 1, 0, 1], chi_floor)
+                    arr_x[i, j, k, 1] = fourPI * 0.5 * (c1 + c2)
+                end
+            else
+                @inbounds for k in rz, j in ry, i in rx
+                    c1 = max(chi_arr[i, j, k, 1], chi_floor)
+                    c2 = max(chi_arr[i, j + 1, k, 1], chi_floor)
+                    c3 = max(chi_arr[i, j, k + 1, 1], chi_floor)
+                    c4 = max(chi_arr[i, j + 1, k + 1, 1], chi_floor)
+                    arr_x[i, j, k, 1] = fourPI * 0.25 * (c1 + c2 + c3 + c4)
+                end
+            end
+        end
+
+        AMReX.each_fab(bfy) do mfi, vbx, arr_y
+            chi_arr = AMReX.array4(chi_mf, mfi)
+            rx, ry, rz = AMReX.bounds(vbx)
+            if is_fake_2d
+                @inbounds for k in rz, j in ry, i in rx
+                    c1 = max(chi_arr[i, j, 0, 1], chi_floor)
+                    c2 = max(chi_arr[i + 1, j, 0, 1], chi_floor)
+                    arr_y[i, j, k, 1] = fourPI * 0.5 * (c1 + c2)
+                end
+            else
+                @inbounds for k in rz, j in ry, i in rx
+                    c1 = max(chi_arr[i, j, k, 1], chi_floor)
+                    c2 = max(chi_arr[i + 1, j, k, 1], chi_floor)
+                    c3 = max(chi_arr[i, j, k + 1, 1], chi_floor)
+                    c4 = max(chi_arr[i + 1, j, k + 1, 1], chi_floor)
+                    arr_y[i, j, k, 1] = fourPI * 0.25 * (c1 + c2 + c3 + c4)
+                end
+            end
+        end
+
+        if !is_fake_2d
+            AMReX.each_fab(bfz) do mfi, vbx, arr_z
+                chi_arr = AMReX.array4(chi_mf, mfi)
+                rx, ry, rz = AMReX.bounds(vbx)
+                @inbounds for k in rz, j in ry, i in rx
+                    c1 = max(chi_arr[i, j, k, 1], chi_floor)
+                    c2 = max(chi_arr[i + 1, j, k, 1], chi_floor)
+                    c3 = max(chi_arr[i, j + 1, k, 1], chi_floor)
+                    c4 = max(chi_arr[i + 1, j + 1, k, 1], chi_floor)
+                    arr_z[i, j, k, 1] = fourPI * 0.25 * (c1 + c2 + c3 + c4)
+                end
+            end
+        end
+
+        AMReX.set_a_coeffs!(op, lev, 0.0)
+        AMReX.set_b_coeffs!(op, lev, (bfx, bfy, bfz))
+        AMReX.set_level_bc!(op, lev, nothing)
+        AMReX.set_val!(sim.center_phi[lev + 1], 0.0)
+    end
+
+    mlmg = AMReX.MLMG(op; verbose = 0, max_iter = cfg.divE_max_iter)
+    AMReX.solve!(mlmg, sim.center_phi, sim.center_divE_rhs; reltol = cfg.divE_tol, abstol = cfg.divE_tol)
+    return nothing
+end
+
 function divE_cleaning!(sim::ImplicitPICSimulation, dt::Float64 = 0.0; active_only::Bool = false)
     grid = sim.grid
     cfg = sim.solver_cfg
@@ -2125,11 +2534,22 @@ function divE_cleaning!(sim::ImplicitPICSimulation, dt::Float64 = 0.0; active_on
             end
         end
 
-        # Subtract mean in fully periodic domain so Poisson problem is consistent
-        # When active_only is true, exterior phi = 0 anchors the Dirichlet nullspace
-        if all(grid.config.is_periodic) && !active_only
+        use_mlmg = (cfg.divE_solver === :mlmg && !active_only)
+        # Subtract global mean in singular Periodic / MLMG-Neumann Poisson problems
+        if (all(grid.config.is_periodic) && !active_only) || use_mlmg
             b_mean = _mpi_sum(sum(b_vec)) / total_ncells
             b_vec .-= b_mean
+            if use_mlmg
+                for lev in 0:(nlev - 1)
+                    cRhs = sim.center_divE_rhs[lev + 1]
+                    AMReX.each_fab(cRhs) do _, vbx, r_arr
+                        rx, ry, rz = AMReX.bounds(vbx)
+                        @inbounds for k in rz, j in ry, i in rx
+                            r_arr[i, j, k, 1] -= b_mean
+                        end
+                    end
+                end
+            end
         end
 
         # Early exit if Gauss's law residual is already within tolerance
@@ -2139,32 +2559,43 @@ function divE_cleaning!(sim::ImplicitPICSimulation, dt::Float64 = 0.0; active_on
             break
         end
 
-        Krylov.gmres!(ws_div, A_div, MPIDistVector(b_vec); atol = cfg.divE_tol, rtol = cfg.divE_tol, itmax = cfg.divE_max_iter)
-        phi_sol = ws_div.x
-
-        # Unpack phi_sol and compute nodal grad(phi)
-        idx_ref[] = 1
-        for lev in 0:(nlev - 1)
-            phi_mf = sim.center_phi[lev + 1]
-            cs = grid.cell_status[lev + 1]
-            AMReX.set_val!(phi_mf, 0.0)
-            AMReX.each_fab(phi_mf) do mfi, vbx, p_arr
-                st_arr = AMReX.iarray4(cs, mfi)
-                rx, ry, rz = AMReX.bounds(vbx)
-                k_idx = idx_ref[]
-                @inbounds for k in rz, j in ry, i in rx
-                    st = st_arr[i, j, k, 1]
-                    if Bit.is_owner(st) && !Bit.is_refined(st) && (!active_only || Bit.is_kinetic_active(st))
-                        p_arr[i, j, k, 1] = phi_sol[k_idx]
-                        k_idx += 1
-                    end
-                end
-                idx_ref[] = k_idx
+        if use_mlmg
+            _solve_divE_mlmg!(sim)
+            for lev in 0:(nlev - 1)
+                phi_mf = sim.center_phi[lev + 1]
+                apply_pe_zero_gradient_bc!(grid, lev, phi_mf)
+                inv_dx = inv_cell_size(grid, lev)
+                grad_center_to_node!(phi_mf, sim.node_grad_phi[lev + 1], inv_dx; is_fake_2d = is_fake_2d)
+                apply_node_E_bc!(grid, lev, sim.node_grad_phi[lev + 1], sim.field_bc; clamp_lev_boundary = (lev == 0))
             end
-            apply_pe_zero_gradient_bc!(grid, lev, phi_mf)
-            inv_dx = inv_cell_size(grid, lev)
-            grad_center_to_node!(phi_mf, sim.node_grad_phi[lev + 1], inv_dx; is_fake_2d = is_fake_2d)
-            apply_node_E_bc!(grid, lev, sim.node_grad_phi[lev + 1], sim.field_bc; clamp_lev_boundary = (lev == 0))
+        else
+            Krylov.gmres!(ws_div, A_div, MPIDistVector(b_vec); atol = cfg.divE_tol, rtol = cfg.divE_tol, itmax = cfg.divE_max_iter)
+            phi_sol = ws_div.x
+
+            # Unpack phi_sol and compute nodal grad(phi)
+            idx_ref[] = 1
+            for lev in 0:(nlev - 1)
+                phi_mf = sim.center_phi[lev + 1]
+                cs = grid.cell_status[lev + 1]
+                AMReX.set_val!(phi_mf, 0.0)
+                AMReX.each_fab(phi_mf) do mfi, vbx, p_arr
+                    st_arr = AMReX.iarray4(cs, mfi)
+                    rx, ry, rz = AMReX.bounds(vbx)
+                    k_idx = idx_ref[]
+                    @inbounds for k in rz, j in ry, i in rx
+                        st = st_arr[i, j, k, 1]
+                        if Bit.is_owner(st) && !Bit.is_refined(st) && (!active_only || Bit.is_kinetic_active(st))
+                            p_arr[i, j, k, 1] = phi_sol[k_idx]
+                            k_idx += 1
+                        end
+                    end
+                    idx_ref[] = k_idx
+                end
+                apply_pe_zero_gradient_bc!(grid, lev, phi_mf)
+                inv_dx = inv_cell_size(grid, lev)
+                grad_center_to_node!(phi_mf, sim.node_grad_phi[lev + 1], inv_dx; is_fake_2d = is_fake_2d)
+                apply_node_E_bc!(grid, lev, sim.node_grad_phi[lev + 1], sim.field_bc; clamp_lev_boundary = (lev == 0))
+            end
         end
 
         # Shift charged particle positions instead of modifying node_E
@@ -2442,7 +2873,8 @@ function _solve_ecsim_linear_rhs!(
     ndof = length(rhs_in)
 
     A_op = _MaxwellLinearOp(sim, dt, ndof)
-    P_op = _ImplicitPrecondOp(dofs, cfg.precond_type, ndof)
+    ilu_factors = _build_block_ilu(sim, dt, dofs, cfg.precond_type; active_only = false)
+    P_op = _ImplicitPrecondOp(dofs, cfg.precond_type, ndof, ilu_factors)
 
     rhs_dist = MPIDistVector(rhs_in)
     if cfg.krylov_type == SOLVER_BICGSTAB
