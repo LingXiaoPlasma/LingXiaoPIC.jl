@@ -493,3 +493,232 @@ function sync_amr_fields!(
     end
     return nothing
 end
+
+# ---------------------------------------------------------------------------
+# Dynamic AMR Regridding & Particle-Weighted Load Balancing
+# ---------------------------------------------------------------------------
+
+const _PICSim = Union{HybridSimulation, ImplicitPICSimulation, ExplicitPICSimulation}
+
+@inline function _refresh_pic_moments!(sim::HybridSimulation)
+    sum_all_species_moments!(sim)
+    save_current_moments_to_prev!(sim)
+    return nothing
+end
+@inline _refresh_pic_moments!(sim::ImplicitPICSimulation) = (sum_implicit_species_moments!(sim); nothing)
+@inline _refresh_pic_moments!(sim::ExplicitPICSimulation) = (sum_explicit_species_moments!(sim); nothing)
+
+function _redistribute_all_species!(sim::_PICSim)
+    for sp in sim.species
+        empty!(sp.backups)
+        empty!(sp.active_backup_keys)
+        AMReX.redistribute!(sp.pc)
+        AMReX.reserve_and_resize_data!(sp.pc)
+    end
+    return nothing
+end
+
+function _transfer_level_field!(
+        new_vec::AbstractVector{<:AMReX.JlMultiFab},
+        old_vec::AbstractVector{<:AMReX.JlMultiFab},
+        grid::PICGrid,
+        ncomp::Int,
+        interp_type::AMReX.InterpType,
+    )
+    new_nlev = length(new_vec)
+    old_nlev = length(old_vec)
+    for lev in 0:(new_nlev - 1)
+        fgeom = geometry(grid, lev)
+        if lev == 0
+            AMReX.parallel_copy!(new_vec[1], old_vec[1], fgeom; ncomp = ncomp)
+        else
+            clev = lev - 1
+            rr = Int32.(AMReX.ref_ratio_tuple(grid.amr, clev))
+            AMReX.interp_from_coarse_to_fine!(
+                new_vec[lev], new_vec[lev + 1],
+                0, ncomp, rr,
+                geometry(grid, clev), fgeom,
+                interp_type, 0,
+            )
+            if lev < old_nlev
+                AMReX.parallel_copy!(new_vec[lev + 1], old_vec[lev + 1], fgeom; ncomp = ncomp)
+            end
+        end
+        AMReX.fill_boundary!(new_vec[lev + 1], fgeom)
+    end
+    return nothing
+end
+
+function _copy_existing_level_field!(
+        new_vec::AbstractVector{<:AMReX.JlMultiFab},
+        old_vec::AbstractVector{<:AMReX.JlMultiFab},
+        grid::PICGrid,
+        ncomp::Int,
+    )
+    for lev in 0:(length(new_vec) - 1)
+        geom = geometry(grid, lev)
+        AMReX.parallel_copy!(new_vec[lev + 1], old_vec[lev + 1], geom; ncomp = ncomp)
+        AMReX.fill_boundary!(new_vec[lev + 1], geom)
+    end
+    return nothing
+end
+
+"""
+    regrid_pic!(sim, tag_cb=nothing; base_lev=0, load_balance=false,
+                particle_weight=1.0, strategy=:knapsack)
+
+Dynamically rebuild the AMR mesh hierarchy above `base_lev` using optional tagging callback
+`tag_cb(lev, tags, time)` (plus any registered static refinement shapes on `sim.grid.amr`),
+reallocate and transfer all electromagnetic/fluid fields across the new grid hierarchy,
+redistribute all particle species, and refresh moments. Optionally invokes
+[`load_balance_pic!`](@ref) immediately after regridding.
+"""
+function regrid_pic!(
+        sim::_PICSim,
+        tag_cb::Union{Nothing, Function} = nothing;
+        base_lev::Int = 0,
+        load_balance::Bool = false,
+        particle_weight::Float64 = 1.0,
+        strategy::Symbol = :knapsack,
+    )
+    grid = sim.grid
+    if grid.config.max_level <= 0
+        if load_balance
+            load_balance_pic!(sim; particle_weight = particle_weight, strategy = strategy)
+        end
+        return sim
+    end
+
+    if n_levels(grid) > 1
+        sync_amr_fields!(grid, sim.center_B, sim.node_B, sim.node_E, sim.field_bc)
+    end
+
+    old_cB = sim.center_B
+    old_nB = sim.node_B
+    old_nE = sim.node_E
+    old_cPe = sim isa HybridSimulation ? sim.center_Pe_state : nothing
+    old_cHyp = sim isa ExplicitPICSimulation ? nothing : sim.center_hyp_phi
+
+    if tag_cb !== nothing
+        AMReX.on_error_est!(tag_cb, grid.amr)
+    end
+    try
+        AMReX.regrid_levels!(grid.amr, base_lev, sim.time)
+    finally
+        if tag_cb !== nothing
+            AMReX.on_error_est!(nothing, grid.amr)
+        end
+    end
+
+    new_geoms = AMReX.cache_level_geometries(grid.amr)
+    resize!(grid.geoms, length(new_geoms))
+    Base.copy!(grid.geoms, new_geoms)
+    rebuild_status_masks!(grid)
+    reallocate_fields!(sim)
+
+    _transfer_level_field!(sim.center_B, old_cB, grid, 3, AMReX.CellConservativeLinear)
+    _transfer_level_field!(sim.node_B, old_nB, grid, 3, AMReX.NodeBilinear)
+    _transfer_level_field!(sim.node_E, old_nE, grid, 3, AMReX.NodeBilinear)
+    if old_cPe !== nothing
+        _transfer_level_field!(sim.center_Pe_state, old_cPe, grid, 1, AMReX.CellConservativeLinear)
+    end
+    if old_cHyp !== nothing
+        _transfer_level_field!(sim.center_hyp_phi, old_cHyp, grid, 1, AMReX.CellConservativeLinear)
+    end
+
+    sync_amr_fields!(grid, sim.center_B, sim.node_B, sim.node_E, sim.field_bc)
+    if old_cPe !== nothing
+        for lev in 0:(n_levels(grid) - 1)
+            apply_pe_zero_gradient_bc!(grid, lev, sim.center_Pe_state[lev + 1])
+        end
+    end
+
+    _redistribute_all_species!(sim)
+    _refresh_pic_moments!(sim)
+
+    if load_balance
+        load_balance_pic!(sim; particle_weight = particle_weight, strategy = strategy)
+    end
+    return sim
+end
+
+"""
+    load_balance_pic!(sim; particle_weight=1.0, strategy=:knapsack)
+
+Compute particle-weighted per-box computational costs `n_cells + particle_weight * n_particles`
+across all AMR levels, reassign `DistributionMapping` using `:knapsack` (`make_knapsack_dmap`)
+or `:sfc` (`make_sfc_dmap`), redistribute all fields and particles across MPI ranks, and
+refresh moments.
+"""
+function load_balance_pic!(
+        sim::_PICSim;
+        particle_weight::Float64 = 1.0,
+        strategy::Symbol = :knapsack,
+    )
+    (strategy === :knapsack || strategy === :sfc) || throw(
+        ArgumentError("load_balance_pic!: strategy must be :knapsack or :sfc (got :$strategy)")
+    )
+    particle_weight >= 0.0 || throw(
+        ArgumentError("load_balance_pic!: particle_weight must be >= 0 (got $particle_weight)")
+    )
+
+    grid = sim.grid
+    nlev = n_levels(grid)
+    old_cB = sim.center_B
+    old_nB = sim.node_B
+    old_nE = sim.node_E
+    old_cPe = sim isa HybridSimulation ? sim.center_Pe_state : nothing
+    old_cHyp = sim isa ExplicitPICSimulation ? nothing : sim.center_hyp_phi
+
+    for lev in 0:(nlev - 1)
+        ba = AMReX.box_array(grid.amr, Int32(lev))
+        nboxes = Int(AMReX.size(ba))
+        part_counts = zeros(Float64, nboxes)
+        for sp in sim.species
+            AMReX.each_particle_tile(sp.pc, lev) do pti
+                bidx = Int(AMReX.grid_index(pti)) + 1
+                if 1 <= bidx <= nboxes
+                    part_counts[bidx] += Float64(AMReX.num_particles(pti))
+                end
+            end
+        end
+        if AMReX.parallel_nprocs() > 1
+            AMReX.parallel_reduce_sum_real_vec!(part_counts)
+        end
+
+        costs = Vector{Float64}(undef, nboxes)
+        @inbounds for b in 1:nboxes
+            bx = AMReX.get_box(ba, Int32(b - 1))
+            rx, ry, rz = AMReX.bounds(bx)
+            ncells = length(rx) * length(ry) * length(rz)
+            costs[b] = max(1.0, Float64(ncells) + particle_weight * part_counts[b])
+        end
+
+        dm = strategy === :sfc ? AMReX.make_sfc_dmap(costs, ba) : AMReX.make_knapsack_dmap(costs)
+        AMReX.set_dmap!(grid.amr, Int32(lev), dm)
+    end
+
+    rebuild_status_masks!(grid)
+    reallocate_fields!(sim)
+
+    _copy_existing_level_field!(sim.center_B, old_cB, grid, 3)
+    _copy_existing_level_field!(sim.node_B, old_nB, grid, 3)
+    _copy_existing_level_field!(sim.node_E, old_nE, grid, 3)
+    if old_cPe !== nothing
+        _copy_existing_level_field!(sim.center_Pe_state, old_cPe, grid, 1)
+    end
+    if old_cHyp !== nothing
+        _copy_existing_level_field!(sim.center_hyp_phi, old_cHyp, grid, 1)
+    end
+
+    sync_amr_fields!(grid, sim.center_B, sim.node_B, sim.node_E, sim.field_bc)
+    if old_cPe !== nothing
+        for lev in 0:(nlev - 1)
+            apply_pe_zero_gradient_bc!(grid, lev, sim.center_Pe_state[lev + 1])
+        end
+    end
+
+    _redistribute_all_species!(sim)
+    _refresh_pic_moments!(sim)
+    return sim
+end

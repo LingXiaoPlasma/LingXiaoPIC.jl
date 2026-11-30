@@ -220,3 +220,250 @@ end
     end
     return nothing
 end
+
+# ---------------------------------------------------------------------------
+# Generic Order B-Spline Gather & Deposit Helpers (Val(1)=CIC, Val(2)=TSC, Val(3)=PCS)
+# ---------------------------------------------------------------------------
+
+"""
+    interpolate_node_vector_bspline(arr, x, y, z, plo, inv_dx, is_fake_2d, ::Val{Order}, comp_offset=1)
+
+Interpolate a 3-component nodal field `(fx, fy, fz)` at `(x, y, z)` using B-spline shape
+weights of order `Order` (`Val(1)` CIC, `Val(2)` TSC, `Val(3)` PCS). Zero heap allocations.
+"""
+@inline Base.@propagate_inbounds function interpolate_node_vector_bspline(
+        arr, x::Float64, y::Float64, z::Float64,
+        plo::NTuple{3, Float64}, inv_dx::NTuple{3, Float64},
+        is_fake_2d::Bool, ::Val{1}, comp_offset::Int = 1
+    )::NTuple{3, Float64}
+    (i0, j0, k0), _, w = find_node_interpolation_cic(x, y, z, plo, inv_dx, is_fake_2d)
+    return interpolate_node_vector_cic(arr, i0, j0, k0, w, is_fake_2d, comp_offset)
+end
+
+@inline Base.@propagate_inbounds function interpolate_node_vector_bspline(
+        arr, x::Float64, y::Float64, z::Float64,
+        plo::NTuple{3, Float64}, inv_dx::NTuple{3, Float64},
+        is_fake_2d::Bool, ::Val{Order}, comp_offset::Int = 1
+    )::NTuple{3, Float64} where {Order}
+    bx, wx = bspline_weights_1d((x - plo[1]) * inv_dx[1], Val(Order))
+    by, wy = bspline_weights_1d((y - plo[2]) * inv_dx[2], Val(Order))
+    cx = comp_offset
+    cy = comp_offset + 1
+    cz = comp_offset + 2
+    fx = 0.0
+    fy = 0.0
+    fz = 0.0
+    n_pts = Order + 1
+    if is_fake_2d
+        for jj in 1:n_pts
+            wyj = wy[jj]
+            j = by + jj - 1
+            for ii in 1:n_pts
+                wijk = wx[ii] * wyj
+                i = bx + ii - 1
+                fx += wijk * arr[i, j, 0, cx]
+                fy += wijk * arr[i, j, 0, cy]
+                fz += wijk * arr[i, j, 0, cz]
+            end
+        end
+    else
+        bz, wz = bspline_weights_1d((z - plo[3]) * inv_dx[3], Val(Order))
+        for kk in 1:n_pts
+            wzk = wz[kk]
+            k = bz + kk - 1
+            for jj in 1:n_pts
+                wyjk = wy[jj] * wzk
+                j = by + jj - 1
+                for ii in 1:n_pts
+                    wijk = wx[ii] * wyjk
+                    i = bx + ii - 1
+                    fx += wijk * arr[i, j, k, cx]
+                    fy += wijk * arr[i, j, k, cy]
+                    fz += wijk * arr[i, j, k, cz]
+                end
+            end
+        end
+    end
+    return (fx, fy, fz)
+end
+
+"""
+    deposit_node_vector_bspline!(arr, x, y, z, plo, inv_dx, val::NTuple{3, Float64}, is_fake_2d, ::Val{Order}, comp_offset=1)
+
+Deposit a 3-component vector `val` at `(x, y, z)` onto nodal `arr` with B-spline order `Order`.
+"""
+@inline Base.@propagate_inbounds function deposit_node_vector_bspline!(
+        arr, x::Float64, y::Float64, z::Float64,
+        plo::NTuple{3, Float64}, inv_dx::NTuple{3, Float64},
+        val::NTuple{3, Float64}, is_fake_2d::Bool, ::Val{1}, comp_offset::Int = 1
+    )
+    (i0, j0, k0), _, w = find_node_interpolation_cic(x, y, z, plo, inv_dx, is_fake_2d)
+    return deposit_node_vector_cic!(arr, i0, j0, k0, w, val, is_fake_2d, comp_offset)
+end
+
+@inline Base.@propagate_inbounds function deposit_node_vector_bspline!(
+        arr, x::Float64, y::Float64, z::Float64,
+        plo::NTuple{3, Float64}, inv_dx::NTuple{3, Float64},
+        val::NTuple{3, Float64}, is_fake_2d::Bool, ::Val{Order}, comp_offset::Int = 1
+    ) where {Order}
+    bx, wx = bspline_weights_1d((x - plo[1]) * inv_dx[1], Val(Order))
+    by, wy = bspline_weights_1d((y - plo[2]) * inv_dx[2], Val(Order))
+    vx, vy, vz = val
+    cx = comp_offset
+    cy = comp_offset + 1
+    cz = comp_offset + 2
+    n_pts = Order + 1
+    if is_fake_2d
+        for jj in 1:n_pts
+            wyj = wy[jj]
+            j = by + jj - 1
+            for ii in 1:n_pts
+                wijk = wx[ii] * wyj
+                i = bx + ii - 1
+                arr[i, j, 0, cx] += wijk * vx
+                arr[i, j, 0, cy] += wijk * vy
+                arr[i, j, 0, cz] += wijk * vz
+            end
+        end
+    else
+        bz, wz = bspline_weights_1d((z - plo[3]) * inv_dx[3], Val(Order))
+        for kk in 1:n_pts
+            wzk = wz[kk]
+            k = bz + kk - 1
+            for jj in 1:n_pts
+                wyjk = wy[jj] * wzk
+                j = by + jj - 1
+                for ii in 1:n_pts
+                    wijk = wx[ii] * wyjk
+                    i = bx + ii - 1
+                    arr[i, j, k, cx] += wijk * vx
+                    arr[i, j, k, cy] += wijk * vy
+                    arr[i, j, k, cz] += wijk * vz
+                end
+            end
+        end
+    end
+    return nothing
+end
+
+"""
+    deposit_node_scalar_bspline!(arr, x, y, z, plo, inv_dx, val::Float64, is_fake_2d, ::Val{Order}, comp=1)
+
+Deposit a scalar `val` at `(x, y, z)` onto nodal `arr` component `comp` with B-spline order `Order`.
+"""
+@inline Base.@propagate_inbounds function deposit_node_scalar_bspline!(
+        arr, x::Float64, y::Float64, z::Float64,
+        plo::NTuple{3, Float64}, inv_dx::NTuple{3, Float64},
+        val::Float64, is_fake_2d::Bool, ::Val{1}, comp::Int = 1
+    )
+    (i0, j0, k0), _, w = find_node_interpolation_cic(x, y, z, plo, inv_dx, is_fake_2d)
+    return deposit_node_scalar_cic!(arr, i0, j0, k0, w, val, is_fake_2d, comp)
+end
+
+@inline Base.@propagate_inbounds function deposit_node_scalar_bspline!(
+        arr, x::Float64, y::Float64, z::Float64,
+        plo::NTuple{3, Float64}, inv_dx::NTuple{3, Float64},
+        val::Float64, is_fake_2d::Bool, ::Val{Order}, comp::Int = 1
+    ) where {Order}
+    bx, wx = bspline_weights_1d((x - plo[1]) * inv_dx[1], Val(Order))
+    by, wy = bspline_weights_1d((y - plo[2]) * inv_dx[2], Val(Order))
+    n_pts = Order + 1
+    if is_fake_2d
+        for jj in 1:n_pts
+            wyj = wy[jj]
+            j = by + jj - 1
+            for ii in 1:n_pts
+                arr[bx + ii - 1, j, 0, comp] += (wx[ii] * wyj) * val
+            end
+        end
+    else
+        bz, wz = bspline_weights_1d((z - plo[3]) * inv_dx[3], Val(Order))
+        for kk in 1:n_pts
+            wzk = wz[kk]
+            k = bz + kk - 1
+            for jj in 1:n_pts
+                wyjk = wy[jj] * wzk
+                j = by + jj - 1
+                for ii in 1:n_pts
+                    arr[bx + ii - 1, j, k, comp] += (wx[ii] * wyjk) * val
+                end
+            end
+        end
+    end
+    return nothing
+end
+
+"""
+    deposit_node_moments_bspline!(mom_arr, x, y, z, plo, inv_dx, vals::NTuple{N, Float64}, is_fake_2d, ::Val{Order})
+
+Deposit all `N` particle moment values in `vals` onto nodal `mom_arr` using B-spline order `Order`.
+"""
+@inline Base.@propagate_inbounds function deposit_node_moments_bspline!(
+        mom_arr, x::Float64, y::Float64, z::Float64,
+        plo::NTuple{3, Float64}, inv_dx::NTuple{3, Float64},
+        vals::NTuple{N, Float64}, is_fake_2d::Bool, ::Val{1}
+    ) where {N}
+    (i0, j0, k0), _, weights = find_node_interpolation_cic(x, y, z, plo, inv_dx, is_fake_2d)
+    w_lo, w_hi = weights
+    w000, w100, w010, w110 = w_lo
+    for c in 1:N
+        vc = vals[c]
+        mom_arr[i0, j0, k0, c] += w000 * vc
+        mom_arr[i0 + 1, j0, k0, c] += w100 * vc
+        mom_arr[i0, j0 + 1, k0, c] += w010 * vc
+        mom_arr[i0 + 1, j0 + 1, k0, c] += w110 * vc
+    end
+    if !is_fake_2d
+        w001, w101, w011, w111 = w_hi
+        k1 = k0 + 1
+        for c in 1:N
+            vc = vals[c]
+            mom_arr[i0, j0, k1, c] += w001 * vc
+            mom_arr[i0 + 1, j0, k1, c] += w101 * vc
+            mom_arr[i0, j0 + 1, k1, c] += w011 * vc
+            mom_arr[i0 + 1, j0 + 1, k1, c] += w111 * vc
+        end
+    end
+    return nothing
+end
+
+@inline Base.@propagate_inbounds function deposit_node_moments_bspline!(
+        mom_arr, x::Float64, y::Float64, z::Float64,
+        plo::NTuple{3, Float64}, inv_dx::NTuple{3, Float64},
+        vals::NTuple{N, Float64}, is_fake_2d::Bool, ::Val{Order}
+    ) where {N, Order}
+    bx, wx = bspline_weights_1d((x - plo[1]) * inv_dx[1], Val(Order))
+    by, wy = bspline_weights_1d((y - plo[2]) * inv_dx[2], Val(Order))
+    n_pts = Order + 1
+    if is_fake_2d
+        for jj in 1:n_pts
+            wyj = wy[jj]
+            j = by + jj - 1
+            for ii in 1:n_pts
+                wijk = wx[ii] * wyj
+                i = bx + ii - 1
+                for c in 1:N
+                    mom_arr[i, j, 0, c] += wijk * vals[c]
+                end
+            end
+        end
+    else
+        bz, wz = bspline_weights_1d((z - plo[3]) * inv_dx[3], Val(Order))
+        for kk in 1:n_pts
+            wzk = wz[kk]
+            k = bz + kk - 1
+            for jj in 1:n_pts
+                wyjk = wy[jj] * wzk
+                j = by + jj - 1
+                for ii in 1:n_pts
+                    wijk = wx[ii] * wyjk
+                    i = bx + ii - 1
+                    for c in 1:N
+                        mom_arr[i, j, k, c] += wijk * vals[c]
+                    end
+                end
+            end
+        end
+    end
+    return nothing
+end

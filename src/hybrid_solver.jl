@@ -115,6 +115,12 @@ function HybridSimulation(
         intrinsic_field::Union{Nothing, AbstractMagneticField} = nothing,
         ionosphere = nothing,
     )
+    (1 <= solver_cfg.shape_order <= 3) || throw(
+        ArgumentError("HybridSolverConfig: shape_order must be 1, 2, or 3 (got $(solver_cfg.shape_order))")
+    )
+    grid.config.n_ghost >= solver_cfg.shape_order || throw(
+        ArgumentError("GridConfig: n_ghost ($(grid.config.n_ghost)) must be >= shape_order ($(solver_cfg.shape_order))")
+    )
     nlev = n_levels(grid)
     nspec = length(species_cfgs)
     species = [PicParticles(grid, species_cfgs[s], s) for s in 1:nspec]
@@ -350,7 +356,8 @@ function sum_all_species_moments!(sim::HybridSimulation)
     for s in 1:nspec
         e_s = sum_moments!(
             sim.species[s], grid, sim.node_plasma[s], lorentz_node_B(sim);
-            pbc = sim.part_bc, convert_to_fluid = true
+            pbc = sim.part_bc, convert_to_fluid = true,
+            shape_order = sim.solver_cfg.shape_order,
         )
         sim.species_energy[s] = e_s
         sim.total_plasma_energy += e_s
@@ -989,7 +996,10 @@ function step_hybrid!(sim::HybridSimulation, dt::Float64; boundary_pin_cb::F = n
             # 1. Push particles (v^{n-1/2} -> v^{n+1/2}, x^n -> x^{n+1}) using E^n, B^n
             @timeit sim.timer "push_particles!" begin
                 for sp in sim.species
-                    push_particles!(sp, grid, sim.node_E, lorentz_node_B(sim), dt; push_stage = 0, pbc = sim.part_bc)
+                    push_particles!(
+                        sp, grid, sim.node_E, lorentz_node_B(sim), dt;
+                        push_stage = 0, pbc = sim.part_bc, shape_order = cfg.shape_order
+                    )
                 end
             end
 
@@ -1024,7 +1034,10 @@ function step_hybrid!(sim::HybridSimulation, dt::Float64; boundary_pin_cb::F = n
             # 2. Predictor particle push with (E^n, B^n)
             @timeit sim.timer "push_particles!" begin
                 for sp in sim.species
-                    push_particles!(sp, grid, sim.node_E, lorentz_node_B(sim), dt; push_stage = 1, pbc = sim.part_bc)
+                    push_particles!(
+                        sp, grid, sim.node_E, lorentz_node_B(sim), dt;
+                        push_stage = 1, pbc = sim.part_bc, shape_order = cfg.shape_order
+                    )
                 end
             end
             @timeit sim.timer "sum_all_species_moments!" begin
@@ -1073,7 +1086,10 @@ function step_hybrid!(sim::HybridSimulation, dt::Float64; boundary_pin_cb::F = n
             @timeit sim.timer "push_particles!" begin
                 for sp in sim.species
                     restore_particles_from_pc!(sp, grid)
-                    push_particles!(sp, grid, sim.node_E, lorentz_node_B(sim), dt; push_stage = 1, pbc = sim.part_bc)
+                    push_particles!(
+                        sp, grid, sim.node_E, lorentz_node_B(sim), dt;
+                        push_stage = 1, pbc = sim.part_bc, shape_order = cfg.shape_order
+                    )
                 end
             end
             @timeit sim.timer "sum_all_species_moments!" begin
@@ -1095,10 +1111,38 @@ function step_hybrid!(sim::HybridSimulation, dt::Float64; boundary_pin_cb::F = n
             end
         end
 
+        if nlev > 1
+            sync_amr_fields!(grid, sim.center_B, sim.node_B, sim.node_E, sim.field_bc)
+        end
+
         # Optional electron pressure fluid evolution (advection, conduction, e-i heating)
         if cfg.use_electron_pressure_eq
             @timeit sim.timer "update_Pe_hybrid!" begin
                 update_Pe_hybrid!(sim, dt)
+            end
+            if nlev > 1
+                for flev in (nlev - 1):-1:1
+                    clev = flev - 1
+                    rx, ry, rz = Int32.(AMReX.ref_ratio_tuple(grid.amr, clev))
+                    AMReX.average_down!(
+                        sim.center_Pe_state[flev + 1], sim.center_Pe_state[clev + 1],
+                        geometry(grid, flev), geometry(grid, clev),
+                        Int32(0), Int32(1), rx, ry, rz
+                    )
+                end
+                for lev in 0:(nlev - 1)
+                    if lev > 0
+                        clev = lev - 1
+                        rr = Int32.(AMReX.ref_ratio_tuple(grid.amr, clev))
+                        AMReX.fill_patch_two_levels!(
+                            sim.center_Pe_state[lev + 1], 0.0,
+                            sim.center_Pe_state[lev], sim.center_Pe_state[lev + 1],
+                            0, 0, 1,
+                            geometry(grid, clev), geometry(grid, lev), rr, AMReX.CellConservativeLinear
+                        )
+                    end
+                    apply_pe_zero_gradient_bc!(grid, lev, sim.center_Pe_state[lev + 1])
+                end
             end
         end
 

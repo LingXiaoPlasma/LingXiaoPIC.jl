@@ -173,6 +173,9 @@ function ImplicitPICSimulation(
         intrinsic_field::Union{Nothing, AbstractMagneticField} = nothing,
         ionosphere = nothing,
     )
+    solver_cfg.shape_order == 1 || throw(
+        ArgumentError("ImplicitPICSimulation ECsim mass matrix currently supports shape_order == 1 (CIC); got $(solver_cfg.shape_order)")
+    )
     nlev = n_levels(grid)
     nspec = length(species_cfgs)
     species = [PicParticles(grid, species_cfgs[s], s) for s in 1:nspec]
@@ -326,7 +329,11 @@ function sum_implicit_species_moments!(sim::ImplicitPICSimulation)
     for s in 1:nspec
         sp = sim.species[s]
         # Deposit raw charge-weighted moments first so we can accumulate net charge density rho_q
-        e_s = sum_moments!(sp, grid, sim.node_plasma[s], lorentz_node_B(sim); pbc = sim.part_bc, convert_to_fluid = false)
+        e_s = sum_moments!(
+            sp, grid, sim.node_plasma[s], lorentz_node_B(sim);
+            pbc = sim.part_bc, convert_to_fluid = false,
+            relativistic = sim.solver_cfg.relativistic,
+        )
         sim.species_energy[s] = e_s
         sim.total_plasma_energy += e_s
 
@@ -429,7 +436,7 @@ end
         j_arr, B_arr, m_arr::AMReX.Array4View{Float64},
         idv, pxv, pyv, pzv, qpv, upv, vpv, wpv, np::Int,
         plo::NTuple{3, Float64}, inv_dx::NTuple{3, Float64}, inv_vol::Float64,
-        qdto2mc::Float64, q_factor::Float64, is_fake_2d::Bool
+        qdto2mc::Float64, q_factor::Float64, is_fake_2d::Bool, relativistic::Bool
     )
     m_ptr = pointer(m_arr)
     m_ox, m_oy, m_oz = m_arr.lo
@@ -453,16 +460,29 @@ end
         )
         bx, by, bz = interpolate_node_vector_cic(B_arr, i0, j0, k0, weights, is_fake_2d)
 
-        R = rotation_tensor(qdto2mc * bx, qdto2mc * by, qdto2mc * bz)
+        if relativistic
+            inv_g = 1.0 / sqrt(1.0 + up * up + vp * vp + wp * wp)
+            qdto2mc_eff = qdto2mc * inv_g
+            vx = up * inv_g
+            vy = vp * inv_g
+            vz = wp * inv_g
+        else
+            qdto2mc_eff = qdto2mc
+            vx = up
+            vy = vp
+            vz = wp
+        end
+
+        R = rotation_tensor(qdto2mc_eff * bx, qdto2mc_eff * by, qdto2mc_eff * bz)
         r1 = R[1]; r2 = R[2]; r3 = R[3]
         r4 = R[4]; r5 = R[5]; r6 = R[6]
         r7 = R[7]; r8 = R[8]; r9 = R[9]
-        u_rot_x = r1 * up + r4 * vp + r7 * wp
-        u_rot_y = r2 * up + r5 * vp + r8 * wp
-        u_rot_z = r3 * up + r6 * vp + r9 * wp
+        u_rot_x = r1 * vx + r4 * vy + r7 * vz
+        u_rot_y = r2 * vx + r5 * vy + r8 * vz
+        u_rot_z = r3 * vx + r6 * vy + r9 * vz
 
         q_dens = q_factor * qpv[p] * inv_vol
-        mm_scale = q_dens * qdto2mc
+        mm_scale = q_dens * qdto2mc_eff
 
         w_lo, w_hi = weights
         if is_fake_2d
@@ -536,7 +556,7 @@ end
 @inline function _calc_mass_matrix_tile!(
         j_arr, B_arr, m_arr, idv, pxv, pyv, pzv, qpv, upv, vpv, wpv, np::Int,
         plo::NTuple{3, Float64}, inv_dx::NTuple{3, Float64}, inv_vol::Float64,
-        qdto2mc::Float64, q_factor::Float64, is_fake_2d::Bool
+        qdto2mc::Float64, q_factor::Float64, is_fake_2d::Bool, relativistic::Bool
     )
     m_raw = parent(m_arr)
     m_ax = axes(m_arr)
@@ -563,16 +583,29 @@ end
         )
         bx, by, bz = interpolate_node_vector_cic(B_arr, i0, j0, k0, weights, is_fake_2d)
 
-        R = rotation_tensor(qdto2mc * bx, qdto2mc * by, qdto2mc * bz)
+        if relativistic
+            inv_g = 1.0 / sqrt(1.0 + up * up + vp * vp + wp * wp)
+            qdto2mc_eff = qdto2mc * inv_g
+            vx = up * inv_g
+            vy = vp * inv_g
+            vz = wp * inv_g
+        else
+            qdto2mc_eff = qdto2mc
+            vx = up
+            vy = vp
+            vz = wp
+        end
+
+        R = rotation_tensor(qdto2mc_eff * bx, qdto2mc_eff * by, qdto2mc_eff * bz)
         r1 = R[1]; r2 = R[2]; r3 = R[3]
         r4 = R[4]; r5 = R[5]; r6 = R[6]
         r7 = R[7]; r8 = R[8]; r9 = R[9]
-        u_rot_x = r1 * up + r4 * vp + r7 * wp
-        u_rot_y = r2 * up + r5 * vp + r8 * wp
-        u_rot_z = r3 * up + r6 * vp + r9 * wp
+        u_rot_x = r1 * vx + r4 * vy + r7 * vz
+        u_rot_y = r2 * vx + r5 * vy + r8 * vz
+        u_rot_z = r3 * vx + r6 * vy + r9 * vz
 
         q_dens = q_factor * qpv[p] * inv_vol
-        mm_scale = q_dens * qdto2mc
+        mm_scale = q_dens * qdto2mc_eff
 
         w_lo, w_hi = weights
         if is_fake_2d
@@ -634,6 +667,7 @@ function calc_mass_matrix!(sim::ImplicitPICSimulation, dt::Float64)
     grid = sim.grid
     nlev = n_levels(grid)
     is_fake_2d = grid.is_fake_2d
+    relativistic = sim.solver_cfg.relativistic
     use_threads = Threads.nthreads() > 1
 
     for lev in 0:(nlev - 1)
@@ -676,7 +710,7 @@ function calc_mass_matrix!(sim::ImplicitPICSimulation, dt::Float64)
                     _calc_mass_matrix_tile!(
                         j_arr, B_arr, m_arr, sv.idcpu, sv.px, sv.py, sv.pz,
                         sv.real[1], sv.real[2], sv.real[3], sv.real[4], np,
-                        plo, inv_dx, inv_vol, qdto2mc, q_factor, is_fake_2d
+                        plo, inv_dx, inv_vol, qdto2mc, q_factor, is_fake_2d, relativistic
                     )
                 end
             else
@@ -709,7 +743,7 @@ function calc_mass_matrix!(sim::ImplicitPICSimulation, dt::Float64)
                             j_arr, B_arr, m_arr, idv, pxv, pyv, pzv, qpv, upv, vpv, wpv, np = tiles[t]
                             _calc_mass_matrix_tile!(
                                 j_arr, B_arr, m_arr, idv, pxv, pyv, pzv, qpv, upv, vpv, wpv, np,
-                                plo, inv_dx, inv_vol, qdto2mc, q_factor, is_fake_2d
+                                plo, inv_dx, inv_vol, qdto2mc, q_factor, is_fake_2d, relativistic
                             )
                         end
                     else
@@ -717,7 +751,7 @@ function calc_mass_matrix!(sim::ImplicitPICSimulation, dt::Float64)
                             j_arr, B_arr, m_arr, idv, pxv, pyv, pzv, qpv, upv, vpv, wpv, np = tiles[t]
                             _calc_mass_matrix_tile!(
                                 j_arr, B_arr, m_arr, idv, pxv, pyv, pzv, qpv, upv, vpv, wpv, np,
-                                plo, inv_dx, inv_vol, qdto2mc, q_factor, is_fake_2d
+                                plo, inv_dx, inv_vol, qdto2mc, q_factor, is_fake_2d, relativistic
                             )
                         end
                     end
@@ -1303,7 +1337,8 @@ time-centered position `x_bar = x^n + 0.5 * v_bar * dt` and velocity `v^{n+1}` i
         dx::NTuple{3, Float64}, inv_dx::NTuple{3, Float64}, inv_vol::Float64,
         dt::Float64, inv_dt::Float64, qdto2mc::Float64, q_factor::Float64,
         n_pc_iter::Int, is_neutral::Bool, is_fake_2d::Bool, is_per::NTuple{3, Bool},
-        use_body::Bool, bcenter::NTuple{3, Float64}, brad2::Float64, pbc::ParticleBCConfig
+        use_body::Bool, bcenter::NTuple{3, Float64}, brad2::Float64, pbc::ParticleBCConfig,
+        relativistic::Bool, pusher::PusherType
     )
     @inbounds for p in 1:np
         if !AMReX.is_valid_idcpu(idv[p])
@@ -1317,10 +1352,19 @@ time-centered position `x_bar = x^n + 0.5 * v_bar * dt` and velocity `v^{n+1}` i
         w0 = wpv[p]
 
         if is_neutral
-            pxv[p] = xp + u0 * dt
-            pyv[p] = yp + v0 * dt
-            if !is_fake_2d
-                pzv[p] = zp + w0 * dt
+            if relativistic
+                inv_g0 = 1.0 / sqrt(1.0 + u0 * u0 + v0 * v0 + w0 * w0)
+                pxv[p] = xp + (u0 * inv_g0) * dt
+                pyv[p] = yp + (v0 * inv_g0) * dt
+                if !is_fake_2d
+                    pzv[p] = zp + (w0 * inv_g0) * dt
+                end
+            else
+                pxv[p] = xp + u0 * dt
+                pyv[p] = yp + v0 * dt
+                if !is_fake_2d
+                    pzv[p] = zp + w0 * dt
+                end
             end
             apply_particle_domain_bc!(
                 pxv, pyv, pzv, upv, vpv, wpv, idv, p,
@@ -1329,30 +1373,63 @@ time-centered position `x_bar = x^n + 0.5 * v_bar * dt` and velocity `v^{n+1}` i
             continue
         end
 
-        u_bar = u0
-        v_bar = v0
-        w_bar = w0
-        unp1 = u0
-        vnp1 = v0
-        wnp1 = w0
+        if relativistic
+            inv_g0 = 1.0 / sqrt(1.0 + u0 * u0 + v0 * v0 + w0 * w0)
+            vx0 = u0 * inv_g0
+            vy0 = v0 * inv_g0
+            vz0 = w0 * inv_g0
+            u_bar = vx0
+            v_bar = vy0
+            w_bar = vz0
+            unp1 = u0
+            vnp1 = v0
+            wnp1 = w0
 
-        for iter in 1:n_pc_iter
-            x_eval = iter == 1 ? xp : (xp + 0.5 * u_bar * dt)
-            y_eval = iter == 1 ? yp : (yp + 0.5 * v_bar * dt)
-            z_eval = is_fake_2d ? 0.0 : (iter == 1 ? zp : (zp + 0.5 * w_bar * dt))
+            for iter in 1:n_pc_iter
+                x_eval = iter == 1 ? xp : (xp + 0.5 * u_bar * dt)
+                y_eval = iter == 1 ? yp : (yp + 0.5 * v_bar * dt)
+                z_eval = is_fake_2d ? 0.0 : (iter == 1 ? zp : (zp + 0.5 * w_bar * dt))
 
-            (i0, j0, k0), _, weights = find_node_interpolation_cic(
-                x_eval, y_eval, z_eval, plo, inv_dx, is_fake_2d
-            )
-            ex, ey, ez = interpolate_node_vector_cic(E_arr, i0, j0, k0, weights, is_fake_2d)
-            bx, by, bz = interpolate_node_vector_cic(B_arr, i0, j0, k0, weights, is_fake_2d)
+                (i0, j0, k0), _, weights = find_node_interpolation_cic(
+                    x_eval, y_eval, z_eval, plo, inv_dx, is_fake_2d
+                )
+                ex, ey, ez = interpolate_node_vector_cic(E_arr, i0, j0, k0, weights, is_fake_2d)
+                bx, by, bz = interpolate_node_vector_cic(B_arr, i0, j0, k0, weights, is_fake_2d)
 
-            unp1, vnp1, wnp1 = boris_push_nonrelativistic(
-                u0, v0, w0, ex, ey, ez, bx, by, bz, qdto2mc
-            )
-            u_bar = 0.5 * (u0 + unp1)
-            v_bar = 0.5 * (v0 + vnp1)
-            w_bar = 0.5 * (w0 + wnp1)
+                unp1, vnp1, wnp1 = push_velocity_4vel(
+                    pusher, u0, v0, w0, ex, ey, ez, bx, by, bz, qdto2mc
+                )
+                inv_g1 = 1.0 / sqrt(1.0 + unp1 * unp1 + vnp1 * vnp1 + wnp1 * wnp1)
+                u_bar = 0.5 * (vx0 + unp1 * inv_g1)
+                v_bar = 0.5 * (vy0 + vnp1 * inv_g1)
+                w_bar = 0.5 * (vz0 + wnp1 * inv_g1)
+            end
+        else
+            u_bar = u0
+            v_bar = v0
+            w_bar = w0
+            unp1 = u0
+            vnp1 = v0
+            wnp1 = w0
+
+            for iter in 1:n_pc_iter
+                x_eval = iter == 1 ? xp : (xp + 0.5 * u_bar * dt)
+                y_eval = iter == 1 ? yp : (yp + 0.5 * v_bar * dt)
+                z_eval = is_fake_2d ? 0.0 : (iter == 1 ? zp : (zp + 0.5 * w_bar * dt))
+
+                (i0, j0, k0), _, weights = find_node_interpolation_cic(
+                    x_eval, y_eval, z_eval, plo, inv_dx, is_fake_2d
+                )
+                ex, ey, ez = interpolate_node_vector_cic(E_arr, i0, j0, k0, weights, is_fake_2d)
+                bx, by, bz = interpolate_node_vector_cic(B_arr, i0, j0, k0, weights, is_fake_2d)
+
+                unp1, vnp1, wnp1 = boris_push_nonrelativistic(
+                    u0, v0, w0, ex, ey, ez, bx, by, bz, qdto2mc
+                )
+                u_bar = 0.5 * (u0 + unp1)
+                v_bar = 0.5 * (v0 + vnp1)
+                w_bar = 0.5 * (w0 + wnp1)
+            end
         end
 
         x_new = xp + u_bar * dt
@@ -1396,7 +1473,8 @@ function push_particles_implicit_pc!(
         sp::PicParticles, grid::PICGrid,
         node_E_theta::AbstractVector{<:AMReX.JlMultiFab}, node_B::AbstractVector{<:AMReX.JlMultiFab},
         dt::Float64; n_pc_iter::Int = 1, pbc::ParticleBCConfig = ParticleBCConfig(),
-        current_mf::Union{Nothing, AbstractVector{<:AMReX.JlMultiFab}} = nothing
+        current_mf::Union{Nothing, AbstractVector{<:AMReX.JlMultiFab}} = nothing,
+        relativistic::Bool = false, pusher::PusherType = PUSHER_BORIS
     )
     nlev = n_levels(grid)
     qdto2mc = sp.qom * 0.5 * dt
@@ -1436,7 +1514,7 @@ function push_particles_implicit_pc!(
                     plo, phi, dx, inv_dx, inv_vol,
                     dt, inv_dt, qdto2mc, q_factor,
                     n_pc_iter, is_neutral, is_fake_2d, is_per,
-                    use_body, bcenter, brad2, pbc
+                    use_body, bcenter, brad2, pbc, relativistic, pusher
                 )
             end
         else
@@ -1472,7 +1550,7 @@ function push_particles_implicit_pc!(
                             plo, phi, dx, inv_dx, inv_vol,
                             dt, inv_dt, qdto2mc, q_factor,
                             n_pc_iter, is_neutral, is_fake_2d, is_per,
-                            use_body, bcenter, brad2, pbc
+                            use_body, bcenter, brad2, pbc, relativistic, pusher
                         )
                     end
                 else
@@ -1484,7 +1562,7 @@ function push_particles_implicit_pc!(
                             plo, phi, dx, inv_dx, inv_vol,
                             dt, inv_dt, qdto2mc, q_factor,
                             n_pc_iter, is_neutral, is_fake_2d, is_per,
-                            use_body, bcenter, brad2, pbc
+                            use_body, bcenter, brad2, pbc, relativistic, pusher
                         )
                     end
                 end
@@ -2810,7 +2888,8 @@ function step_implicit_pic!(
                 for sp in sim.species
                     push_particles_implicit_pc!(
                         sp, grid, sim.node_E, lorentz_node_B(sim), dt;
-                        n_pc_iter = 1, pbc = sim.part_bc, current_mf = sim.node_J_tot
+                        n_pc_iter = 1, pbc = sim.part_bc, current_mf = sim.node_J_tot,
+                        relativistic = cfg.relativistic, pusher = cfg.pusher,
                     )
                 end
             end
@@ -2885,7 +2964,8 @@ function step_implicit_pic!(
             for sp in sim.species
                 push_particles_implicit_pc!(
                     sp, grid, E_push, lorentz_node_B(sim), dt;
-                    n_pc_iter = 1, pbc = sim.part_bc, current_mf = sim.node_J_tot
+                    n_pc_iter = 1, pbc = sim.part_bc, current_mf = sim.node_J_tot,
+                    relativistic = cfg.relativistic, pusher = cfg.pusher,
                 )
             end
         end
@@ -2910,6 +2990,10 @@ function step_implicit_pic!(
                 _apply_sim_node_B_bc!(sim, lev, sim.node_B[lev + 1]; clamp_lev_boundary = (lev == 0))
                 boundary_pin_cb(sim, sim.node_E[lev + 1], lev, t_end, :E)
             end
+        end
+
+        if n_levels(grid) > 1
+            sync_amr_fields!(grid, sim.center_B, sim.node_B, sim.node_E, sim.field_bc)
         end
 
         # 5. Optional energy-conserving Gauss's law cleaning via particle-position adjustment (GL-ECSIM)

@@ -35,7 +35,7 @@ module LingXiaoPIC
 
 using AMReX
 import AMReX: allocate_cell_imf, allocate_cell_mf, allocate_node_imf, allocate_node_mf
-using BorisPushers: update_velocity_boris
+using BorisPushers: update_velocity_boris, update_velocity_vay, update_velocity_higuera_cary
 using Exosphere: Exosphere, ExosphereModel, NeutralComponentCode, OpticalDepth, ShadowCylinder,
     build_exosphere_model, chapman_function, exo_component_density, exo_density,
     exo_scale_height, integrate_exosphere_box!, n_components, photo_attenuation
@@ -85,6 +85,7 @@ include("exosphere.jl")
 include("reactions.jl")
 include("ionosphere.jl")
 include("io.jl")
+include("diagnostics.jl")
 
 const _PICTimed = Union{HybridSimulation, ImplicitPICSimulation, ExplicitPICSimulation, TestParticleTracker}
 @inline TimerOutputs.get_timer(obj::_PICTimed)::TimerOutput = obj.timer
@@ -98,6 +99,7 @@ export ParticleBCType, PBC_PERIODIC, PBC_ABSORB, PBC_REFLECT, PBC_OPEN, PBC_INFL
 export BodyFieldBCType, BODY_NONE, BODY_INSULATING, BODY_LINETIED, BODY_CONDUCTING, BODY_IONOSPHERE
 export PrecondType, PRECOND_NONE, PRECOND_DIAG, PRECOND_BLOCK_JACOBI, PRECOND_DILU, PRECOND_MBILU, PRECOND_BILU
 export KrylovSolverType, SOLVER_GMRES, SOLVER_BICGSTAB
+export PusherType, PUSHER_BORIS, PUSHER_VAY, PUSHER_HIGUERA_CARY
 export FieldBCConfig, ParticleBCConfig, AbsorbLayerConfig, InflowSpeciesState, InflowBCConfig
 export RegionalDissipation, GridConfig, SpeciesConfig, HybridSolverConfig, ImplicitSolverConfig, SplitMergeConfig
 export WaveProfileType, WAVE_MONO, WAVE_PACKET, WAVE_SPECTRAL, WAVE_CUSTOM
@@ -113,6 +115,8 @@ export inject_inflow_particles!, inject_open_particles!
 export AbstractGeoShape, BoxShape, SphereShape, ShellShape, ParaboloidShape, contains_point
 export find_node_interpolation_cic, bspline_weights_1d
 export interpolate_node_vector_cic, deposit_node_vector_cic!, deposit_node_scalar_cic!
+export interpolate_node_vector_bspline, deposit_node_vector_bspline!,
+    deposit_node_scalar_bspline!, deposit_node_moments_bspline!
 
 export PICGrid, finest_level, n_levels, geometry, box_array, node_box_array, dist_map
 export cell_size, inv_cell_size, prob_lo, prob_hi, cell_volume, inv_cell_volume
@@ -134,6 +138,7 @@ export iRho_, iUx_, iUy_, iUz_, iMx_, iMy_, iMz_
 export iPxx_, iPyy_, iPzz_, iPxy_, iPxz_, iPyz_, iPpar_, iPperp_, iNum_, iWeight_, nMoments, nHybridMomentsComps
 export iqp_, iup_, ivp_, iwp_, isupID_
 export PicParticles, boris_push_nonrelativistic, boris_push_relativistic
+export boris_push_4vel, vay_push_4vel, higuera_cary_push_4vel, push_velocity_4vel
 export init_particles_maxwellian!, init_particles_vdf!, populate_cells_from_arrays!, prune_and_refresh_buffer_particles!
 export save_particles_for_pc!, restore_particles_from_pc!
 export deposit_esirkepov!, push_particles!, update_position_to_half_stage!
@@ -164,6 +169,7 @@ export save_checkpoint!, load_checkpoint!
 export LogWriter, write_sim_log!, SimulationController, process_outputs!
 
 export split_particles!, merge_cluster_exact!, merge_particles!, sync_amr_fields!
+export regrid_pic!, load_balance_pic!
 export get_timer, reset_timer!, print_timer
 export AbstractUnitSystem, PhysicalUnits, PlanetaryUnits, NormalizedUnits, QUANTITY_KINDS
 export to_code, to_physical, code_speed_of_light, si2no_factors
@@ -189,6 +195,9 @@ export emission_shell_weights, emit_ionosphere_particles!, apply_reactions!, ste
 export PICIonosphereCoupler, extract_fac!, update_ionosphere!, apply_ionosphere_E_bc!
 export extract_level_grid_data, build_scalar_interpolant, VectorFieldInterpolant
 export build_vector_field_interpolant, field_jacobian, grad_field_magnitude, interpolate_along_line!
+export compute_vdf_1d, compute_vdf_2d, compute_vdf_par_perp
+export VirtualSatelliteRecord, VirtualSatelliteTracker, sample_virtual_satellite!
+export compute_power_spectrum_1d, compute_dispersion_wk
 
 @setup_workload begin
     @compile_workload begin

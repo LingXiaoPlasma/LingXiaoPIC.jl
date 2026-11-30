@@ -184,6 +184,27 @@ try
         @test isapprox(AMReX.parallel_reduce_max_real(jr_max_loc), AMReX.parallel_reduce_min_real(jr_max_loc); rtol = 1.0e-12)
     end
     AMReX.parallel_barrier()
+
+    # M3D.1: 2-Rank Particle-Weighted Load Balancing + VDF + Virtual Satellite
+    np_lb0 = Int(AMReX.total_number_of_particles(sim.species[1].pc))
+    eb_lb0 = calc_B_energy(grid, sim.center_B)
+    load_balance_pic!(sim; particle_weight = 2.0, strategy = :knapsack)
+    np_lb1 = Int(AMReX.total_number_of_particles(sim.species[1].pc))
+    eb_lb1 = calc_B_energy(grid, sim.center_B)
+
+    cx_mpi, ex_mpi, cnt_mpi, wsum_mpi = compute_vdf_1d(sim.species[1], grid; component = :vx, nbins = 32)
+    sat_mpi = VirtualSatelliteTracker((1.25, 2.25, 0.0); name = "sat_mpi", dn = 1)
+    rec_mpi = sample_virtual_satellite!(sat_mpi, sim; force = true)
+    eb_max = AMReX.parallel_reduce_max_real(rec_mpi.B[1])
+    eb_min = AMReX.parallel_reduce_min_real(rec_mpi.B[1])
+    @testset "MPI ($nprocs ranks) M3D.1 Load Balance & Diagnostics" begin
+        @test np_lb1 == np_lb0
+        @test isapprox(eb_lb1, eb_lb0; rtol = 1.0e-12)
+        @test wsum_mpi > 0.0
+        @test isapprox(sum(cnt_mpi) * (ex_mpi[2] - ex_mpi[1]), 1.0; atol = 1.0e-12)
+        @test isapprox(eb_max, eb_min; rtol = 1.0e-12)
+    end
+    AMReX.parallel_barrier()
 finally
     GC.gc()
     AMReX.amrex_finalize()

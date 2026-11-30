@@ -117,9 +117,9 @@ end
 """
     boris_push_relativistic(ux, uy, uz, ex, ey, ez, bx, by, bz, qdto2mc)
 
-Relativistic Boris velocity update (`c = 1` in normalized CGS units) matching `TestParticles.cpp`.
+Relativistic Boris velocity update on 3-velocities (`c = 1` in normalized CGS units) matching
+`TestParticles.cpp`, delegating the 4-velocity step to `BorisPushers.update_velocity_boris`.
 """
-# TODO: delegate to BorisPushers.update_velocity_boris(u, E, B, qdt2m, inv_c2) once upstream PR lands.
 @inline function boris_push_relativistic(
         ux::Float64, uy::Float64, uz::Float64,
         ex::Float64, ey::Float64, ez::Float64,
@@ -129,40 +129,101 @@ Relativistic Boris velocity update (`c = 1` in normalized CGS units) matching `T
     v2 = ux * ux + uy * uy + uz * uz
     inv_gamma0 = sqrt(max(1.0e-20, 1.0 - v2))
     gamma0 = 1.0 / inv_gamma0
+    u_new = update_velocity_boris(
+        SVector{3, Float64}(ux * gamma0, uy * gamma0, uz * gamma0),
+        SVector{3, Float64}(ex, ey, ez),
+        SVector{3, Float64}(bx, by, bz),
+        qdto2mc,
+        1.0,
+    )
+    inv_gamma_final = 1.0 / sqrt(1.0 + sum(abs2, u_new))
+    return (u_new[1] * inv_gamma_final, u_new[2] * inv_gamma_final, u_new[3] * inv_gamma_final)
+end
 
-    # Four-velocity u = gamma * v
-    upx0 = ux * gamma0
-    upy0 = uy * gamma0
-    upz0 = uz * gamma0
+"""
+    boris_push_4vel(ux, uy, uz, ex, ey, ez, bx, by, bz, qdto2mc) -> NTuple{3, Float64}
 
-    ut = upx0 + qdto2mc * ex
-    vt = upy0 + qdto2mc * ey
-    wt = upz0 + qdto2mc * ez
+Relativistic Boris update directly on 4-velocity `u = γ v` (`c = 1`, `inv_c2 = 1.0`).
+"""
+@inline function boris_push_4vel(
+        ux::Float64, uy::Float64, uz::Float64,
+        ex::Float64, ey::Float64, ez::Float64,
+        bx::Float64, by::Float64, bz::Float64,
+        qdto2mc::Float64
+    )::NTuple{3, Float64}
+    u_new = update_velocity_boris(
+        SVector{3, Float64}(ux, uy, uz),
+        SVector{3, Float64}(ex, ey, ez),
+        SVector{3, Float64}(bx, by, bz),
+        qdto2mc,
+        1.0,
+    )
+    return (u_new[1], u_new[2], u_new[3])
+end
 
-    p2 = ut * ut + vt * vt + wt * wt
-    inv_gamma = 1.0 / sqrt(1.0 + p2)
+"""
+    vay_push_4vel(ux, uy, uz, ex, ey, ez, bx, by, bz, qdto2mc) -> NTuple{3, Float64}
 
-    omx = qdto2mc * bx * inv_gamma
-    omy = qdto2mc * by * inv_gamma
-    omz = qdto2mc * bz * inv_gamma
-    omsq = omx * omx + omy * omy + omz * omz
-    denom = 2.0 / (1.0 + omsq)
+Vay (2008) relativistic pusher directly on 4-velocity `u = γ v` (`c = 1`, `inv_c2 = 1.0`),
+preserving exact `E × B` drift equilibrium cancellation.
+"""
+@inline function vay_push_4vel(
+        ux::Float64, uy::Float64, uz::Float64,
+        ex::Float64, ey::Float64, ez::Float64,
+        bx::Float64, by::Float64, bz::Float64,
+        qdto2mc::Float64
+    )::NTuple{3, Float64}
+    u_new = update_velocity_vay(
+        SVector{3, Float64}(ux, uy, uz),
+        SVector{3, Float64}(ex, ey, ez),
+        SVector{3, Float64}(bx, by, bz),
+        qdto2mc,
+        1.0,
+    )
+    return (u_new[1], u_new[2], u_new[3])
+end
 
-    upx = ut + (vt * omz - wt * omy)
-    upy = vt + (wt * omx - ut * omz)
-    upz = wt + (ut * omy - vt * omx)
+"""
+    higuera_cary_push_4vel(ux, uy, uz, ex, ey, ez, bx, by, bz, qdto2mc) -> NTuple{3, Float64}
 
-    ux_plus = ut + (upy * omz - upz * omy) * denom
-    uy_plus = vt + (upz * omx - upx * omz) * denom
-    uz_plus = wt + (upx * omy - upy * omx) * denom
+Higuera & Cary (2017) relativistic pusher directly on 4-velocity `u = γ v` (`c = 1`, `inv_c2 = 1.0`),
+preserving exact phase-space volume and `E × B` cancellation.
+"""
+@inline function higuera_cary_push_4vel(
+        ux::Float64, uy::Float64, uz::Float64,
+        ex::Float64, ey::Float64, ez::Float64,
+        bx::Float64, by::Float64, bz::Float64,
+        qdto2mc::Float64
+    )::NTuple{3, Float64}
+    u_new = update_velocity_higuera_cary(
+        SVector{3, Float64}(ux, uy, uz),
+        SVector{3, Float64}(ex, ey, ez),
+        SVector{3, Float64}(bx, by, bz),
+        qdto2mc,
+        1.0,
+    )
+    return (u_new[1], u_new[2], u_new[3])
+end
 
-    unp1 = ux_plus + qdto2mc * ex
-    vnp1 = uy_plus + qdto2mc * ey
-    wnp1 = uz_plus + qdto2mc * ez
+"""
+    push_velocity_4vel(pusher::PusherType, ux, uy, uz, ex, ey, ez, bx, by, bz, qdto2mc) -> NTuple{3, Float64}
 
-    p2_final = unp1 * unp1 + vnp1 * vnp1 + wnp1 * wnp1
-    inv_gamma_final = 1.0 / sqrt(1.0 + p2_final)
-    return (unp1 * inv_gamma_final, vnp1 * inv_gamma_final, wnp1 * inv_gamma_final)
+Dispatch a relativistic 4-velocity `u = γ v` push to Boris, Vay, or Higuera–Cary (`c = 1`).
+"""
+@inline function push_velocity_4vel(
+        pusher::PusherType,
+        ux::Float64, uy::Float64, uz::Float64,
+        ex::Float64, ey::Float64, ez::Float64,
+        bx::Float64, by::Float64, bz::Float64,
+        qdto2mc::Float64
+    )::NTuple{3, Float64}
+    if pusher === PUSHER_VAY
+        return vay_push_4vel(ux, uy, uz, ex, ey, ez, bx, by, bz, qdto2mc)
+    elseif pusher === PUSHER_HIGUERA_CARY
+        return higuera_cary_push_4vel(ux, uy, uz, ex, ey, ez, bx, by, bz, qdto2mc)
+    else
+        return boris_push_4vel(ux, uy, uz, ex, ey, ez, bx, by, bz, qdto2mc)
+    end
 end
 
 @inline _draw_vdf_velocity(rng::AbstractRNG, d::AbstractVDF) = SVector{3, Float64}(rand(rng, d))
@@ -583,6 +644,152 @@ Charge-conserving Esirkepov current deposition matching `ParticlesMover.cpp` (ze
     return true
 end
 
+@inline function _shift_bspline_weights(w::NTuple{M, Float64}, shifted::Bool) where {M}
+    return ntuple(Val(M + 1)) do idx
+        @inbounds if !shifted
+            idx <= M ? w[idx] : 0.0
+        else
+            idx == 1 ? 0.0 : w[idx - 1]
+        end
+    end
+end
+
+@inline function _esirkepov_1d_bspline(
+        x0_d::Float64, x1_d::Float64, plo_d::Float64, inv_dx_d::Float64, ::Val{Order}
+    ) where {Order}
+    s0 = (x0_d - plo_d) * inv_dx_d
+    s1 = (x1_d - plo_d) * inv_dx_d
+    b0, w0 = bspline_weights_1d(s0, Val(Order))
+    b1, w1 = bspline_weights_1d(s1, Val(Order))
+    db = b1 - b0
+    if abs(db) > 1
+        z = ntuple(_ -> 0.0, Val(Order + 2))
+        return (false, 0, 0, z, z)
+    end
+    b = min(b0, b1)
+    nd = (Order + 1) + abs(db)
+    s0_t = _shift_bspline_weights(w0, b0 > b)
+    s1_t = _shift_bspline_weights(w1, b1 > b)
+    ds_t = s1_t .- s0_t
+    return (true, b, nd, s0_t, ds_t)
+end
+
+"""
+    deposit_esirkepov!(j_arr, x0, x1, q, v_out, plo, inv_dx, dx, inv_dt, inv_vol, is_fake_2d, ::Val{Order})
+
+Charge-conserving Esirkepov current deposition for B-spline order `Order` (`Val(1)` CIC,
+`Val(2)` TSC, `Val(3)` PCS). Zero heap allocations.
+"""
+@inline function deposit_esirkepov!(
+        j_arr, x0::NTuple{3, Float64}, x1::NTuple{3, Float64},
+        q::Float64, v_out::Float64,
+        plo::NTuple{3, Float64}, inv_dx::NTuple{3, Float64}, dx::NTuple{3, Float64},
+        inv_dt::Float64, inv_vol::Float64, is_fake_2d::Bool, ::Val{1}
+    )::Bool
+    return deposit_esirkepov!(j_arr, x0, x1, q, v_out, plo, inv_dx, dx, inv_dt, inv_vol, is_fake_2d)
+end
+
+@inline function deposit_esirkepov!(
+        j_arr, x0::NTuple{3, Float64}, x1::NTuple{3, Float64},
+        q::Float64, v_out::Float64,
+        plo::NTuple{3, Float64}, inv_dx::NTuple{3, Float64}, dx::NTuple{3, Float64},
+        inv_dt::Float64, inv_vol::Float64, is_fake_2d::Bool, ::Val{Order}
+    )::Bool where {Order}
+    ok1, base1, n1, S0_1, DS_1 = _esirkepov_1d_bspline(x0[1], x1[1], plo[1], inv_dx[1], Val(Order))
+    ok1 || return false
+    ok2, base2, n2, S0_2, DS_2 = _esirkepov_1d_bspline(x0[2], x1[2], plo[2], inv_dx[2], Val(Order))
+    ok2 || return false
+
+    if is_fake_2d
+        coef1 = -q * dx[1] * inv_dt * inv_vol
+        @inbounds for ie in 1:n2
+            wt = S0_2[ie] + 0.5 * DS_2[ie]
+            f_prev = 0.0
+            f_cum = 0.0
+            idx2 = base2 + ie - 1
+            for a in 1:n1
+                f_cum += coef1 * DS_1[a] * wt
+                j_node = 0.5 * (f_cum + f_prev)
+                f_prev = f_cum
+                j_node == 0.0 && continue
+                j_arr[base1 + a - 1, idx2, 0, 1] += j_node
+            end
+        end
+
+        coef2 = -q * dx[2] * inv_dt * inv_vol
+        @inbounds for jf in 1:n1
+            wt = S0_1[jf] + 0.5 * DS_1[jf]
+            f_prev = 0.0
+            f_cum = 0.0
+            idx1 = base1 + jf - 1
+            for a in 1:n2
+                f_cum += coef2 * DS_2[a] * wt
+                j_node = 0.5 * (f_cum + f_prev)
+                f_prev = f_cum
+                j_node == 0.0 && continue
+                j_arr[idx1, base2 + a - 1, 0, 2] += j_node
+            end
+        end
+
+        coef3 = q * v_out * inv_vol
+        @inbounds for a in 1:n1
+            s01 = S0_1[a]
+            ds1 = DS_1[a]
+            idx1 = base1 + a - 1
+            for b in 1:n2
+                s02 = S0_2[b]
+                ds2 = DS_2[b]
+                w = s01 * s02 + 0.5 * ds1 * s02 + 0.5 * s01 * ds2 + ds1 * ds2 / 3.0
+                w != 0.0 && (j_arr[idx1, base2 + b - 1, 0, 3] += coef3 * w)
+            end
+        end
+        return true
+    end
+
+    ok3, base3, n3, S0_3, DS_3 = _esirkepov_1d_bspline(x0[3], x1[3], plo[3], inv_dx[3], Val(Order))
+    ok3 || return false
+
+    bases = (base1, base2, base3)
+    ns = (n1, n2, n3)
+    S0 = (S0_1, S0_2, S0_3)
+    DS = (DS_1, DS_2, DS_3)
+
+    @inline function transverse_ho(e::Int, f::Int, ie::Int, jf::Int)
+        @inbounds begin
+            s0e = S0[e][ie]
+            s0f = S0[f][jf]
+            dse = DS[e][ie]
+            dsf = DS[f][jf]
+            return s0e * s0f + 0.5 * dse * s0f + 0.5 * s0e * dsf + dse * dsf / 3.0
+        end
+    end
+
+    @inbounds for d in 1:3
+        e = mod1(d + 1, 3)
+        f = mod1(d + 2, 3)
+        coef = -q * dx[d] * inv_dt * inv_vol
+        DS_d = DS[d]
+        for ie in 1:ns[e], jf in 1:ns[f]
+            wt = transverse_ho(e, f, ie, jf)
+            f_prev = 0.0
+            f_cum = 0.0
+            for a in 1:ns[d]
+                f_cum += coef * DS_d[a] * wt
+                j_node = 0.5 * (f_cum + f_prev)
+                f_prev = f_cum
+                if j_node == 0.0
+                    continue
+                end
+                idx1 = d == 1 ? (bases[1] + a - 1) : (e == 1 ? (bases[1] + ie - 1) : (bases[1] + jf - 1))
+                idx2 = d == 2 ? (bases[2] + a - 1) : (e == 2 ? (bases[2] + ie - 1) : (bases[2] + jf - 1))
+                idx3 = d == 3 ? (bases[3] + a - 1) : (e == 3 ? (bases[3] + ie - 1) : (bases[3] + jf - 1))
+                j_arr[idx1, idx2, idx3, d] += j_node
+            end
+        end
+    end
+    return true
+end
+
 # ---------------------------------------------------------------------------
 # Segment-Split Nodal Esirkepov Deposition & Exact Adjoint Electric-Field Gather
 # ---------------------------------------------------------------------------
@@ -957,13 +1164,17 @@ end
                     node_E::Vector{AMReX.JlMultiFab}, node_B::Vector{AMReX.JlMultiFab},
                     dt::Float64; dt_next::Float64=dt, push_stage::Int=0,
                     pbc::ParticleBCConfig=ParticleBCConfig(),
-                    current_mf=nothing, trial_only::Bool=false, relativistic::Bool=false)
+                    current_mf=nothing, trial_only::Bool=false,
+                    relativistic::Bool=false, pusher::PusherType=PUSHER_BORIS,
+                    shape_order::Int=1)
 
-Advance particle velocities and positions via the Boris pusher.
+Advance particle velocities and positions via the selected pusher (`PUSHER_BORIS`, `PUSHER_VAY`,
+or `PUSHER_HIGUERA_CARY`) and B-spline shape order (`1`: CIC, `2`: TSC, `3`: PCS).
 - `push_stage == 0`: leapfrog (`x^{n+1} = x^n + v^{n+1/2} * dt_loc`, gather at `x^n`).
 - `push_stage == 1`: predictor-corrector (`x^{n+1} = x^n + 0.5*(v^n + v^{n+1}) * dt_loc`, gather at `x^n`).
 - `push_stage == 2`: implicit midpoint (`x^{n+1} = x^n + 0.5*(v^n + v^{n+1}) * dt_loc`, gather at `x^n + 0.5*v^n*dt`).
-- `relativistic = true` uses [`boris_push_relativistic`](@ref) (`c = 1` in code units).
+- `relativistic = true`: stores proper 4-velocity `u = γ v` (`c = 1`), advances `u` via [`push_velocity_4vel`](@ref),
+  and moves positions with `v = u / sqrt(1 + |u|²)`.
 - With `current_mf`, the charge-conserving Esirkepov current of the move is deposited
   (summed across ranks/periodic images); `trial_only = true` deposits without moving.
 """
@@ -975,8 +1186,9 @@ Advance particle velocities and positions via the Boris pusher.
         dt::Float64, dt_loc::Float64, inv_dt::Float64, qdto2mc::Float64, q_factor::Float64,
         push_stage::Int, is_neutral::Bool, is_fake_2d::Bool, is_per::NTuple{3, Bool},
         use_body::Bool, bcenter::NTuple{3, Float64}, body_radius::Float64, brad2::Float64,
-        pbc::ParticleBCConfig, trial_only::Bool, relativistic::Bool
-    )
+        pbc::ParticleBCConfig, trial_only::Bool, relativistic::Bool,
+        pusher::PusherType, shape_val::Val{Order}
+    ) where {Order}
     @inbounds for p in 1:np
         if !AMReX.is_valid_idcpu(idv[p])
             continue
@@ -991,10 +1203,19 @@ Advance particle velocities and positions via the Boris pusher.
 
         if is_neutral
             if !trial_only
-                pxv[p] = xp + u_start * dt
-                pyv[p] = yp + v_start * dt
-                if !is_fake_2d
-                    pzv[p] = zp + w_start * dt
+                if relativistic
+                    inv_g0 = 1.0 / sqrt(1.0 + u_start * u_start + v_start * v_start + w_start * w_start)
+                    pxv[p] = xp + (u_start * inv_g0) * dt
+                    pyv[p] = yp + (v_start * inv_g0) * dt
+                    if !is_fake_2d
+                        pzv[p] = zp + (w_start * inv_g0) * dt
+                    end
+                else
+                    pxv[p] = xp + u_start * dt
+                    pyv[p] = yp + v_start * dt
+                    if !is_fake_2d
+                        pzv[p] = zp + w_start * dt
+                    end
                 end
                 apply_particle_domain_bc!(
                     pxv, pyv, pzv, upv, vpv, wpv, idv, p,
@@ -1004,24 +1225,46 @@ Advance particle velocities and positions via the Boris pusher.
             continue
         end
 
-        x_eval = push_stage == 2 ? (xp + 0.5 * u_start * dt) : xp
-        y_eval = push_stage == 2 ? (yp + 0.5 * v_start * dt) : yp
-        z_eval = (!is_fake_2d && push_stage == 2) ? (zp + 0.5 * w_start * dt) : zp
+        if relativistic
+            inv_g0 = 1.0 / sqrt(1.0 + u_start * u_start + v_start * v_start + w_start * w_start)
+            vx0 = u_start * inv_g0
+            vy0 = v_start * inv_g0
+            vz0 = w_start * inv_g0
 
-        (i0, j0, k0), _, weights = find_node_interpolation_cic(
-            x_eval, y_eval, z_eval, plo, inv_dx, is_fake_2d
-        )
+            x_eval = push_stage == 2 ? (xp + 0.5 * vx0 * dt) : xp
+            y_eval = push_stage == 2 ? (yp + 0.5 * vy0 * dt) : yp
+            z_eval = (!is_fake_2d && push_stage == 2) ? (zp + 0.5 * vz0 * dt) : zp
 
-        ex, ey, ez = interpolate_node_vector_cic(E_arr, i0, j0, k0, weights, is_fake_2d)
-        bx, by, bz = interpolate_node_vector_cic(B_arr, i0, j0, k0, weights, is_fake_2d)
+            ex, ey, ez = interpolate_node_vector_bspline(E_arr, x_eval, y_eval, z_eval, plo, inv_dx, is_fake_2d, shape_val)
+            bx, by, bz = interpolate_node_vector_bspline(B_arr, x_eval, y_eval, z_eval, plo, inv_dx, is_fake_2d, shape_val)
 
-        unp1, vnp1, wnp1 = relativistic ?
-            boris_push_relativistic(u_start, v_start, w_start, ex, ey, ez, bx, by, bz, qdto2mc) :
-            boris_push_nonrelativistic(u_start, v_start, w_start, ex, ey, ez, bx, by, bz, qdto2mc)
+            unp1, vnp1, wnp1 = push_velocity_4vel(
+                pusher, u_start, v_start, w_start, ex, ey, ez, bx, by, bz, qdto2mc
+            )
+            inv_g1 = 1.0 / sqrt(1.0 + unp1 * unp1 + vnp1 * vnp1 + wnp1 * wnp1)
+            vx1 = unp1 * inv_g1
+            vy1 = vnp1 * inv_g1
+            vz1 = wnp1 * inv_g1
 
-        u_drift = push_stage > 0 ? 0.5 * (u_start + unp1) : unp1
-        v_drift = push_stage > 0 ? 0.5 * (v_start + vnp1) : vnp1
-        w_drift = push_stage > 0 ? 0.5 * (w_start + wnp1) : wnp1
+            u_drift = push_stage > 0 ? 0.5 * (vx0 + vx1) : vx1
+            v_drift = push_stage > 0 ? 0.5 * (vy0 + vy1) : vy1
+            w_drift = push_stage > 0 ? 0.5 * (vz0 + vz1) : vz1
+        else
+            x_eval = push_stage == 2 ? (xp + 0.5 * u_start * dt) : xp
+            y_eval = push_stage == 2 ? (yp + 0.5 * v_start * dt) : yp
+            z_eval = (!is_fake_2d && push_stage == 2) ? (zp + 0.5 * w_start * dt) : zp
+
+            ex, ey, ez = interpolate_node_vector_bspline(E_arr, x_eval, y_eval, z_eval, plo, inv_dx, is_fake_2d, shape_val)
+            bx, by, bz = interpolate_node_vector_bspline(B_arr, x_eval, y_eval, z_eval, plo, inv_dx, is_fake_2d, shape_val)
+
+            unp1, vnp1, wnp1 = boris_push_nonrelativistic(
+                u_start, v_start, w_start, ex, ey, ez, bx, by, bz, qdto2mc
+            )
+
+            u_drift = push_stage > 0 ? 0.5 * (u_start + unp1) : unp1
+            v_drift = push_stage > 0 ? 0.5 * (v_start + vnp1) : vnp1
+            w_drift = push_stage > 0 ? 0.5 * (w_start + wnp1) : wnp1
+        end
 
         x_new = xp + u_drift * dt_loc
         y_new = yp + v_drift * dt_loc
@@ -1031,7 +1274,7 @@ Advance particle velocities and positions via the Boris pusher.
             deposit_esirkepov!(
                 j_arr, (xp, yp, zp), (x_new, y_new, z_new),
                 q_factor * qpv[p], w_drift * dt_loc * inv_dt,
-                plo, inv_dx, dx, inv_dt, inv_vol, is_fake_2d
+                plo, inv_dx, dx, inv_dt, inv_vol, is_fake_2d, shape_val
             )
         end
 
@@ -1087,14 +1330,14 @@ Advance particle velocities and positions via the Boris pusher.
     return nothing
 end
 
-function push_particles!(
+function _push_particles_impl!(
         sp::PicParticles, grid::PICGrid,
         node_E::AbstractVector{<:AMReX.JlMultiFab}, node_B::AbstractVector{<:AMReX.JlMultiFab},
-        dt::Float64; dt_next::Float64 = dt, push_stage::Int = 0,
-        pbc::ParticleBCConfig = ParticleBCConfig(),
-        current_mf::Union{Nothing, AbstractVector{<:AMReX.JlMultiFab}} = nothing,
-        trial_only::Bool = false, relativistic::Bool = false
-    )
+        dt::Float64, dt_next::Float64, push_stage::Int,
+        pbc::ParticleBCConfig,
+        current_mf::Union{Nothing, AbstractVector{<:AMReX.JlMultiFab}},
+        trial_only::Bool, relativistic::Bool, pusher::PusherType, shape_val::Val{Order}
+    ) where {Order}
     nlev = n_levels(grid)
     qdto2mc = sp.qom * 0.5 * dt
     dt_loc = 0.5 * (dt + dt_next)
@@ -1139,7 +1382,8 @@ function push_particles!(
                     plo, phi, dx, inv_dx, inv_vol,
                     dt, dt_loc, inv_dt, qdto2mc, q_factor,
                     push_stage, is_neutral, is_fake_2d, is_per,
-                    use_body, bcenter, body_radius, brad2, pbc, trial_only, relativistic
+                    use_body, bcenter, body_radius, brad2, pbc, trial_only,
+                    relativistic, pusher, shape_val
                 )
             end
         else
@@ -1174,7 +1418,8 @@ function push_particles!(
                         plo, phi, dx, inv_dx, inv_vol,
                         dt, dt_loc, inv_dt, qdto2mc, q_factor,
                         push_stage, is_neutral, is_fake_2d, is_per,
-                        use_body, bcenter, body_radius, brad2, pbc, trial_only, relativistic
+                        use_body, bcenter, body_radius, brad2, pbc, trial_only,
+                        relativistic, pusher, shape_val
                     )
                 end
             else
@@ -1186,7 +1431,8 @@ function push_particles!(
                         plo, phi, dx, inv_dx, inv_vol,
                         dt, dt_loc, inv_dt, qdto2mc, q_factor,
                         push_stage, is_neutral, is_fake_2d, is_per,
-                        use_body, bcenter, body_radius, brad2, pbc, trial_only, relativistic
+                        use_body, bcenter, body_radius, brad2, pbc, trial_only,
+                        relativistic, pusher, shape_val
                     )
                 end
             end
@@ -1204,6 +1450,35 @@ function push_particles!(
         AMReX.redistribute!(sp.pc)
     end
     return nothing
+end
+
+function push_particles!(
+        sp::PicParticles, grid::PICGrid,
+        node_E::AbstractVector{<:AMReX.JlMultiFab}, node_B::AbstractVector{<:AMReX.JlMultiFab},
+        dt::Float64; dt_next::Float64 = dt, push_stage::Int = 0,
+        pbc::ParticleBCConfig = ParticleBCConfig(),
+        current_mf::Union{Nothing, AbstractVector{<:AMReX.JlMultiFab}} = nothing,
+        trial_only::Bool = false, relativistic::Bool = false,
+        pusher::PusherType = PUSHER_BORIS, shape_order::Int = 1
+    )
+    if shape_order == 1
+        return _push_particles_impl!(
+            sp, grid, node_E, node_B, dt, dt_next, push_stage, pbc,
+            current_mf, trial_only, relativistic, pusher, Val(1)
+        )
+    elseif shape_order == 2
+        return _push_particles_impl!(
+            sp, grid, node_E, node_B, dt, dt_next, push_stage, pbc,
+            current_mf, trial_only, relativistic, pusher, Val(2)
+        )
+    elseif shape_order == 3
+        return _push_particles_impl!(
+            sp, grid, node_E, node_B, dt, dt_next, push_stage, pbc,
+            current_mf, trial_only, relativistic, pusher, Val(3)
+        )
+    else
+        throw(ArgumentError("push_particles!: shape_order must be 1, 2, or 3 (got $shape_order)"))
+    end
 end
 
 """
@@ -1252,17 +1527,19 @@ end
 """
     sum_moments!(sp::PicParticles, grid::PICGrid, node_moments::Vector{AMReX.JlMultiFab},
                  node_B::Vector{AMReX.JlMultiFab}; pbc::ParticleBCConfig=ParticleBCConfig(),
-                 convert_to_fluid::Bool=true) -> Float64
+                 convert_to_fluid::Bool=true, relativistic::Bool=false,
+                 shape_order::Int=1) -> Float64
 
-Deposit the 14 moment components of species `sp` onto `node_moments`, sum across processor/periodic
-boundaries, optionally convert raw charge-weighted moments to fluid mass/momentum/pressure moments,
-and return the total species kinetic energy.
+Deposit the 14 moment components of species `sp` onto `node_moments` using B-spline shape order
+`shape_order` (`1`: CIC, `2`: TSC, `3`: PCS), sum across processor/periodic boundaries,
+optionally convert raw charge-weighted moments to fluid moments, and return total kinetic energy.
+When `relativistic = true`, particle velocities are treated as 4-velocity `u = γ v` (`c = 1`).
 """
 @inline function _sum_moments_tile!(
         mom_arr, B_arr, idv, pxv, pyv, pzv, qpv, upv, vpv, wpv, np::Int,
         plo::NTuple{3, Float64}, inv_dx::NTuple{3, Float64}, inv_vol::Float64,
-        m_over_abs_q::Float64, is_fake_2d::Bool
-    )::Float64
+        m_over_abs_q::Float64, is_fake_2d::Bool, relativistic::Bool, shape_val::Val{Order}
+    )::Float64 where {Order}
     tile_energy = 0.0
     @inbounds for p in 1:np
         if !AMReX.is_valid_idcpu(idv[p])
@@ -1276,68 +1553,87 @@ and return the total species kinetic energy.
         vp = vpv[p]
         wp = wpv[p]
 
-        v2 = up * up + vp * vp + wp * wp
-        tile_energy += 0.5 * abs(qp) * m_over_abs_q * v2
-
-        (i0, j0, k0), _, weights = find_node_interpolation_cic(
-            xp, yp, zp, plo, inv_dx, is_fake_2d
+        bx, by, bz = interpolate_node_vector_bspline(
+            B_arr, xp, yp, zp, plo, inv_dx, is_fake_2d, shape_val
         )
-
-        bx, by, bz = interpolate_node_vector_cic(B_arr, i0, j0, k0, weights, is_fake_2d)
         b2 = bx * bx + by * by + bz * bz
-        u_par2 = b2 > 1.0e-30 ? ((up * bx + vp * by + wp * bz)^2 / b2) : 0.0
-        u_perp2 = max(0.0, v2 - u_par2)
-
         q = qp * inv_vol
-        vals = (
-            q,                  # 1: iRho_
-            q * up,             # 2: iUx_
-            q * vp,             # 3: iUy_
-            q * wp,             # 4: iUz_
-            q * up * up,        # 5: iPxx_
-            q * vp * vp,        # 6: iPyy_
-            q * wp * wp,        # 7: iPzz_
-            q * up * vp,        # 8: iPxy_
-            q * up * wp,        # 9: iPxz_
-            q * vp * wp,        # 10: iPyz_
-            q * u_par2,         # 11: iPpar_
-            0.5 * q * u_perp2,  # 12: iPperp_
-            1.0,                # 13: iNum_
-            abs(qp),             # 14: iWeight_
-        )
 
-        w_lo, w_hi = weights
-        w000, w100, w010, w110 = w_lo
-        for c in 1:nMoments
-            vc = vals[c]
-            mom_arr[i0, j0, k0, c] += w000 * vc
-            mom_arr[i0 + 1, j0, k0, c] += w100 * vc
-            mom_arr[i0, j0 + 1, k0, c] += w010 * vc
-            mom_arr[i0 + 1, j0 + 1, k0, c] += w110 * vc
-        end
-        if !is_fake_2d
-            w001, w101, w011, w111 = w_hi
-            k1 = k0 + 1
-            for c in 1:nMoments
-                vc = vals[c]
-                mom_arr[i0, j0, k1, c] += w001 * vc
-                mom_arr[i0 + 1, j0, k1, c] += w101 * vc
-                mom_arr[i0, j0 + 1, k1, c] += w011 * vc
-                mom_arr[i0 + 1, j0 + 1, k1, c] += w111 * vc
+        if relativistic
+            u2 = up * up + vp * vp + wp * wp
+            gamma = sqrt(1.0 + u2)
+            inv_g = 1.0 / gamma
+            vx = up * inv_g
+            vy = vp * inv_g
+            vz = wp * inv_g
+            tile_energy += (u2 / (gamma + 1.0)) * abs(qp) * m_over_abs_q
+
+            if b2 > 1.0e-30
+                inv_b2 = 1.0 / b2
+                u_par_v_par = ((up * bx + vp * by + wp * bz) * (vx * bx + vy * by + vz * bz)) * inv_b2
+            else
+                u_par_v_par = 0.0
             end
+            u_perp_v_perp = max(0.0, (up * vx + vp * vy + wp * vz) - u_par_v_par)
+
+            vals = (
+                q,                          # 1: iRho_
+                q * vx,                     # 2: iUx_
+                q * vy,                     # 3: iUy_
+                q * vz,                     # 4: iUz_
+                q * up * vx,                # 5: iPxx_
+                q * vp * vy,                # 6: iPyy_
+                q * wp * vz,                # 7: iPzz_
+                q * up * vy,                # 8: iPxy_
+                q * up * vz,                # 9: iPxz_
+                q * vp * vz,                # 10: iPyz_
+                q * u_par_v_par,            # 11: iPpar_
+                0.5 * q * u_perp_v_perp,    # 12: iPperp_
+                1.0,                        # 13: iNum_
+                abs(qp),                    # 14: iWeight_
+            )
+        else
+            v2 = up * up + vp * vp + wp * wp
+            tile_energy += 0.5 * abs(qp) * m_over_abs_q * v2
+            u_par2 = b2 > 1.0e-30 ? ((up * bx + vp * by + wp * bz)^2 / b2) : 0.0
+            u_perp2 = max(0.0, v2 - u_par2)
+
+            vals = (
+                q,                  # 1: iRho_
+                q * up,             # 2: iUx_
+                q * vp,             # 3: iUy_
+                q * wp,             # 4: iUz_
+                q * up * up,        # 5: iPxx_
+                q * vp * vp,        # 6: iPyy_
+                q * wp * wp,        # 7: iPzz_
+                q * up * vp,        # 8: iPxy_
+                q * up * wp,        # 9: iPxz_
+                q * vp * wp,        # 10: iPyz_
+                q * u_par2,         # 11: iPpar_
+                0.5 * q * u_perp2,  # 12: iPperp_
+                1.0,                # 13: iNum_
+                abs(qp),            # 14: iWeight_
+            )
         end
+
+        deposit_node_moments_bspline!(
+            mom_arr, xp, yp, zp, plo, inv_dx, vals, is_fake_2d, shape_val
+        )
     end
     return tile_energy
 end
 
-function _sum_moments_tiles_threaded!(energies, tiles, plo, inv_dx, inv_vol, m_over_abs_q, is_fake_2d)
+function _sum_moments_tiles_threaded!(
+        energies, tiles, plo, inv_dx, inv_vol, m_over_abs_q, is_fake_2d,
+        relativistic::Bool, shape_val::Val{Order}
+    ) where {Order}
     ntiles = length(tiles)
     if Threads.nthreads() > 1 && ntiles > 1
         Threads.@threads :static for t in 1:ntiles
             mom_arr, B_arr, idv, pxv, pyv, pzv, qpv, upv, vpv, wpv, np = tiles[t]
             energies[t] = _sum_moments_tile!(
                 mom_arr, B_arr, idv, pxv, pyv, pzv, qpv, upv, vpv, wpv, np,
-                plo, inv_dx, inv_vol, m_over_abs_q, is_fake_2d
+                plo, inv_dx, inv_vol, m_over_abs_q, is_fake_2d, relativistic, shape_val
             )
         end
     else
@@ -1345,7 +1641,7 @@ function _sum_moments_tiles_threaded!(energies, tiles, plo, inv_dx, inv_vol, m_o
             mom_arr, B_arr, idv, pxv, pyv, pzv, qpv, upv, vpv, wpv, np = tiles[t]
             energies[t] = _sum_moments_tile!(
                 mom_arr, B_arr, idv, pxv, pyv, pzv, qpv, upv, vpv, wpv, np,
-                plo, inv_dx, inv_vol, m_over_abs_q, is_fake_2d
+                plo, inv_dx, inv_vol, m_over_abs_q, is_fake_2d, relativistic, shape_val
             )
         end
     end
@@ -1356,13 +1652,13 @@ function _sum_moments_tiles_threaded!(energies, tiles, plo, inv_dx, inv_vol, m_o
     return s
 end
 
-function sum_moments!(
+function _sum_moments_impl!(
         sp::PicParticles, grid::PICGrid,
         node_moments::AbstractVector{<:AMReX.JlMultiFab},
-        node_B::AbstractVector{<:AMReX.JlMultiFab};
-        pbc::ParticleBCConfig = ParticleBCConfig(),
-        convert_to_fluid::Bool = true
-    )::Float64
+        node_B::AbstractVector{<:AMReX.JlMultiFab},
+        pbc::ParticleBCConfig, convert_to_fluid::Bool,
+        relativistic::Bool, shape_val::Val{Order}
+    )::Float64 where {Order}
     nlev = n_levels(grid)
     is_fake_2d = grid.is_fake_2d
     total_energy_ref = sp.energy_ref
@@ -1389,7 +1685,7 @@ function sum_moments!(
                 @inbounds total_energy_ref[] += _sum_moments_tile!(
                     mom_arr, B_arr, sv.idcpu, sv.px, sv.py, sv.pz,
                     sv.real[iqp_], sv.real[iup_], sv.real[ivp_], sv.real[iwp_], np,
-                    plo, inv_dx, inv_vol, m_over_abs_q, is_fake_2d
+                    plo, inv_dx, inv_vol, m_over_abs_q, is_fake_2d, relativistic, shape_val
                 )
             end
         else
@@ -1419,7 +1715,7 @@ function sum_moments!(
                 energies = sp.tile_energies
                 length(energies) < ntiles && resize!(energies, ntiles)
                 total_energy_ref[] += _sum_moments_tiles_threaded!(
-                    energies, tiles, plo, inv_dx, inv_vol, m_over_abs_q, is_fake_2d
+                    energies, tiles, plo, inv_dx, inv_vol, m_over_abs_q, is_fake_2d, relativistic, shape_val
                 )
             end
         end
@@ -1438,6 +1734,26 @@ function sum_moments!(
     end
 
     return AMReX.parallel_reduce_sum(total_energy_ref[])
+end
+
+function sum_moments!(
+        sp::PicParticles, grid::PICGrid,
+        node_moments::AbstractVector{<:AMReX.JlMultiFab},
+        node_B::AbstractVector{<:AMReX.JlMultiFab};
+        pbc::ParticleBCConfig = ParticleBCConfig(),
+        convert_to_fluid::Bool = true,
+        relativistic::Bool = false,
+        shape_order::Int = 1
+    )::Float64
+    if shape_order == 1
+        return _sum_moments_impl!(sp, grid, node_moments, node_B, pbc, convert_to_fluid, relativistic, Val(1))
+    elseif shape_order == 2
+        return _sum_moments_impl!(sp, grid, node_moments, node_B, pbc, convert_to_fluid, relativistic, Val(2))
+    elseif shape_order == 3
+        return _sum_moments_impl!(sp, grid, node_moments, node_B, pbc, convert_to_fluid, relativistic, Val(3))
+    else
+        throw(ArgumentError("sum_moments!: shape_order must be 1, 2, or 3 (got $shape_order)"))
+    end
 end
 
 """

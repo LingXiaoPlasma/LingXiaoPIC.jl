@@ -89,6 +89,20 @@ Krylov subspace solver selection (`SOLVER_GMRES` or `SOLVER_BICGSTAB`) backed by
 end
 
 """
+    PusherType
+
+Particle velocity pusher algorithm:
+- `PUSHER_BORIS`: Classic volume-preserving Boris pusher.
+- `PUSHER_VAY`: Vay (2008) relativistic pusher preserving exact `E × B` cancellation.
+- `PUSHER_HIGUERA_CARY`: Higuera & Cary (2017) volume- and phase-space-preserving relativistic pusher.
+"""
+@enum PusherType begin
+    PUSHER_BORIS
+    PUSHER_VAY
+    PUSHER_HIGUERA_CARY
+end
+
+"""
     FieldBCConfig(; kwargs...)
 
 Configuration for domain and internal body electromagnetic field boundary conditions.
@@ -251,6 +265,7 @@ Base.@kwdef struct HybridSolverConfig
     hyp_decay::Float64 = 0.1
     cfl::Float64 = 0.5
     fixed_umax::Float64 = -1.0
+    shape_order::Int = 1
 end
 
 @doc raw"""
@@ -299,6 +314,9 @@ Base.@kwdef struct ImplicitSolverConfig
     smooth_E::Bool = false
     n_smooth_E::Int = 1
     coef_smooth_E::Float64 = 0.5
+    pusher::PusherType = PUSHER_BORIS
+    relativistic::Bool = false
+    shape_order::Int = 1
 
     function ImplicitSolverConfig(
             theta::Real, rho_theta::Real, tol::Real, max_iter::Integer,
@@ -311,7 +329,8 @@ Base.@kwdef struct ImplicitSolverConfig
             use_upwind_B::Bool, use_curl_upwind_B::Bool, limiter_theta_B::Real, fixed_upwind_vel::Real,
             use_upwind_E::Bool, c_max_E::Real, solve_em::Bool, comoving_vel::NTuple{3, Real},
             cfl::Real, fixed_umax::Real,
-            smooth_E::Bool, n_smooth_E::Integer, coef_smooth_E::Real
+            smooth_E::Bool, n_smooth_E::Integer, coef_smooth_E::Real,
+            pusher::PusherType, relativistic::Bool, shape_order::Integer
         )
         th = Float64(theta)
         th == 0.5 || throw(
@@ -319,6 +338,8 @@ Base.@kwdef struct ImplicitSolverConfig
                 "ImplicitSolverConfig requires theta == 0.5 for exact discrete energy conservation (got theta = $th)."
             )
         )
+        so = Int(shape_order)
+        (1 <= so <= 3) || throw(ArgumentError("ImplicitSolverConfig requires 1 <= shape_order <= 3 (got $so)."))
         return new(
             th, Float64(rho_theta), Float64(tol), Int(max_iter),
             krylov_type, precond_type,
@@ -330,7 +351,8 @@ Base.@kwdef struct ImplicitSolverConfig
             use_upwind_B, use_curl_upwind_B, Float64(limiter_theta_B), Float64(fixed_upwind_vel),
             use_upwind_E, Float64(c_max_E), solve_em, (Float64(comoving_vel[1]), Float64(comoving_vel[2]), Float64(comoving_vel[3])),
             Float64(cfl), Float64(fixed_umax),
-            smooth_E, Int(n_smooth_E), Float64(coef_smooth_E)
+            smooth_E, Int(n_smooth_E), Float64(coef_smooth_E),
+            pusher, relativistic, so
         )
     end
 end
@@ -371,4 +393,6 @@ Base.@kwdef struct ExplicitSolverConfig
     smooth_coef::Float64 = 0.5
     relativistic::Bool = false
     cfl::Float64 = 0.9
+    pusher::PusherType = PUSHER_BORIS
+    shape_order::Int = 1
 end

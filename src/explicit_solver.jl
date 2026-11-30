@@ -62,6 +62,12 @@ function ExplicitPICSimulation(
         intrinsic_field::Union{Nothing, AbstractMagneticField} = nothing
     )
     solver_cfg.n_subcycle >= 1 || throw(ArgumentError("ExplicitSolverConfig: n_subcycle must be >= 1"))
+    (1 <= solver_cfg.shape_order <= 3) || throw(
+        ArgumentError("ExplicitSolverConfig: shape_order must be 1, 2, or 3 (got $(solver_cfg.shape_order))")
+    )
+    grid.config.n_ghost >= solver_cfg.shape_order || throw(
+        ArgumentError("GridConfig: n_ghost ($(grid.config.n_ghost)) must be >= shape_order ($(solver_cfg.shape_order))")
+    )
     nlev = n_levels(grid)
     nspec = length(species_cfgs)
     species = [PicParticles(grid, species_cfgs[s], s) for s in 1:nspec]
@@ -146,7 +152,12 @@ function sum_explicit_species_moments!(sim::ExplicitPICSimulation)
     sim.total_plasma_energy = 0.0
     for s in 1:nspec
         sp = sim.species[s]
-        e_s = sum_moments!(sp, grid, sim.node_plasma[s], Bl; pbc = sim.part_bc, convert_to_fluid = false)
+        e_s = sum_moments!(
+            sp, grid, sim.node_plasma[s], Bl;
+            pbc = sim.part_bc, convert_to_fluid = false,
+            relativistic = sim.solver_cfg.relativistic,
+            shape_order = sim.solver_cfg.shape_order,
+        )
         sim.species_energy[s] = e_s
         sim.total_plasma_energy += e_s
         for lev in 0:(nlev - 1)
@@ -195,7 +206,8 @@ function push_and_deposit_explicit!(
         push_particles!(
             sp, grid, node_E, Bl, dt; push_stage = 0, pbc = sim.part_bc,
             current_mf = sim.node_curl_B, trial_only = trial_only,
-            relativistic = cfg.relativistic
+            relativistic = cfg.relativistic, pusher = cfg.pusher,
+            shape_order = cfg.shape_order,
         )
         for lev in 0:(nlev - 1)
             ng = Int(AMReX.n_grow(sim.node_J[lev + 1]))
@@ -356,6 +368,9 @@ function step_explicit_pic!(
         else
             @timeit sim.timer "push_and_deposit" push_and_deposit_explicit!(sim, dt)
             @timeit sim.timer "update_EB" update_EB_explicit_leapfrog!(sim, dt; boundary_pin_cb = boundary_pin_cb)
+        end
+        if n_levels(sim.grid) > 1
+            sync_amr_fields!(sim.grid, sim.center_B, sim.node_B, sim.node_E, sim.field_bc)
         end
         @timeit sim.timer "moments" sum_explicit_species_moments!(sim)
         sim.time += dt
