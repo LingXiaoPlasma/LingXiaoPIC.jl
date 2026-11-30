@@ -60,7 +60,9 @@ using LingXiaoTest
             write_idl_out!(sim1, out_r8; vars = ["Bx", "By", "Bz", "Pe"], real4 = false)
             @test isfile(out_r4) && filesize(out_r4) > 1000
             @test isfile(out_r8) && filesize(out_r8) > 1000
-            LingXiaoTest.verify_batsrus_out(out_r4; expected_ndim = 2, expected_it = 3, expected_dims = (16, 4))
+            bd_r4 = LingXiaoTest.verify_batsrus_out(out_r4; expected_ndim = 2, expected_it = 3, expected_dims = (16, 4))
+            @test Array(bd_r4.x[:, 1, 1]) ≈ collect(0.125:0.25:3.875) atol = 1.0e-5
+            @test Array(bd_r4.x[1, :, 2]) ≈ collect(0.125:0.25:0.875) atol = 1.0e-5
             open(out_r8, "r") do io
                 @test read(io, Int32) == 500
                 headline_r8 = String(read(io, 500))

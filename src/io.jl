@@ -6,64 +6,18 @@
 const AbstractSimulation = Union{HybridSimulation, ImplicitPICSimulation, ExplicitPICSimulation}
 
 # ---------------------------------------------------------------------------
-# Event Scheduling (mirrors C++ EventCtr / TimeCtr)
+# Event Scheduling (backed by LingXiaoIO.EventSchedule)
 # ---------------------------------------------------------------------------
 
 """
-    EventSchedule(; dn=-1, dt=-1.0)
-
-Periodic trigger controlling plotfile, checkpoint, or diagnostic log cadence by step interval
-`dn > 0` and/or simulation-time interval `dt > 0`.
-"""
-mutable struct EventSchedule
-    dn::Int
-    dt::Float64
-    last_step::Int
-    next_step::Int
-    last_time::Float64
-    next_time::Float64
-    count::Int
-end
-
-function EventSchedule(; dn::Int = -1, dt::Float64 = -1.0)
-    return EventSchedule(dn, dt, -1, dn > 0 ? 0 : typemax(Int), -Inf, dt > 0.0 ? 0.0 : Inf, 0)
-end
-
-"""
-    is_time_to!(sched::EventSchedule, step::Int, time::Float64; force=false) -> Bool
+    is_time_to!(sched::EventSchedule, step::Integer, time::Real; force=false) -> Bool
 
 Return `true` if `sched` triggers at `(step, time)` (or if `force == true`), advancing the
-internal next-trigger thresholds.
+internal next-trigger thresholds. Delegates to `LingXiaoIO.should_trigger!`.
 """
-function is_time_to!(sched::EventSchedule, step::Int, time::Float64; force::Bool = false)::Bool
-    triggered = force
-    if !triggered && sched.dn > 0 && step >= sched.next_step
-        triggered = true
-    end
-    if !triggered && sched.dt > 0.0 && time >= sched.next_time - 1.0e-12 * max(1.0, abs(sched.dt))
-        triggered = true
-    end
-    if triggered
-        sched.last_step = step
-        sched.last_time = time
-        sched.count += 1
-        if sched.dn > 0
-            sched.next_step = ((step ÷ sched.dn) + 1) * sched.dn
-        end
-        if sched.dt > 0.0
-            k = floor(Int, (time + 1.0e-12 * sched.dt) / sched.dt) + 1
-            sched.next_time = k * sched.dt
-        end
-    end
-    return triggered
+@inline function is_time_to!(sched::EventSchedule, step::Integer, time::Real; force::Bool = false)::Bool
+    return LingXiaoIO.should_trigger!(sched, step, time; force = force)
 end
-
-"""
-    next_event_time(sched::EventSchedule) -> Float64
-
-Return the next scheduled simulation time (`Inf` if time-based triggering is inactive).
-"""
-@inline next_event_time(sched::EventSchedule)::Float64 = sched.dt > 0.0 ? sched.next_time : Inf
 
 # ---------------------------------------------------------------------------
 # Plot Variable Expansion & Cell-Centered Packing
@@ -386,18 +340,17 @@ function write_sim_plotfile!(
     varnames = expand_plot_vars(vars, sim)
     out_mfs = _pack_plot_multifabs(sim, varnames)
     geoms = [geometry(grid, l) for l in 0:(nlev - 1)]
-    rrs = [Tuple(Int.(AMReX.ref_ratio_tuple(grid.amr, l))) for l in 0:max(0, nlev - 2)]
-    rr_arg = nlev > 1 ? rrs : (2, 2, 2)
+    rrs = [Int(AMReX.ref_ratio_tuple(grid.amr, l)[1]) for l in 0:max(-1, nlev - 2)]
 
     if hdf5
-        AMReX.write_plotfile_hdf5(
+        LingXiaoIO.write_amrex_plotfile_hdf5(
             String(dir), out_mfs, geoms;
-            varnames = varnames, time = sim.time, step = sim.step, ref_ratio = rr_arg
+            varnames = varnames, time = sim.time, step = sim.step, ref_ratios = rrs,
         )
     else
-        AMReX.write_plotfile(
+        LingXiaoIO.write_amrex_plotfile(
             String(dir), out_mfs, geoms;
-            varnames = varnames, time = sim.time, step = sim.step, ref_ratio = rr_arg
+            varnames = varnames, time = sim.time, step = sim.step, ref_ratios = rrs,
         )
     end
 
@@ -415,25 +368,8 @@ function write_sim_plotfile!(
 end
 
 # ---------------------------------------------------------------------------
-# SWMF .out IDL Binary Output (Directly readable by Batsrus.jl & flekspy)
+# SWMF .out IDL Binary Output (via LingXiaoIO; readable by Batsrus.jl & flekspy)
 # ---------------------------------------------------------------------------
-
-function _write_fortran_record(io::IO, data)
-    nbytes = Int32(sizeof(data))
-    write(io, nbytes)
-    write(io, data)
-    write(io, nbytes)
-    return nothing
-end
-
-function _write_fortran_string_record(io::IO, s::AbstractString, width::Int = 500)
-    buf = fill(UInt8(' '), width)
-    bytes = codeunits(String(s))
-    ncopy = min(length(bytes), width)
-    copyto!(buf, 1, bytes, 1, ncopy)
-    _write_fortran_record(io, buf)
-    return nothing
-end
 
 """
     write_idl_out!(sim::AbstractSimulation, filepath::AbstractString;
@@ -457,170 +393,50 @@ function write_idl_out!(
     )::String
     grid = sim.grid
     varnames = expand_plot_vars(vars, sim)
-    nvar = length(varnames)
     out_mfs = _pack_plot_multifabs(sim, varnames)
     mf = out_mfs[lev + 1]
-
     geom = geometry(grid, lev)
-    dom = AMReX.domain(geom)
-    rx_dom, ry_dom, rz_dom = AMReX.bounds(dom)
+    rx_dom, ry_dom, rz_dom = AMReX.bounds(AMReX.domain(geom))
     plo = prob_lo(grid, lev)
     dx = cell_size(grid, lev)
-    nx_all = length(rx_dom)
-    ny_all = length(ry_dom)
-    nz_all = length(rz_dom)
 
-    # Assemble full level-`lev` structured array across all MPI ranks via global sum-reduction
-    full_data = zeros(Float64, nx_all, ny_all, nz_all, nvar)
-    counts = zeros(Float64, nx_all, ny_all, nz_all)
-    i0 = first(rx_dom)
-    j0 = first(ry_dom)
-    k0 = first(rz_dom)
-    AMReX.each_fab(mf) do mfi, vbx, arr
-        rx, ry, rz = AMReX.bounds(vbx)
-        @inbounds for k in rz, j in ry, i in rx
-            ii = i - i0 + 1
-            jj = j - j0 + 1
-            kk = k - k0 + 1
-            counts[ii, jj, kk] += 1.0
-            for v in 1:nvar
-                full_data[ii, jj, kk, v] += arr[i, j, k, v]
-            end
-        end
-    end
-    if AMReX.parallel_nprocs() > 1
-        AMReX.parallel_reduce_sum_real_vec!(vec(full_data))
-        AMReX.parallel_reduce_sum_real_vec!(vec(counts))
-    end
-    @inbounds for k in 1:nz_all, j in 1:ny_all, i in 1:nx_all
-        c = counts[i, j, k]
-        if c > 1.0
-            inv_c = inv(c)
-            for v in 1:nvar
-                full_data[i, j, k, v] *= inv_c
-            end
-        end
-    end
-
-    # Determine spatial slice bounds
-    xs = [plo[1] + (i0 + ix - 0.5) * dx[1] for ix in 0:(nx_all - 1)]
-    ys = [plo[2] + (j0 + iy - 0.5) * dx[2] for iy in 0:(ny_all - 1)]
-    zs = [plo[3] + (k0 + iz - 0.5) * dx[3] for iz in 0:(nz_all - 1)]
-
-    ix_range = 1:nx_all
-    iy_range = 1:ny_all
-    iz_range = 1:nz_all
+    nx_sub = length(rx_dom)
+    ny_sub = length(ry_dom)
+    nz_sub = length(rz_dom)
     if plot_min !== nothing && plot_max !== nothing
+        i0, j0, k0 = first(rx_dom), first(ry_dom), first(rz_dom)
+        xs = [plo[1] + (i0 + ix - 0.5) * dx[1] for ix in 0:(nx_sub - 1)]
+        ys = [plo[2] + (j0 + iy - 0.5) * dx[2] for iy in 0:(ny_sub - 1)]
+        zs = [plo[3] + (k0 + iz - 0.5) * dx[3] for iz in 0:(nz_sub - 1)]
         ix_sel = findall(x -> plot_min[1] <= x <= plot_max[1], xs)
         iy_sel = findall(y -> plot_min[2] <= y <= plot_max[2], ys)
         iz_sel = findall(z -> plot_min[3] <= z <= plot_max[3], zs)
-        !isempty(ix_sel) && (ix_range = first(ix_sel):last(ix_sel))
-        !isempty(iy_sel) && (iy_range = first(iy_sel):last(iy_sel))
-        !isempty(iz_sel) && (iz_range = first(iz_sel):last(iz_sel))
+        !isempty(ix_sel) && (nx_sub = last(ix_sel) - first(ix_sel) + 1)
+        !isempty(iy_sel) && (ny_sub = last(iy_sel) - first(iy_sel) + 1)
+        !isempty(iz_sel) && (nz_sub = last(iz_sel) - first(iz_sel) + 1)
     end
+    ndim_out = (grid.is_fake_2d || nz_sub == 1) ? (ny_sub == 1 ? 1 : 2) : 3
+    gamma_val = sim isa HybridSimulation ? Float64(sim.solver_cfg.electron_gamma) : 5.0 / 3.0
 
-    # Determine effective dimensionality (skip singleton trailing axes)
-    xs_sub = xs[ix_range]
-    ys_sub = ys[iy_range]
-    zs_sub = zs[iz_range]
-    ndim_out = grid.is_fake_2d ? (length(ys_sub) == 1 ? 1 : 2) : 3
-    if ndim_out == 3 && length(zs_sub) == 1
-        ndim_out = length(ys_sub) == 1 ? 1 : 2
-    end
-
-    nx_dims = ndim_out == 1 ? Int32[length(xs_sub)] :
-        ndim_out == 2 ? Int32[length(xs_sub), length(ys_sub)] :
-        Int32[length(xs_sub), length(ys_sub), length(zs_sub)]
-
-    T = real4 ? Float32 : Float64
-    coord_names = ndim_out == 1 ? "x" : (ndim_out == 2 ? "x y" : "x y z")
-    param_names = "gamma"
-    var_header = string(coord_names, " ", join(varnames, " "), " ", param_names)
-    gamma_val = sim isa HybridSimulation ? sim.solver_cfg.electron_gamma : 5.0 / 3.0
-    params = T[T(gamma_val)]
-
-    if AMReX.mpi_rank() == 0
-        mkpath(dirname(abspath(String(filepath))))
-        open(String(filepath), "w") do io
-            # Record 1: 500-byte headline
-            _write_fortran_string_record(io, headline, 500)
-
-            # Record 2: (it::Int32, t::T, ndim::Int32, nparam::Int32, nvar::Int32)
-            rec2_bytes = Int32(4 * sizeof(Int32) + sizeof(T))
-            write(io, rec2_bytes)
-            write(io, Int32(sim.step))
-            write(io, T(sim.time))
-            write(io, Int32(ndim_out))
-            write(io, Int32(length(params)))
-            write(io, Int32(nvar))
-            write(io, rec2_bytes)
-
-            # Record 3: grid dimensions nx_I
-            _write_fortran_record(io, nx_dims)
-
-            # Record 4: scalar parameters param_I
-            _write_fortran_record(io, params)
-
-            # Record 5: 500-byte variable names string
-            _write_fortran_string_record(io, var_header, 500)
-
-            # Record 6: coordinate array (ndim_out, nx, [ny, [nz]])
-            npts = prod(Int.(nx_dims))
-            coords = Array{T}(undef, ndim_out, npts)
-            idx = 0
-            if ndim_out == 1
-                for ix in eachindex(xs_sub)
-                    idx += 1
-                    coords[1, idx] = T(xs_sub[ix])
-                end
-            elseif ndim_out == 2
-                for iy in eachindex(ys_sub), ix in eachindex(xs_sub)
-                    idx += 1
-                    coords[1, idx] = T(xs_sub[ix])
-                    coords[2, idx] = T(ys_sub[iy])
-                end
-            else
-                for iz in eachindex(zs_sub), iy in eachindex(ys_sub), ix in eachindex(xs_sub)
-                    idx += 1
-                    coords[1, idx] = T(xs_sub[ix])
-                    coords[2, idx] = T(ys_sub[iy])
-                    coords[3, idx] = T(zs_sub[iz])
-                end
-            end
-            _write_fortran_record(io, coords)
-
-            # Records 7..6+nvar: one record per variable
-            vbuf = Vector{T}(undef, npts)
-            for iv in 1:nvar
-                idx = 0
-                if ndim_out == 1
-                    iy1 = first(iy_range)
-                    iz1 = first(iz_range)
-                    for ix in ix_range
-                        idx += 1
-                        vbuf[idx] = T(full_data[ix, iy1, iz1, iv])
-                    end
-                elseif ndim_out == 2
-                    iz1 = first(iz_range)
-                    for iy in iy_range, ix in ix_range
-                        idx += 1
-                        vbuf[idx] = T(full_data[ix, iy, iz1, iv])
-                    end
-                else
-                    for iz in iz_range, iy in iy_range, ix in ix_range
-                        idx += 1
-                        vbuf[idx] = T(full_data[ix, iy, iz, iv])
-                    end
-                end
-                _write_fortran_record(io, vbuf)
-            end
-        end
-    end
-    return String(filepath)
+    return LingXiaoIO.write_amrex_swmf_out(
+        String(filepath),
+        mf,
+        geom,
+        varnames;
+        step = sim.step,
+        time = sim.time,
+        active_dims = ndim_out,
+        format = real4 ? :real4 : :real8,
+        headline = headline,
+        params = ["gamma" => gamma_val],
+        plot_min = plot_min,
+        plot_max = plot_max,
+        header_width = 500,
+    )
 end
 
 # ---------------------------------------------------------------------------
-# Checkpoint & Restart (VisMF + ParticleContainer)
+# Checkpoint & Restart (AMRHierarchy + VisMF + ParticleContainer)
 # ---------------------------------------------------------------------------
 
 _sim_type_tag(::HybridSimulation) = "HybridSimulation"
@@ -630,55 +446,66 @@ _sim_type_tag(::ExplicitPICSimulation) = "ExplicitPICSimulation"
 """
     save_checkpoint!(sim::AbstractSimulation, dir::AbstractString) -> String
 
-Save a complete restart checkpoint of `sim` (fields via `AMReX.vismf_write`, particles via
-`AMReX.checkpoint`, and metadata header) into directory `dir`.
+Save a rank-independent restart checkpoint of `sim` (AMR hierarchy via
+`LingXiaoIO.save_amr_hierarchy`, fields via `LingXiaoIO.write_level_mfs!`, particles via
+`AMReX.checkpoint`, and atomic metadata header) into directory `dir`.
 """
 function save_checkpoint!(sim::AbstractSimulation, dir::AbstractString)::String
     d = String(dir)
-    mkpath(d)
     nlev = n_levels(sim.grid)
     nspec = length(sim.species)
 
-    for lev in 0:(nlev - 1)
-        ldir = joinpath(d, "Level_$(lev)")
-        mkpath(ldir)
-        AMReX.vismf_write(sim.center_B[lev + 1], joinpath(ldir, "center_B"))
-        AMReX.vismf_write(sim.node_E[lev + 1], joinpath(ldir, "node_E"))
-        AMReX.vismf_write(sim.node_B[lev + 1], joinpath(ldir, "node_B"))
-        if sim isa HybridSimulation
-            AMReX.vismf_write(sim.center_Pe_state[lev + 1], joinpath(ldir, "center_Pe_state"))
-            for s in 1:(nspec + 1)
-                AMReX.vismf_write(sim.node_plasma_prev[s][lev + 1], joinpath(ldir, "node_plasma_prev_$(s)"))
-            end
-        elseif sim isa ImplicitPICSimulation
-            AMReX.vismf_write(sim.center_hyp_phi[lev + 1], joinpath(ldir, "center_hyp_phi"))
+    LingXiaoIO.save_amr_hierarchy(d, sim.grid.amr; n_levels = nlev)
+    LingXiaoIO.write_level_mfs!(d, sim.center_B, "center_B")
+    LingXiaoIO.write_level_mfs!(d, sim.node_E, "node_E")
+    LingXiaoIO.write_level_mfs!(d, sim.node_B, "node_B")
+    if sim isa HybridSimulation
+        LingXiaoIO.write_level_mfs!(d, sim.center_Pe_state, "center_Pe_state")
+        for s in 1:(nspec + 1)
+            LingXiaoIO.write_level_mfs!(d, sim.node_plasma_prev[s], "node_plasma_prev_$(s)")
         end
+    elseif sim isa ImplicitPICSimulation
+        LingXiaoIO.write_level_mfs!(d, sim.center_hyp_phi, "center_hyp_phi")
     end
 
     for s in 1:nspec
         AMReX.checkpoint(sim.species[s].pc, d, "species_$(s)")
     end
 
-    if AMReX.mpi_rank() == 0
-        open(joinpath(d, "Header"), "w") do io
-            println(io, "sim_type = ", _sim_type_tag(sim))
-            println(io, "time = ", repr(sim.time))
-            println(io, "step = ", sim.step)
-            println(io, "n_levels = ", nlev)
-            println(io, "n_species = ", nspec)
-            println(io, "next_ids = ", join([string(sp.next_id) for sp in sim.species], ","))
+    if AMReX.parallel_ioprocessor()
+        hdr = joinpath(d, "Header")
+        tmp = joinpath(d, ".tmp_Header_$(getpid())_$(time_ns())")
+        try
+            open(tmp, "w") do io
+                println(io, "sim_type = ", _sim_type_tag(sim))
+                println(io, "time = ", repr(sim.time))
+                println(io, "step = ", sim.step)
+                println(io, "n_levels = ", nlev)
+                println(io, "n_species = ", nspec)
+                println(io, "next_ids = ", join([string(sp.next_id) for sp in sim.species], ","))
+            end
+            mv(tmp, hdr; force = true)
+        catch
+            rm(tmp; force = true)
+            rethrow()
         end
     end
+    AMReX.parallel_barrier()
     return d
 end
 
 """
-    load_checkpoint!(sim::AbstractSimulation, dir::AbstractString) -> sim
+    load_checkpoint!(sim::AbstractSimulation, dir::AbstractString; restore_hierarchy = true) -> sim
 
-Restore fields, particles, and time/step metadata into `sim` from a checkpoint created by
-[`save_checkpoint!`](@ref).
+Restore AMR hierarchy (unless `restore_hierarchy = false`), fields, particles, and time/step
+metadata into `sim` from a checkpoint created by [`save_checkpoint!`](@ref). Supports
+restarting on a different MPI rank count when `AMRHierarchy` is present.
 """
-function load_checkpoint!(sim::AbstractSimulation, dir::AbstractString)
+function load_checkpoint!(
+        sim::AbstractSimulation,
+        dir::AbstractString;
+        restore_hierarchy::Bool = true,
+    )
     d = String(dir)
     hdr_path = joinpath(d, "Header")
     isfile(hdr_path) || throw(ArgumentError("Checkpoint header not found: $hdr_path"))
@@ -695,31 +522,48 @@ function load_checkpoint!(sim::AbstractSimulation, dir::AbstractString)
     got_tag = get(meta, "sim_type", "")
     got_tag == expected_tag || throw(ArgumentError("Checkpoint sim_type=$got_tag does not match $expected_tag"))
 
-    nlev = n_levels(sim.grid)
+    saved_nlev = parse(Int, meta["n_levels"])
     nspec = length(sim.species)
-    parse(Int, meta["n_levels"]) == nlev || throw(ArgumentError("Checkpoint n_levels mismatch"))
     parse(Int, meta["n_species"]) == nspec || throw(ArgumentError("Checkpoint n_species mismatch"))
 
+    if isfile(joinpath(d, "AMRHierarchy"))
+        if restore_hierarchy
+            restored_nlev = LingXiaoIO.restore_amr_hierarchy!(sim.grid.amr, d)
+            restored_nlev == saved_nlev || throw(ArgumentError("Restored n_levels=$restored_nlev != Header $saved_nlev"))
+            rebuild_status_masks!(sim.grid)
+        end
+        reallocate_fields!(sim)
+    end
+
+    nlev = n_levels(sim.grid)
+    saved_nlev == nlev || throw(ArgumentError("Checkpoint n_levels=$saved_nlev mismatch with grid n_levels=$nlev"))
+
+    LingXiaoIO.read_level_mfs!(sim.center_B, d, "center_B")
+    LingXiaoIO.read_level_mfs!(sim.node_E, d, "node_E")
+    LingXiaoIO.read_level_mfs!(sim.node_B, d, "node_B")
+    if sim isa HybridSimulation
+        LingXiaoIO.read_level_mfs!(sim.center_Pe_state, d, "center_Pe_state")
+        for s in 1:(nspec + 1)
+            LingXiaoIO.read_level_mfs!(sim.node_plasma_prev[s], d, "node_plasma_prev_$(s)")
+        end
+    elseif sim isa ImplicitPICSimulation
+        for lev in 0:(nlev - 1)
+            phi_path = joinpath(d, "Level_$(lev)", "center_hyp_phi")
+            if AMReX.vismf_exist(phi_path)
+                AMReX.vismf_read!(sim.center_hyp_phi[lev + 1], phi_path)
+                AMReX.fill_boundary!(sim.center_hyp_phi[lev + 1], geometry(sim.grid, lev))
+            end
+        end
+    end
+
     for lev in 0:(nlev - 1)
-        ldir = joinpath(d, "Level_$(lev)")
-        AMReX.vismf_read!(sim.center_B[lev + 1], joinpath(ldir, "center_B"))
-        AMReX.vismf_read!(sim.node_E[lev + 1], joinpath(ldir, "node_E"))
-        AMReX.vismf_read!(sim.node_B[lev + 1], joinpath(ldir, "node_B"))
         apply_center_B_bc!(sim.grid, lev, sim.center_B[lev + 1], sim.field_bc)
         _apply_sim_node_B_bc!(sim, lev, sim.node_B[lev + 1])
         apply_node_E_bc!(sim.grid, lev, sim.node_E[lev + 1], sim.field_bc)
         if sim isa HybridSimulation
-            AMReX.vismf_read!(sim.center_Pe_state[lev + 1], joinpath(ldir, "center_Pe_state"))
             apply_pe_zero_gradient_bc!(sim.grid, lev, sim.center_Pe_state[lev + 1])
             for s in 1:(nspec + 1)
-                AMReX.vismf_read!(sim.node_plasma_prev[s][lev + 1], joinpath(ldir, "node_plasma_prev_$(s)"))
                 AMReX.fill_boundary!(sim.node_plasma_prev[s][lev + 1], geometry(sim.grid, lev))
-            end
-        elseif sim isa ImplicitPICSimulation
-            phi_path = joinpath(ldir, "center_hyp_phi")
-            if AMReX.vismf_exist(phi_path)
-                AMReX.vismf_read!(sim.center_hyp_phi[lev + 1], phi_path)
-                AMReX.fill_boundary!(sim.center_hyp_phi[lev + 1], geometry(sim.grid, lev))
             end
         end
     end
