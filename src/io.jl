@@ -570,6 +570,7 @@ function load_checkpoint!(
 
     next_ids = [parse(Int64, strip(x)) for x in split(meta["next_ids"], ",") if !isempty(strip(x))]
     for s in 1:nspec
+        AMReX.clear_particles!(sim.species[s].pc)
         AMReX.restart!(sim.species[s].pc, d, "species_$(s)")
         if s <= length(next_ids)
             sim.species[s].next_id = next_ids[s]
