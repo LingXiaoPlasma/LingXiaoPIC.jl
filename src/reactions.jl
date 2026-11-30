@@ -181,7 +181,7 @@ struct ReactionSourceScratch
 end
 
 mutable struct ReactionSet
-    const exo::Union{Nothing, ExosphereModel}
+    const exo::Union{Nothing, Exosphere.AbstractNeutralModel}
     const comp_species::Vector{Int}
     const photo::Vector{Float64}
     const impact::Vector{ElectronImpact}
@@ -194,7 +194,9 @@ mutable struct ReactionSet
     const electron_species::Int
     const hybrid_Te::Float64
     const n_ref::Float64                              # reference ion number density (weight floors)
+    const active_only::Bool                           # restrict creation/loss/deposition to Bit.is_kinetic_active cells
     const neu::Vector{AMReX.JlMultiFabAllocated}            # dual-cell neutral averages
+    const neu_kin::Vector{AMReX.JlMultiFabAllocated}        # dual-cell neutral (ux, uy, uz, T) per species
     const node_source::Vector{Vector{AMReX.JlMultiFabAllocated}}   # per species: S_n, S_n u (3), S_n T
     const node_loss::Vector{Vector{AMReX.JlMultiFabAllocated}}     # per species: ν
     step::Int
@@ -208,11 +210,12 @@ _hybrid_Te(sim::HybridSimulation) = sim.solver_cfg.electron_temperature
 _hybrid_Te(sim) = 0.0
 
 function ReactionSet(
-        us::AbstractUnitSystem, sim; exosphere::Union{Nothing, ExosphereModel} = nothing,
+        us::AbstractUnitSystem, sim; exosphere::Union{Nothing, Exosphere.AbstractNeutralModel} = nothing,
         component_species = nothing, photo_rates = nothing, electron_impact = nothing,
         cx_cross_sections = nothing, recombination = Recombination[], chemistry = ChemistryReaction[],
         source_particles::SourceParticles = SourceParticles(),
-        emission::Union{Nothing, IonosphereEmission} = nothing
+        emission::Union{Nothing, IonosphereEmission} = nothing,
+        active_only::Bool = false
     )
     grid = sim.grid
     species = _species_of(sim)
@@ -255,9 +258,10 @@ function ReactionSet(
     nref = sum((sp.config.density / sp.mass for sp in species if sp.charge > 0); init = 0.0)
     nlev = n_levels(grid)
     neu = exosphere === nothing ? AMReX.JlMultiFabAllocated[] : build_neutral_average(grid, exosphere)
+    neu_kin = exosphere === nothing ? AMReX.JlMultiFabAllocated[] : build_neutral_kinematics(grid, exosphere)
     src = [[allocate_node_mf(grid, l, 5) for l in 0:(nlev - 1)] for _ in 1:nS]
     loss = [[allocate_node_mf(grid, l, 1) for l in 0:(nlev - 1)] for _ in 1:nS]
-    T0 = nC == 0 ? Float64[] : Float64[c.T0 for c in exosphere.comps]
+    T0 = nC == 0 ? Float64[] : _exo_T0(exosphere)
     mass = Float64[sp.mass for sp in species]
     Z = Float64[sp.charge for sp in species]
     scratch = ReactionSourceScratch(
@@ -274,13 +278,13 @@ function ReactionSet(
     em_weights = if emission === nothing
         nothing
     else
-        c = exosphere === nothing ? grid.config.body_center : Tuple(exosphere.center)
+        c = exosphere === nothing ? grid.config.body_center : _exo_center(exosphere, grid)
         emission_shell_weights(grid, emission, c)
     end
     return ReactionSet(
         exosphere, csp, photo, impact, cx, collect(Recombination, recombination),
         collect(ChemistryReaction, chemistry), source_particles, emission, em_weights, eidx,
-        _hybrid_Te(sim), nref, neu, src, loss, 0, zeros(Int, nS), zeros(nS), scratch
+        _hybrid_Te(sim), nref, active_only, neu, neu_kin, src, loss, 0, zeros(Int, nS), zeros(nS), scratch
     )
 end
 
@@ -359,6 +363,7 @@ function set_source!(rs::ReactionSet, sim, dt::Float64)
                 lss[s] = AMReX.array4(rs.node_loss[s][lev + 1], mfi)
             end
             neu = nC > 0 ? AMReX.array4(rs.neu[lev + 1], mfi) : src[1]
+            nkin = nC > 0 ? AMReX.array4(rs.neu_kin[lev + 1], mfi) : src[1]
             rx, ry, rz = AMReX.bounds(vbx)
             @inbounds for k in rz, j in ry, i in rx
                 # plasma state of the node
@@ -456,11 +461,22 @@ function set_source!(rs::ReactionSet, sim, dt::Float64)
                             end
                         end
                         S = Sion + Scx
+                        base_k = 4 * (c - 1)
+                        unx = nkin[i, j, k, base_k + 1]
+                        uny = nkin[i, j, k, base_k + 2]
+                        unz = nkin[i, j, k, base_k + 3]
+                        Tn = nkin[i, j, k, base_k + 4]
                         Sn[p] += S
-                        ST[p] += S * T0[c]
+                        Su[1, p] += S * unx
+                        Su[2, p] += S * uny
+                        Su[3, p] += S * unz
+                        ST[p] += S * Tn
                         if Sion > 0 && eS > 0
                             Sn[eS] += Sion
-                            ST[eS] += Sion * T0[c]
+                            Su[1, eS] += Sion * unx
+                            Su[2, eS] += Sion * uny
+                            Su[3, eS] += Sion * unz
+                            ST[eS] += Sion * Tn
                         end
                     end
                 end
@@ -521,6 +537,116 @@ function set_source!(rs::ReactionSet, sim, dt::Float64)
             AMReX.fill_boundary!(rs.node_loss[s][lev + 1], geometry(grid, lev))
         end
     end
+    if rs.exo !== nothing && Exosphere.coupling_mode(rs.exo) === Exosphere.TwoWayCoupling()
+        _deposit_pic_neutral_feedback!(rs, sim, dt)
+    end
+    return nothing
+end
+
+function _deposit_pic_neutral_feedback!(rs::ReactionSet, sim, dt::Float64)
+    exo = rs.exo
+    grid = sim.grid
+    nC = n_components(exo)
+    nC == 0 && return nothing
+    species = _species_of(sim)
+    nS = length(species)
+    is_fake_2d = grid.is_fake_2d
+    has_cx = !isempty(rs.cx)
+    has_photo = !isempty(rs.photo)
+    has_impact = !isempty(rs.impact)
+    eS = rs.electron_species
+    mass = rs.scratch.mass
+    Z = rs.scratch.Z
+
+    for lev in 0:(n_levels(grid) - 1)
+        plo = prob_lo(grid, lev)
+        dx = cell_size(grid, lev)
+        inv_dx = inv_cell_size(grid, lev)
+        cs = grid.cell_status[lev + 1]
+        AMReX.each_fab(cs) do mfi, vbx, status
+            rx, ry, rz = AMReX.bounds(vbx)
+            mom = [AMReX.array4(sim.node_plasma[s][lev + 1], mfi) for s in 1:nS]
+            @inbounds for k in rz, j in ry, i in rx
+                st = status[i, j, k, 1]
+                Bit.is_refined(st) && continue
+                Bit.is_body(st) && continue
+                rs.active_only && !Bit.is_kinetic_active(st) && continue
+
+                xc = plo[1] + (i + 0.5) * dx[1]
+                yc = plo[2] + (j + 0.5) * dx[2]
+                zc = is_fake_2d ? 0.0 : plo[3] + (k + 0.5) * dx[3]
+                pos = SVector{3, Float64}(xc, yc, zc)
+                (i0, j0, k0), _, w = find_node_interpolation_cic(xc, yc, zc, plo, inv_dx, is_fake_2d)
+
+                # Estimate cell-center ion states and electron pressure/density
+                ne = 0.0
+                for s in 1:nS
+                    rho_s = _cic_scalar(mom[s], i0, j0, k0, w, iRho_, is_fake_2d)
+                    if Z[s] > 0 && rho_s > 0.0
+                        ne += Z[s] * (rho_s / mass[s])
+                    elseif s == eS && rho_s > 0.0
+                        ne = rho_s / mass[s]
+                    end
+                end
+                Te = if eS > 0
+                    rho_e = _cic_scalar(mom[eS], i0, j0, k0, w, iRho_, is_fake_2d)
+                    ne_loc = rho_e > 0 ? rho_e / mass[eS] : 0.0
+                    pe_loc = (_cic_scalar(mom[eS], i0, j0, k0, w, iPxx_, is_fake_2d) +
+                        _cic_scalar(mom[eS], i0, j0, k0, w, iPyy_, is_fake_2d) +
+                        _cic_scalar(mom[eS], i0, j0, k0, w, iPzz_, is_fake_2d)) / 3
+                    ne_loc > 0 ? max(pe_loc, 0.0) / ne_loc : rs.hybrid_Te
+                else
+                    rs.hybrid_Te
+                end
+
+                att = Float64(Exosphere.photo_attenuation(exo, pos))
+                for c in 1:nC
+                    ns_c = Exosphere.neutral_state(exo, pos; species = c)
+                    dens = Float64(ns_c.n)
+                    dens <= 0.0 && continue
+                    m_n = Float64(Exosphere.species_mass(exo, c))
+                    un = SVector{3, Float64}(ns_c.u[1], ns_c.u[2], ns_c.u[3])
+                    Tn = Float64(ns_c.T)
+                    un2 = un[1]^2 + un[2]^2 + un[3]^2
+
+                    # Photo + electron-impact neutral loss rate density
+                    Sion = 0.0
+                    has_photo && (Sion += rs.photo[c] * dens * att)
+                    has_impact && (Sion += _impact_rate(rs.impact[c], ne, Te) * dens)
+                    dn_tot = -Sion
+                    dmom_tot = -(m_n * Sion) * un
+                    dE_tot = -Sion * (0.5 * m_n * un2 + 1.5 * Tn)
+
+                    # Charge-exchange momentum & energy transfer between ions and neutrals
+                    if has_cx
+                        for s in 1:nS
+                            (Z[s] > 0) || continue
+                            rho_s = _cic_scalar(mom[s], i0, j0, k0, w, iRho_, is_fake_2d)
+                            rho_s <= 0.0 && continue
+                            n_s = rho_s / mass[s]
+                            ux_s = _cic_scalar(mom[s], i0, j0, k0, w, iMx_, is_fake_2d) / rho_s
+                            uy_s = _cic_scalar(mom[s], i0, j0, k0, w, iMy_, is_fake_2d) / rho_s
+                            uz_s = _cic_scalar(mom[s], i0, j0, k0, w, iMz_, is_fake_2d) / rho_s
+                            us2 = ux_s^2 + uy_s^2 + uz_s^2
+                            ps = (_cic_scalar(mom[s], i0, j0, k0, w, iPxx_, is_fake_2d) +
+                                _cic_scalar(mom[s], i0, j0, k0, w, iPyy_, is_fake_2d) +
+                                _cic_scalar(mom[s], i0, j0, k0, w, iPzz_, is_fake_2d)) / 3
+                            Ts = max(ps, 0.0) / n_s
+                            um_s = sqrt(us2)
+                            rcx = dens * n_s * rs.cx[c, s] * um_s
+                            u_vec_s = SVector{3, Float64}(ux_s, uy_s, uz_s)
+                            dmom_tot += rcx * (mass[s] * u_vec_s - m_n * un)
+                            dE_tot += rcx * ((0.5 * mass[s] * us2 + 1.5 * Ts) - (0.5 * m_n * un2 + 1.5 * Tn))
+                        end
+                    end
+
+                    Exosphere.deposit_neutral_source!(
+                        exo, pos, Exosphere.MomentSource(dn_tot, dmom_tot, dE_tot), c,
+                    )
+                end
+            end
+        end
+    end
     return nothing
 end
 
@@ -576,6 +702,7 @@ Multiply every particle weight by the interpolated nodal survival factor ``e^{-\
 function apply_particle_loss!(
         sp::PicParticles, grid::PICGrid, node_loss::AbstractVector{<:AMReX.JlMultiFab},
         dt::Float64; step::Int = 0, min_loss_weight_ratio::Float64 = 1.0e-6,
+        active_only::Bool = false,
         rng::Random.Xoshiro = Random.Xoshiro(1)
     )
     is_fake_2d = grid.is_fake_2d
@@ -587,18 +714,27 @@ function apply_particle_loss!(
         inv_dx = inv_cell_size(grid, lev)
         vol = cell_volume(grid, lev)
         wmin = min_loss_weight_ratio * abs_qom * sp.config.density * vol / max(npc, 1)
+        cs = active_only ? grid.cell_status[lev + 1] : nothing
         AMReX.each_fab(node_loss[lev + 1]) do mfi, vbx, L
             gidx = Int(AMReX.grid_index(mfi))
             tidx = Int(AMReX.local_tile_index(mfi))
             sv = AMReX.tile_soa_views(sp.pc, lev, gidx, tidx, Val(1), Val(0))
             np = sv.np
             np == 0 && return
+            cs_arr = active_only ? AMReX.iarray4(something(cs), mfi) : L
+            rx, ry, rz = AMReX.bounds(vbx)
             _reseed_cell_rng!(rng, lev, gidx, tidx, 0, 313, step)
             idv = sv.idcpu
             pxv, pyv, pzv = sv.px, sv.py, sv.pz
             qpv = sv.real[iqp_]
             @inbounds for p in 1:np
                 AMReX.is_valid_idcpu(idv[p]) || continue
+                if active_only
+                    ic = clamp(floor(Int, (pxv[p] - plo[1]) * inv_dx[1]), first(rx), last(rx) - 1)
+                    jc = clamp(floor(Int, (pyv[p] - plo[2]) * inv_dx[2]), first(ry), last(ry) - 1)
+                    kc = is_fake_2d ? first(rz) : clamp(floor(Int, (pzv[p] - plo[3]) * inv_dx[3]), first(rz), last(rz) - 1)
+                    Bit.is_kinetic_active(cs_arr[ic, jc, kc, 1]) || continue
+                end
                 zp = is_fake_2d ? 0.0 : pzv[p]
                 (i0, j0, k0), _, w = find_node_interpolation_cic(pxv[p], pyv[p], zp, plo, inv_dx, is_fake_2d)
                 ν = _cic_scalar(L, i0, j0, k0, w, 1, is_fake_2d)
@@ -636,6 +772,7 @@ Returns the number of created particles.
 function add_particles_source!(
         sp::PicParticles, grid::PICGrid, node_source::AbstractVector{<:AMReX.JlMultiFab},
         dt::Float64, opts::SourceParticles; n_ref::Float64, step::Int = 0,
+        active_only::Bool = false,
         rng::Random.Xoshiro = Random.Xoshiro(1)
     )
     sp.config.is_neutral && return 0
@@ -665,7 +802,9 @@ function add_particles_source!(
             empty!(sc.new_up); empty!(sc.new_vp); empty!(sc.new_wp)
             rx, ry, rz = AMReX.bounds(vbx)
             @inbounds for k in rz, j in ry, i in rx
-                Bit.is_refined(status[i, j, k, 1]) && continue
+                st = status[i, j, k, 1]
+                Bit.is_refined(st) && continue
+                active_only && !Bit.is_kinetic_active(st) && continue
                 xc = plo[1] + (i + 0.5) * dx[1]
                 yc = plo[2] + (j + 0.5) * dx[2]
                 zc = is_fake_2d ? 0.0 : plo[3] + (k + 0.5) * dx[3]
@@ -915,11 +1054,11 @@ function apply_reactions!(sim, rs::ReactionSet, dt::Float64)
     set_source!(rs, sim, dt)
     rng = rs.scratch.rng
     for (s, sp) in enumerate(species)
-        apply_particle_loss!(sp, grid, rs.node_loss[s], dt; step = rs.step, rng = rng)
-        rs.inject_count[s] += add_particles_source!(sp, grid, rs.node_source[s], dt, rs.srcp; n_ref = rs.n_ref, step = rs.step, rng = rng)
+        apply_particle_loss!(sp, grid, rs.node_loss[s], dt; step = rs.step, active_only = rs.active_only, rng = rng)
+        rs.inject_count[s] += add_particles_source!(sp, grid, rs.node_source[s], dt, rs.srcp; n_ref = rs.n_ref, step = rs.step, active_only = rs.active_only, rng = rng)
     end
     if rs.emission !== nothing
-        c = rs.exo === nothing ? grid.config.body_center : Tuple(rs.exo.center)
+        c = rs.exo === nothing ? grid.config.body_center : _exo_center(rs.exo, grid)
         w = something(rs.emission_weights)
         cnt = emit_ionosphere_particles!(species, grid, rs.emission, dt; center = c, step = rs.step, weights = w, rng = rng)
         rs.inject_count .+= cnt

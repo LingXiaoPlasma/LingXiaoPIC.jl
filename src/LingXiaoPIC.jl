@@ -42,6 +42,8 @@ using Exosphere: Exosphere, ExosphereModel, NeutralComponentCode, OpticalDepth, 
 using StaticArrays
 using LinearAlgebra
 using LinearOperators
+using IonosphereElectrodynamics: AbstractIonosphereFieldModel, DipoleFieldModel, IonosphereSolver,
+    eval_B0, eval_ionosphere_E, ionosphere_field_view, map_fac_sample_point, solve_ionosphere!
 using Krylov
 using LingXiaoBase: AbstractAMReXGrid, AbstractGeoShape, AbstractPlasmaUnits, AbstractTimedObject,
     AbstractUnitSystem, Bit, BoxShape, LingXiaoBase, NormalizedUnits, ParaboloidShape, PhysicalUnits,
@@ -79,6 +81,7 @@ include("physical_inputs.jl")
 include("initial_conditions.jl")
 include("exosphere.jl")
 include("reactions.jl")
+include("ionosphere.jl")
 include("io.jl")
 
 const _PICTimed = Union{HybridSimulation, ImplicitPICSimulation, ExplicitPICSimulation, TestParticleTracker}
@@ -90,7 +93,7 @@ const _PICTimed = Union{HybridSimulation, ImplicitPICSimulation, ExplicitPICSimu
 export Bit
 export FieldBCType, BC_PERIODIC, BC_FIXED, BC_INFLOW, BC_OUTFLOW, BC_CONDUCTING, BC_WAVE, BC_ABSORB, BC_VACUUM
 export ParticleBCType, PBC_PERIODIC, PBC_ABSORB, PBC_REFLECT, PBC_OPEN, PBC_INFLOW, PBC_OUTFLOW
-export BodyFieldBCType, BODY_NONE, BODY_INSULATING, BODY_LINETIED, BODY_CONDUCTING
+export BodyFieldBCType, BODY_NONE, BODY_INSULATING, BODY_LINETIED, BODY_CONDUCTING, BODY_IONOSPHERE
 export PrecondType, PRECOND_NONE, PRECOND_DIAG, PRECOND_BLOCK_JACOBI, PRECOND_DILU, PRECOND_MBILU, PRECOND_BILU
 export KrylovSolverType, SOLVER_GMRES, SOLVER_BICGSTAB
 export FieldBCConfig, ParticleBCConfig, AbsorbLayerConfig, InflowSpeciesState, InflowBCConfig
@@ -174,12 +177,14 @@ export CoilWaveform, eval_waveform, eval_elliptic_ke
 export CoilLoop, eval_coil_loop_BE, WireSegment, eval_wire_segment_BE
 export Filament2D, eval_filament2d_BE, ToroidalField, eval_toroidal_BE
 export ExternalCoilField, eval_coil_BE, eval_coil_B, populate_coil_fields!
-export NeutralComponent, ShadowCylinder, OpticalDepth, ExosphereModel, exosphere
+export NeutralComponent, ShadowCylinder, OpticalDepth, ExosphereModel, exosphere,
+    shadow_cylinder, optical_depth
 export exo_component_density, exo_density, exo_scale_height, chapman_function, photo_attenuation
-export build_neutral_average
+export build_neutral_average, build_neutral_kinematics
 export ElectronImpact, Recombination, ChemistryReaction, SourceParticles, IonosphereEmission, ReactionSet
 export stiff_factor, set_source!, apply_particle_loss!, add_particles_source!
 export emission_shell_weights, emit_ionosphere_particles!, apply_reactions!, step_with_reactions!
+export PICIonosphereCoupler, extract_fac!, update_ionosphere!, apply_ionosphere_E_bc!
 export extract_level_grid_data, build_scalar_interpolant, VectorFieldInterpolant
 export build_vector_field_interpolant, field_jacobian, grad_field_magnitude, interpolate_along_line!
 

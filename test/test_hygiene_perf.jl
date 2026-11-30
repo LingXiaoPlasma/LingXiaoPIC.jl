@@ -14,7 +14,7 @@ end
             run_hygiene_checks(
                 LingXiaoPIC;
                 check_explicit_imports = false,
-                piracies = false,
+                piracies = true,
             )
             arr_raw = zeros(Float64, 6 * 6 * 2 * 3)
             GC.@preserve arr_raw begin

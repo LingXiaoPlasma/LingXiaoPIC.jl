@@ -31,22 +31,22 @@ function to_config(us::AbstractUnitSystem, c::NeutralComponent)::NeutralComponen
 end
 
 """
-    ShadowCylinder(us::AbstractUnitSystem; solar_dir, radius, half_height)
+    shadow_cylinder(us::AbstractUnitSystem; solar_dir, radius, half_height) -> ShadowCylinder
 
-Unit-converting constructor for `Exosphere.ShadowCylinder`.
+Unit-converting builder for [`Exosphere.ShadowCylinder`](@ref).
 """
-function Exosphere.ShadowCylinder(us::AbstractUnitSystem; solar_dir, radius, half_height)
+function shadow_cylinder(us::AbstractUnitSystem; solar_dir, radius, half_height)
     d = SVector{3, Float64}(_vec3(solar_dir))
-    norm(d) > 0 || throw(ArgumentError("ShadowCylinder: solar_dir must be non-zero"))
+    norm(d) > 0 || throw(ArgumentError("shadow_cylinder: solar_dir must be non-zero"))
     return ShadowCylinder(d / norm(d), to_code(us, :length, radius), to_code(us, :length, half_height))
 end
 
 """
-    OpticalDepth(us::AbstractUnitSystem; cross_sections, solar_dir, scale_heights=nothing, chapman=false, ...)
+    optical_depth(us::AbstractUnitSystem; cross_sections, solar_dir, scale_heights=nothing, chapman=false, ...) -> OpticalDepth
 
-Unit-converting constructor for `Exosphere.OpticalDepth`.
+Unit-converting builder for [`Exosphere.OpticalDepth`](@ref).
 """
-function Exosphere.OpticalDepth(
+function optical_depth(
         us::AbstractUnitSystem; cross_sections, solar_dir, scale_heights = nothing, chapman::Bool = false,
         min_production = nothing, tau_floor::Real = 6.0e-3, tau_cutoff::Real = 11.5,
         cos_sza_floor::Real = 5.0e-4, chapman_tau_max::Real = 13.8, chapman_component = nothing
@@ -74,7 +74,7 @@ end
               inner_radius=nothing, photochem_radius=nothing) -> ExosphereModel
 
 Build a code-unit [`ExosphereModel`](@ref) from physical specs ([`NeutralComponent`](@ref),
-[`ShadowCylinder`](@ref), [`OpticalDepth`](@ref)). Shadow cylinder and optical depth are
+[`shadow_cylinder`](@ref), [`optical_depth`](@ref)). Shadow cylinder and optical depth are
 alternative models of the same physics and cannot be combined.
 """
 function exosphere(
@@ -153,4 +153,88 @@ function build_neutral_average(grid::PICGrid, exo::ExosphereModel)
         AMReX.fill_boundary!(out[lev + 1], geometry(grid, lev))
     end
     return out
+end
+
+function build_neutral_average(grid::PICGrid, exo::Exosphere.AbstractNeutralModel)
+    nC = n_components(exo)
+    out = [allocate_node_mf(grid, l, 3nC + 1) for l in 0:(n_levels(grid) - 1)]
+    use_body = grid.config.use_body
+    bc = grid.config.body_center
+    br2 = grid.config.body_radius^2
+    for lev in 0:(n_levels(grid) - 1)
+        plo = prob_lo(grid, lev)
+        dx = cell_size(grid, lev)
+        AMReX.each_fab(out[lev + 1]) do _, vbx, arr
+            rx, ry, rz = AMReX.bounds(vbx)
+            @inbounds for k in rz, j in ry, i in rx
+                xn = plo[1] + i * dx[1]
+                yn = plo[2] + j * dx[2]
+                zn = grid.is_fake_2d ? 0.0 : (plo[3] + k * dx[3])
+                pos = SVector{3, Float64}(xn, yn, zn)
+                att = Float64(Exosphere.photo_attenuation(exo, pos))
+                frac = if use_body
+                    dx2 = (xn - bc[1])^2 + (yn - bc[2])^2 + (grid.is_fake_2d ? 0.0 : (zn - bc[3])^2)
+                    dx2 < br2 ? 0.0 : 1.0
+                else
+                    1.0
+                end
+                for c in 1:nC
+                    ns = Exosphere.neutral_state(exo, pos; species = c)
+                    nc_val = Float64(ns.n) * frac
+                    arr[i, j, k, c] = nc_val
+                    arr[i, j, k, nC + c] = nc_val * att
+                    arr[i, j, k, 2nC + c] = nc_val
+                end
+                arr[i, j, k, 3nC + 1] = frac
+            end
+        end
+        AMReX.fill_boundary!(out[lev + 1], geometry(grid, lev))
+    end
+    return out
+end
+
+"""
+    build_neutral_kinematics(grid, exo) -> Vector{MultiFab}
+
+Per-level nodal MultiFab with `4 * nC` components storing `(u_nx, u_ny, u_nz, T_n)` for each
+neutral species `c = 1:nC` queried from `exo`.
+"""
+function build_neutral_kinematics(grid::PICGrid, exo::Exosphere.AbstractNeutralModel)
+    nC = n_components(exo)
+    out = [allocate_node_mf(grid, l, 4 * nC) for l in 0:(n_levels(grid) - 1)]
+    for lev in 0:(n_levels(grid) - 1)
+        plo = prob_lo(grid, lev)
+        dx = cell_size(grid, lev)
+        AMReX.each_fab(out[lev + 1]) do _, vbx, arr
+            rx, ry, rz = AMReX.bounds(vbx)
+            @inbounds for k in rz, j in ry, i in rx
+                xn = plo[1] + i * dx[1]
+                yn = plo[2] + j * dx[2]
+                zn = grid.is_fake_2d ? 0.0 : (plo[3] + k * dx[3])
+                pos = SVector{3, Float64}(xn, yn, zn)
+                for c in 1:nC
+                    ns = Exosphere.neutral_state(exo, pos; species = c)
+                    base = 4 * (c - 1)
+                    arr[i, j, k, base + 1] = Float64(ns.u[1])
+                    arr[i, j, k, base + 2] = Float64(ns.u[2])
+                    arr[i, j, k, base + 3] = Float64(ns.u[3])
+                    arr[i, j, k, base + 4] = Float64(ns.T)
+                end
+            end
+        end
+        AMReX.fill_boundary!(out[lev + 1], geometry(grid, lev))
+    end
+    return out
+end
+
+@inline _exo_T0(exo::ExosphereModel) = Float64[c.T0 for c in exo.comps]
+@inline function _exo_T0(exo::Exosphere.AbstractNeutralModel)
+    nC = n_components(exo)
+    return Float64[Float64(Exosphere.neutral_state(exo, SVector(0.0, 0.0, 0.0); species = c).T) for c in 1:nC]
+end
+
+@inline _exo_center(exo::ExosphereModel, ::PICGrid) = Tuple(exo.center)
+@inline function _exo_center(exo::Exosphere.AbstractNeutralModel, grid::PICGrid)
+    hasproperty(exo, :grid) && hasproperty(exo.grid, :center) && return Tuple(exo.grid.center)
+    return grid.config.body_center
 end

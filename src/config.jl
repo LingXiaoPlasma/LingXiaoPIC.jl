@@ -50,12 +50,14 @@ Internal spherical obstacle (planetary body) boundary condition types:
 - `BODY_INSULATING`: Insulating obstacle ($\mathbf{B}$ passes through unpinned, zeroed interior $\mathbf{E}$).
 - `BODY_LINETIED`: Line-tied ionosphere obstacle (damped electric field inside $r \le R_{\text{body}}$).
 - `BODY_CONDUCTING`: Perfectly conducting spherical core ($\mathbf{E} = \mathbf{0}$ inside $r \le R_{\text{body}}$).
+- `BODY_IONOSPHERE`: Ionospheric potential-mapped convection electric field ($\mathbf{E} = -\nabla\Phi + \mathbf{E}_{\text{corot}}$) inside $r \le R_{\text{body}}$ coupled via `IonosphereElectrodynamics.jl`.
 """
 @enum BodyFieldBCType begin
     BODY_NONE
     BODY_INSULATING
     BODY_LINETIED
     BODY_CONDUCTING
+    BODY_IONOSPHERE
 end
 
 @doc raw"""

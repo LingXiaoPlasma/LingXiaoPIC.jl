@@ -43,6 +43,7 @@ const TEST_SUITES = [
     ("external_coil", "test_external_coil.jl", ["coil", "external_coil", "toroidal"]),
     ("io_restart", "test_io_restart.jl", ["io", "io_restart", "restart", "plotfile", "idl"]),
     ("solver_physics", "test_solver_physics.jl", ["solver_physics", "electron_pressure", "divb", "precond"]),
+    ("space_weather", "test_space_weather.jl", ["space_weather", "ionosphere", "exosphere"]),
 ]
 
 function should_run_suite(name::String, aliases::Vector{String}, filters::Vector{String})

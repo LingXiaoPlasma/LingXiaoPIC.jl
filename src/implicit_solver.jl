@@ -159,6 +159,7 @@ mutable struct ImplicitPICSimulation <: AbstractTimedObject
     last_nl_rnorm::Float64
     time::Float64
     step::Int
+    ionosphere::Any
     const timer::TimerOutput
 end
 
@@ -169,7 +170,8 @@ function ImplicitPICSimulation(
         field_bc::FieldBCConfig = FieldBCConfig(),
         part_bc::ParticleBCConfig = ParticleBCConfig(),
         units::AbstractUnitSystem = NormalizedUnits(),
-        intrinsic_field::Union{Nothing, IntrinsicBField} = nothing
+        intrinsic_field::Union{Nothing, IntrinsicBField} = nothing,
+        ionosphere = nothing,
     )
     nlev = n_levels(grid)
     nspec = length(species_cfgs)
@@ -230,8 +232,23 @@ function ImplicitPICSimulation(
         Ref(1), fill(false, nlev), Ref(false), Ref(0.0),
         nothing, nothing, nothing, nothing,
         0, 0.0, 0, 0.0, 0.0, 0,
+        ionosphere,
         TimerOutput("LingXiaoPIC Implicit-PIC")
     )
+end
+
+@inline function _apply_sim_node_E_bc!(
+        sim::ImplicitPICSimulation, lev::Int, node_E::AMReX.JlMultiFab; clamp_lev_boundary::Bool = true,
+    )
+    if sim.ionosphere === nothing
+        apply_node_E_bc!(sim.grid, lev, node_E, sim.field_bc; clamp_lev_boundary = clamp_lev_boundary)
+    else
+        apply_node_E_bc!(
+            sim.grid, lev, node_E, sim.field_bc;
+            clamp_lev_boundary = clamp_lev_boundary, ionosphere = sim.ionosphere, b0 = sim.b0,
+        )
+    end
+    return nothing
 end
 
 """
@@ -281,7 +298,7 @@ function init_implicit_fields!(
                 arr[i, j, k, 3] = ez
             end
         end
-        apply_node_E_bc!(grid, lev, nE, sim.field_bc)
+        _apply_sim_node_E_bc!(sim, lev, nE)
     end
 
     sum_implicit_species_moments!(sim)
@@ -1262,6 +1279,11 @@ function solve_implicit_E!(
             apply_node_E_bc!(grid, lev, nEth, sim.field_bc; clamp_lev_boundary = (lev == 0))
         end
     end
+    if sim.ionosphere !== nothing
+        for lev in 0:(nlev - 1)
+            _apply_sim_node_E_bc!(sim, lev, sim.node_E_theta[lev + 1]; clamp_lev_boundary = (lev == 0))
+        end
+    end
     return nothing
 end
 
@@ -1533,7 +1555,7 @@ function update_fields_from_E_theta!(sim::ImplicitPICSimulation, dt::Float64)
         _apply_sim_node_B_bc!(sim, lev, sim.node_B[lev + 1]; clamp_lev_boundary = (lev == 0))
 
         AMReX.lincomb!(nE, inv_th, nEth, 0, c_old, nE, 0, 0, 3, Int(AMReX.n_grow(nE)))
-        apply_node_E_bc!(grid, lev, nE, sim.field_bc; clamp_lev_boundary = (lev == 0))
+        _apply_sim_node_E_bc!(sim, lev, nE; clamp_lev_boundary = (lev == 0))
     end
 
     if cfg.use_hyperbolic_divB_cleaning
@@ -2775,6 +2797,9 @@ function step_implicit_pic!(
     @timeit sim.timer "step_implicit_pic!" begin
         grid = sim.grid
         cfg = sim.solver_cfg
+        if sim.ionosphere !== nothing
+            update_ionosphere!(sim.ionosphere, sim)
+        end
 
         if !cfg.solve_em
             # Frozen electromagnetic fields: push particles directly in (node_E, node_B)
@@ -2848,7 +2873,7 @@ function step_implicit_pic!(
                         end
                     end
                 end
-                apply_node_E_bc!(grid, lev, sim.node_smooth_E[lev + 1], sim.field_bc; clamp_lev_boundary = (lev == 0))
+                _apply_sim_node_E_bc!(sim, lev, sim.node_smooth_E[lev + 1]; clamp_lev_boundary = (lev == 0))
             end
             E_push = sim.node_smooth_E
         end

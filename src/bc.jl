@@ -522,6 +522,8 @@ function apply_node_E_bc!(
         wave_bc::Union{Nothing, WaveBoundaryManager} = nothing,
         disc_bc::Union{Nothing, DiscontinuityBC} = nothing,
         clamp_lev_boundary::Bool = true,
+        ionosphere = nothing,
+        b0 = nothing,
     )
     geom = geometry(grid, lev)
     AMReX.fill_boundary!(node_E, geom)
@@ -533,8 +535,16 @@ function apply_node_E_bc!(
     end
 
     bmode = bc.body_mode != BODY_NONE ? bc.body_mode : grid.config.body_field_bc
-    if grid.config.use_body && (bmode == BODY_LINETIED || bmode == BODY_CONDUCTING || bmode == BODY_INSULATING)
-        _apply_body_E_bc!(node_E, grid.node_status[lev + 1], geom)
+    if grid.config.use_body
+        if bmode == BODY_LINETIED || bmode == BODY_CONDUCTING || bmode == BODY_INSULATING
+            _apply_body_E_bc!(node_E, grid.node_status[lev + 1], geom)
+        elseif bmode == BODY_IONOSPHERE
+            if ionosphere !== nothing
+                apply_ionosphere_E_bc!(node_E, grid, lev, ionosphere; b0 = b0)
+            else
+                _apply_body_E_bc!(node_E, grid.node_status[lev + 1], geom)
+            end
+        end
     end
 
     apply_fake2d_k_clamp!(node_E, grid.is_fake_2d)

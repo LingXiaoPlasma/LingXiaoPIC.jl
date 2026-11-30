@@ -273,7 +273,7 @@ end
             # Chamberlain corona, transparent (tiny cross section) with geometric shadow behind the planet
             H0 = 1.5e6
             cor = NeutralComponent(profile = :chamberlain, n0 = n0 * u"m^-3", H = H0 * u"m", T = 300u"K")
-            od = OpticalDepth(usx; cross_sections = [1.0e-40u"m^2"], solar_dir = (1, 0, 0), tau_floor = 0.0)
+            od = optical_depth(usx; cross_sections = [1.0e-40u"m^2"], solar_dir = (1, 0, 0), tau_floor = 0.0)
             Pc = ustrip(u"s^-1", prod_rate(-4.0; comp = cor, optical = od))
             # independent midpoint quadrature of ν ∫ n lit dV
             nq = 160
@@ -296,7 +296,7 @@ end
             σ = 1.0e-21
             exo = exosphere(
                 usx; planet_radius = Rp * u"m", components = [comp],
-                optical_depth = OpticalDepth(usx; cross_sections = [σ * u"m^2"], solar_dir = (1, 0, 0))
+                optical_depth = optical_depth(usx; cross_sections = [σ * u"m^2"], solar_dir = (1, 0, 0))
             )
             for rr in (1.0005, 1.001, 1.002, 1.004)
                 r = rr                                             # code units (L = Rp)
@@ -312,7 +312,7 @@ end
             end
             exoC = exosphere(
                 usx; planet_radius = Rp * u"m", components = [comp],
-                optical_depth = OpticalDepth(usx; cross_sections = [σ * u"m^2"], solar_dir = (1, 0, 0), chapman = true)
+                optical_depth = optical_depth(usx; cross_sections = [σ * u"m^2"], solar_dir = (1, 0, 0), chapman = true)
             )
             r = 1.004
             τ = 1.0e17 * exp(-0.004 * Rp / 1.0e4) * σ * 1.0e4
@@ -320,14 +320,14 @@ end
             @test photo_attenuation(exoC, LingXiaoPIC.SVector(r, 0.0, 0.0), r) ≈ max(exp(-τ * ch), 1.0e-6) rtol = 1.0e-10
             @test chapman_function(1000.0, 1.0) ≈ 1.0 rtol = 0.03                      # overhead sun → ≈ 1/μ = 1 (fit accuracy)
             @test photo_attenuation(exoC, LingXiaoPIC.SVector(-r, 0.0, 0.0), r) < 1.0e-5
-            sc = ShadowCylinder(usx; solar_dir = (1, 0, 0), radius = Rp * u"m", half_height = 10Rp * u"m")
+            sc = shadow_cylinder(usx; solar_dir = (1, 0, 0), radius = Rp * u"m", half_height = 10Rp * u"m")
             exoS = exosphere(usx; planet_radius = Rp * u"m", components = [comp], shadow = sc)
             @test photo_attenuation(exoS, LingXiaoPIC.SVector(-2.0, 0.5, 0.0), 2.06) == 0.0
             @test photo_attenuation(exoS, LingXiaoPIC.SVector(-2.0, 1.5, 0.0), 2.5) == 1.0
             @test photo_attenuation(exoS, LingXiaoPIC.SVector(2.0, 0.5, 0.0), 2.06) == 1.0
             @test_throws ArgumentError exosphere(
                 usx; planet_radius = Rp * u"m", components = [comp], shadow = sc,
-                optical_depth = OpticalDepth(usx; cross_sections = [σ * u"m^2"], solar_dir = (1, 0, 0))
+                optical_depth = optical_depth(usx; cross_sections = [σ * u"m^2"], solar_dir = (1, 0, 0))
             )
             @test stiff_factor(0.0) == 1.0 && stiff_factor(3.0) ≈ (1 - exp(-3)) / 3
             @test (@allocated stiff_factor(0.5)) == 0

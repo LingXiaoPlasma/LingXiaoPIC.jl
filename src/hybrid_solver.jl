@@ -58,6 +58,7 @@ mutable struct HybridSimulation <: AbstractTimedObject
 
     time::Float64
     step::Int
+    ionosphere::Any
     const timer::TimerOutput
 end
 
@@ -111,7 +112,8 @@ function HybridSimulation(
         field_bc::FieldBCConfig = FieldBCConfig(),
         part_bc::ParticleBCConfig = ParticleBCConfig(),
         units::AbstractUnitSystem = NormalizedUnits(),
-        intrinsic_field::Union{Nothing, IntrinsicBField} = nothing
+        intrinsic_field::Union{Nothing, IntrinsicBField} = nothing,
+        ionosphere = nothing,
     )
     nlev = n_levels(grid)
     nspec = length(species_cfgs)
@@ -167,8 +169,23 @@ function HybridSimulation(
         node_ue, center_Pe_Te, center_Pe_rho,
         node_plasma, node_plasma_prev,
         zeros(Float64, nspec), 0.0, 0.0, 0,
+        ionosphere,
         TimerOutput("LingXiaoPIC Hybrid-PIC")
     )
+end
+
+@inline function _apply_sim_node_E_bc!(
+        sim::HybridSimulation, lev::Int, node_E::AMReX.JlMultiFab; clamp_lev_boundary::Bool = true,
+    )
+    if sim.ionosphere === nothing
+        apply_node_E_bc!(sim.grid, lev, node_E, sim.field_bc; clamp_lev_boundary = clamp_lev_boundary)
+    else
+        apply_node_E_bc!(
+            sim.grid, lev, node_E, sim.field_bc;
+            clamp_lev_boundary = clamp_lev_boundary, ionosphere = sim.ionosphere, b0 = sim.b0,
+        )
+    end
+    return nothing
 end
 
 """
@@ -306,7 +323,7 @@ function init_hybrid_fields!(
                     arr[i, j, k, 3] = ez
                 end
             end
-            apply_node_E_bc!(grid, lev, nE, sim.field_bc)
+            _apply_sim_node_E_bc!(sim, lev, nE)
         else
             assemble_ohm_E!(sim, sim.center_B[lev + 1], sim.node_E[lev + 1], lev, 0.0, true)
         end
@@ -732,7 +749,7 @@ function assemble_ohm_E!(
         end
     end
 
-    apply_node_E_bc!(grid, lev, E_out, sim.field_bc)
+    _apply_sim_node_E_bc!(sim, lev, E_out)
     return nothing
 end
 
@@ -943,7 +960,7 @@ function update_B_hybrid!(sim::HybridSimulation, dt::Float64; boundary_pin_cb::F
                     di = (ic % 2 + 1), coef = 0.5, is_fake_2d = grid.is_fake_2d, ndim = grid.ndim
                 )
             end
-            apply_node_E_bc!(grid, lev, sim.node_E[lev + 1], sim.field_bc)
+            _apply_sim_node_E_bc!(sim, lev, sim.node_E[lev + 1])
             if boundary_pin_cb !== nothing
                 boundary_pin_cb(sim, sim.node_E[lev + 1], lev, sim.time + dt, :E)
             end
@@ -963,6 +980,9 @@ function step_hybrid!(sim::HybridSimulation, dt::Float64; boundary_pin_cb::F = n
         grid = sim.grid
         cfg = sim.solver_cfg
         nlev = n_levels(grid)
+        if sim.ionosphere !== nothing
+            update_ionosphere!(sim.ionosphere, sim)
+        end
 
         if !cfg.use_predictor_corrector
             # Standard Leapfrog Hybrid-PIC step:
@@ -1042,7 +1062,7 @@ function step_hybrid!(sim::HybridSimulation, dt::Float64; boundary_pin_cb::F = n
                     0.5, sim.node_E_stage[lev + 1], 0,
                     0, 3, ng_e
                 )
-                apply_node_E_bc!(grid, lev, sim.node_E[lev + 1], sim.field_bc)
+                _apply_sim_node_E_bc!(sim, lev, sim.node_E[lev + 1])
                 if boundary_pin_cb !== nothing
                     boundary_pin_cb(sim, sim.center_B[lev + 1], lev, sim.time + 0.5 * dt, :B)
                     boundary_pin_cb(sim, sim.node_E[lev + 1], lev, sim.time + 0.5 * dt, :E)
