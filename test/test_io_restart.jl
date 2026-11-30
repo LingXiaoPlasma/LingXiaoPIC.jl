@@ -210,4 +210,38 @@ using LingXiaoTest
             end
         end
     end
+
+    @testset "_fill_moment_var! normalizes ux/uy/uz by rho when rho != 1" begin
+        grid = PICGrid(
+            GridConfig(
+                n_cells = (4, 4, 1),
+                prob_lo = (0.0, 0.0, 0.0), prob_hi = (1.0, 1.0, 1.0),
+                is_periodic = (true, true, true),
+            )
+        )
+        sp_cfg = SpeciesConfig(
+            name = "dense_ion", charge = 1.0, mass = 1.0,
+            ppc = (2, 2, 1), density = 3.0,
+            u_bulk = (0.4, -0.25, 0.1), u_th = (1.0e-4, 1.0e-4, 1.0e-4),
+            quiet_start = true,
+        )
+        sim = HybridSimulation(grid, [sp_cfg])
+        init_particles_maxwellian!(sim.species[1], grid; rng = MersenneTwister(99))
+        init_hybrid_fields!(sim; B_fn = (x, y, z) -> (0.0, 0.0, 1.0))
+        sum_all_species_moments!(sim)
+
+        node_out = allocate_node_mf(grid, 0, 3)
+        AMReX.each_fab(node_out) do mfi, vbx, arr_out
+            arr_m = AMReX.array4(sim.node_plasma[1][1], mfi)
+            rx, ry, rz = AMReX.bounds(vbx)
+            LingXiaoPIC._fill_moment_var!(arr_out, arr_m, 1, "ux", rx, ry, rz)
+            LingXiaoPIC._fill_moment_var!(arr_out, arr_m, 2, "uy", rx, ry, rz)
+            LingXiaoPIC._fill_moment_var!(arr_out, arr_m, 3, "uz", rx, ry, rz)
+            for k in rz, j in ry, i in rx
+                @test isapprox(arr_out[i, j, k, 1], 0.4; atol = 1.0e-3)
+                @test isapprox(arr_out[i, j, k, 2], -0.25; atol = 1.0e-3)
+                @test isapprox(arr_out[i, j, k, 3], 0.1; atol = 1.0e-3)
+            end
+        end
+    end
 end

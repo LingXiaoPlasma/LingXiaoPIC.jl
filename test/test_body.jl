@@ -168,5 +168,73 @@
             @test AMReX.total_number_of_particles(sp_ref.pc) == n_ref_0
             @test isapprox(inv_ref_1.ke, inv_ref_0.ke; rtol = 1.0e-13)
         end
+
+        @testset "BODY_INSULATING E zeroing & BODY_CONDUCTING B projection without B0" begin
+            cfg = GridConfig(
+                n_cells = (12, 12, 1),
+                prob_lo = (-1.5, -1.5, 0.0),
+                prob_hi = (1.5, 1.5, 1.0),
+                is_periodic = (true, true, true),
+                use_body = true,
+                body_center = (0.0, 0.0, 0.0),
+                body_radius = 0.6,
+            )
+            grid = PICGrid(cfg)
+            plo = prob_lo(grid, 0)
+            dx = cell_size(grid, 0)
+
+            # BODY_INSULATING: zero interior E, do not pin interior B
+            nE = allocate_node_mf(grid, 0, 3; init_val = 2.5)
+            cB = allocate_cell_mf(grid, 0, 3; init_val = 3.0)
+            bc_ins = FieldBCConfig(body_mode = BODY_INSULATING, B_body = (0.0, 0.0, 1.0))
+            apply_node_E_bc!(grid, 0, nE, bc_ins)
+            apply_center_B_bc!(grid, 0, cB, bc_ins)
+            AMReX.each_fab(nE) do _, vbx, arr_e
+                rx, ry, rz = AMReX.bounds(vbx)
+                for k in rz, j in ry, i in rx
+                    x = plo[1] + i * dx[1]
+                    y = plo[2] + j * dx[2]
+                    if x * x + y * y <= 0.55^2
+                        @test arr_e[i, j, k, 1] == 0.0
+                        @test arr_e[i, j, k, 2] == 0.0
+                        @test arr_e[i, j, k, 3] == 0.0
+                    end
+                end
+            end
+            AMReX.each_fab(cB) do _, vbx, arr_b
+                rx, ry, rz = AMReX.bounds(vbx)
+                for k in rz, j in ry, i in rx
+                    x = plo[1] + (i + 0.5) * dx[1]
+                    y = plo[2] + (j + 0.5) * dx[2]
+                    if x * x + y * y <= 0.55^2
+                        @test arr_b[i, j, k, 1] == 3.0
+                        @test arr_b[i, j, k, 3] == 3.0
+                    end
+                end
+            end
+
+            # BODY_CONDUCTING with no dipole B0: normal B projected out on body surface shell
+            nB = allocate_node_mf(grid, 0, 3; init_val = 1.0)
+            bc_cond = FieldBCConfig(body_mode = BODY_CONDUCTING)
+            apply_node_B_bc!(grid, 0, nB, bc_cond)
+            n_shell = 0
+            AMReX.each_fab(nB) do mfi, vbx, arr_b
+                ns = AMReX.iarray4(grid.node_status[1], mfi)
+                rx, ry, rz = AMReX.bounds(vbx)
+                for k in rz, j in ry, i in rx
+                    st = ns[i, j, k, 1]
+                    if LingXiaoPIC.Bit.is_body(st) && !LingXiaoPIC.Bit.is_body_interior(st)
+                        x = plo[1] + i * dx[1]
+                        y = plo[2] + j * dx[2]
+                        r2 = x * x + y * y
+                        r2 > 0.0 || continue
+                        n_shell += 1
+                        bdotr = (x * arr_b[i, j, k, 1] + y * arr_b[i, j, k, 2]) / sqrt(r2)
+                        @test abs(bdotr) < 1.0e-14
+                    end
+                end
+            end
+            @test n_shell > 0
+        end
     end
 end

@@ -77,8 +77,8 @@ sim = HybridSimulation(grid, [sp_cfg]; solver_cfg=solver_cfg)
 k  = 2π / 4.0
 dB = 0.01
 init_hybrid_fields!(sim;
-    B_func = (x, y, z) -> (1.0, dB * cos(k * x), -dB * sin(k * x)),
-    E_func = (x, y, z) -> (0.0, 0.0, 0.0),
+    B_fn = (x, y, z) -> (1.0, dB * cos(k * x), -dB * sin(k * x)),
+    E_fn = (x, y, z) -> (0.0, 0.0, 0.0),
 )
 init_particles_maxwellian!(sim.species[1], grid)
 sum_all_species_moments!(sim)

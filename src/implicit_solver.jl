@@ -1502,14 +1502,22 @@ function update_fields_from_E_theta!(sim::ImplicitPICSimulation, dt::Float64)
             AMReX.each_fab(sim.node_matvec_in[lev + 1]) do mfi, vbx, arr_e
                 arr_b = AMReX.array4(cB, mfi)
                 rx, ry, rz = AMReX.bounds(vbx)
+                is_f2d = grid.is_fake_2d
                 @inbounds for k in rz, j in ry, i in rx
                     # First-order Rusanov jump e_d × (B^R - B^L)
                     db_x_y = arr_b[i, j, k, 2] - arr_b[i - 1, j, k, 2]
                     db_x_z = arr_b[i, j, k, 3] - arr_b[i - 1, j, k, 3]
                     db_y_x = arr_b[i, j, k, 1] - arr_b[i, j - 1, k, 1]
                     db_y_z = arr_b[i, j, k, 3] - arr_b[i, j - 1, k, 3]
-                    arr_e[i, j, k, 1] += 0.5 * a_up * db_y_z
-                    arr_e[i, j, k, 2] += -0.5 * a_up * db_x_z
+                    if !is_f2d
+                        db_z_x = arr_b[i, j, k, 1] - arr_b[i, j, k - 1, 1]
+                        db_z_y = arr_b[i, j, k, 2] - arr_b[i, j, k - 1, 2]
+                        arr_e[i, j, k, 1] += 0.5 * a_up * (db_y_z - db_z_y)
+                        arr_e[i, j, k, 2] += 0.5 * a_up * (db_z_x - db_x_z)
+                    else
+                        arr_e[i, j, k, 1] += 0.5 * a_up * db_y_z
+                        arr_e[i, j, k, 2] += -0.5 * a_up * db_x_z
+                    end
                     arr_e[i, j, k, 3] += 0.5 * a_up * (db_x_y - db_y_x)
                 end
             end
@@ -2770,13 +2778,23 @@ function step_implicit_pic!(
 
         if !cfg.solve_em
             # Frozen electromagnetic fields: push particles directly in (node_E, node_B)
+            for lev in 0:(n_levels(grid) - 1)
+                AMReX.set_val!(sim.node_J_tot[lev + 1], 0.0)
+            end
             @timeit sim.timer "push_particles_implicit_pc!" begin
                 for sp in sim.species
                     push_particles_implicit_pc!(
                         sp, grid, sim.node_E, lorentz_node_B(sim), dt;
-                        n_pc_iter = 1, pbc = sim.part_bc, current_mf = nothing
+                        n_pc_iter = 1, pbc = sim.part_bc, current_mf = sim.node_J_tot
                     )
                 end
+            end
+            for lev in 0:(n_levels(grid) - 1)
+                geom = geometry(grid, lev)
+                fold_wall_ghost_nodes!(grid, lev, sim.node_J_tot[lev + 1], sim.part_bc)
+                AMReX.sum_boundary!(sim.node_J_tot[lev + 1], geom)
+                AMReX.fill_boundary!(sim.node_J_tot[lev + 1], geom)
+                apply_fake2d_k_clamp!(sim.node_J_tot[lev + 1], grid.is_fake_2d)
             end
             sum_implicit_species_moments!(sim)
             sim.time += dt
@@ -2835,13 +2853,23 @@ function step_implicit_pic!(
             E_push = sim.node_smooth_E
         end
 
+        for lev in 0:(n_levels(grid) - 1)
+            AMReX.set_val!(sim.node_J_tot[lev + 1], 0.0)
+        end
         @timeit sim.timer "push_particles_implicit_pc!" begin
             for sp in sim.species
                 push_particles_implicit_pc!(
                     sp, grid, E_push, lorentz_node_B(sim), dt;
-                    n_pc_iter = 1, pbc = sim.part_bc, current_mf = nothing
+                    n_pc_iter = 1, pbc = sim.part_bc, current_mf = sim.node_J_tot
                 )
             end
+        end
+        for lev in 0:(n_levels(grid) - 1)
+            geom = geometry(grid, lev)
+            fold_wall_ghost_nodes!(grid, lev, sim.node_J_tot[lev + 1], sim.part_bc)
+            AMReX.sum_boundary!(sim.node_J_tot[lev + 1], geom)
+            AMReX.fill_boundary!(sim.node_J_tot[lev + 1], geom)
+            apply_fake2d_k_clamp!(sim.node_J_tot[lev + 1], grid.is_fake_2d)
         end
 
         # 4. Advance B^{n+1} and E^{n+1}

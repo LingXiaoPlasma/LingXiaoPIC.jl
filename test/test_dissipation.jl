@@ -169,5 +169,102 @@
             @test fit.r2 > 0.99999
             @test isapprox(fit.gamma, gamma_exact; rtol = 1.0e-2)
         end
+
+        @testset "3D Z-upwind, regional eta_hyper, PC midpoint E, and update_Pe_hybrid!" begin
+            cfg3 = GridConfig(
+                n_cells = (4, 4, 8),
+                prob_lo = (0.0, 0.0, 0.0),
+                prob_hi = (2.0, 2.0, 2π),
+                is_periodic = (true, true, true),
+            )
+            g3 = PICGrid(cfg3)
+            sp3 = SpeciesConfig(
+                name = "ions", charge = 1.0, mass = 1.0,
+                ppc = (1, 1, 1), density = 1.0,
+                u_bulk = (0.0, 0.0, 0.05), u_th = (0.05, 0.05, 0.05),
+                quiet_start = true,
+            )
+            kz = 1.0
+            reg = RegionalDissipation(
+                shape = BoxShape((-1.0, -1.0, -1.0), (5.0, 5.0, 10.0)),
+                eta = 0.02,
+                eta_hyper = 0.05,
+            )
+            hcfg3 = HybridSolverConfig(
+                use_rk4 = false,
+                use_predictor_corrector = true,
+                n_subcycle = 2,
+                use_hall = true,
+                use_upwind = true,
+                upwind_limiter_theta = 1.0,
+                eta_resistivity = 0.0,
+                eta_hyper = 0.0,
+                regional_dissipation = [reg],
+                use_electron_pressure_eq = true,
+                electron_temperature = 0.05,
+                heat_cond_kappa0 = 1.0e-3,
+                field_aligned_conduction = true,
+                ei_collision_rate = 0.1,
+            )
+            sim3 = HybridSimulation(g3, [sp3]; solver_cfg = hcfg3)
+            init_particles_maxwellian!(sim3.species[1], g3; rng = MersenneTwister(704))
+            init_hybrid_fields!(sim3; B_fn = (x, y, z) -> (0.2 * sin(kz * z), 0.2 * cos(kz * z), 1.0))
+
+            _sum_pe = mf -> begin
+                s = 0.0
+                AMReX.each_fab(mf) do _, vbx, arr
+                    rx, ry, rz = AMReX.bounds(vbx)
+                    for k in rz, j in ry, i in rx
+                        s += arr[i, j, k, 1]
+                    end
+                end
+                s
+            end
+            pe0 = _sum_pe(sim3.center_Pe_state[1])
+            for _ in 1:3
+                step_hybrid!(sim3, 0.01)
+            end
+            pe1 = _sum_pe(sim3.center_Pe_state[1])
+            @test sim3.step == 3
+            @test isfinite(pe1) && pe1 > 0.0 && pe0 > 0.0
+            @test max_node_div_B(sim3.center_B[1], g3) < 1.0e-12
+
+            # node_E_star must hold finite E^n values from Predictor-Corrector save
+            has_nonzero_e = false
+            AMReX.each_fab(sim3.node_E_star[1]) do _, vbx, arr_e
+                rx, ry, rz = AMReX.bounds(vbx)
+                for k in rz, j in ry, i in rx, c in 1:3
+                    @test isfinite(arr_e[i, j, k, c])
+                    abs(arr_e[i, j, k, c]) > 0.0 && (has_nonzero_e = true)
+                end
+            end
+            @test has_nonzero_e
+
+            # Mode 1 Implicit PIC (charge_conserving = false) on 3D grid populates node_J_tot & Z-upwind B
+            sp_e3 = SpeciesConfig(
+                name = "e", charge = -1.0, mass = 0.04,
+                ppc = (1, 1, 1), density = 1.0,
+                u_bulk = (0.2, 0.0, 0.1), u_th = (0.02, 0.02, 0.02),
+                quiet_start = true,
+            )
+            sim_imp3 = ImplicitPICSimulation(
+                g3, [sp3, sp_e3];
+                solver_cfg = ImplicitSolverConfig(
+                    charge_conserving = false, use_upwind_B = true, fixed_upwind_vel = 0.2,
+                ),
+            )
+            init_particles_maxwellian!(sim_imp3.species[1], g3; rng = MersenneTwister(705))
+            init_particles_maxwellian!(sim_imp3.species[2], g3; rng = MersenneTwister(706))
+            init_implicit_fields!(sim_imp3; B_fn = (x, y, z) -> (0.1 * sin(kz * z), 0.0, 0.5))
+            step_implicit_pic!(sim_imp3, 0.02)
+            j_norm2 = 0.0
+            AMReX.each_fab(sim_imp3.node_J_tot[1]) do _, vbx, arr_j
+                rx, ry, rz = AMReX.bounds(vbx)
+                for k in rz, j in ry, i in rx, c in 1:3
+                    j_norm2 += arr_j[i, j, k, c]^2
+                end
+            end
+            @test j_norm2 > 0.0
+        end
     end
 end

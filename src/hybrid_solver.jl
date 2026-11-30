@@ -35,6 +35,7 @@ mutable struct HybridSimulation <: AbstractTimedObject
     center_B_stage::Vector{AMReX.JlMultiFabAllocated}
     center_B_start::Vector{AMReX.JlMultiFabAllocated}
     center_B_star::Vector{AMReX.JlMultiFabAllocated}
+    node_E_star::Vector{AMReX.JlMultiFabAllocated}
     node_E_stage::Vector{AMReX.JlMultiFabAllocated}
     node_B_stage::Vector{AMReX.JlMultiFabAllocated}
     k_stages::Vector{NTuple{4, AMReX.JlMultiFabAllocated}}
@@ -128,6 +129,7 @@ function HybridSimulation(
     center_B_stage = [allocate_cell_mf(grid, l, 3) for l in 0:(nlev - 1)]
     center_B_start = [allocate_cell_mf(grid, l, 3) for l in 0:(nlev - 1)]
     center_B_star = [allocate_cell_mf(grid, l, 3) for l in 0:(nlev - 1)]
+    node_E_star = [allocate_node_mf(grid, l, 3) for l in 0:(nlev - 1)]
     node_E_stage = [allocate_node_mf(grid, l, 3) for l in 0:(nlev - 1)]
     node_B_stage = [allocate_node_mf(grid, l, 3) for l in 0:(nlev - 1)]
     k_stages = [ntuple(_ -> allocate_cell_mf(grid, l, 3), 4) for l in 0:(nlev - 1)]
@@ -158,7 +160,7 @@ function HybridSimulation(
         intrinsic_field === nothing ? nothing : IntrinsicB0Fields(grid, intrinsic_field), species,
         center_B, node_B, node_E, node_J, node_E_ambi,
         center_Pe, center_Pe_state, node_rho_temp,
-        center_B_stage, center_B_start, center_B_star,
+        center_B_stage, center_B_start, center_B_star, node_E_star,
         node_E_stage, node_B_stage, k_stages,
         center_lap_B, node_hyper_E, smooth_scratch,
         center_hyp_phi, center_div_B, node_eta_map, node_eta_hyper_map,
@@ -193,6 +195,7 @@ function LingXiaoBase.reallocate_fields!(sim::HybridSimulation)
     sim.center_B_stage = [allocate_cell_mf(grid, l, 3) for l in 0:(nlev - 1)]
     sim.center_B_start = [allocate_cell_mf(grid, l, 3) for l in 0:(nlev - 1)]
     sim.center_B_star = [allocate_cell_mf(grid, l, 3) for l in 0:(nlev - 1)]
+    sim.node_E_star = [allocate_node_mf(grid, l, 3) for l in 0:(nlev - 1)]
     sim.node_E_stage = [allocate_node_mf(grid, l, 3) for l in 0:(nlev - 1)]
     sim.node_B_stage = [allocate_node_mf(grid, l, 3) for l in 0:(nlev - 1)]
     sim.k_stages = [ntuple(_ -> allocate_cell_mf(grid, l, 3), 4) for l in 0:(nlev - 1)]
@@ -662,6 +665,35 @@ function assemble_ohm_E!(
                     ex += half_ay * (jz_sum * inv_nt)
                     ez -= half_ay * (jx_sum * inv_nt)
                 end
+
+                # Z-direction jump across node k (between k-1 and k)
+                if upwind_dirs[3]
+                    a_z = cfg.upwind_fixed_speed > 0.0 ? cfg.upwind_fixed_speed :
+                        (abs(uez) + c_fast + cfg.upwind_whistler_coef * 0.25 * b_abs * inv_rho_eff * inv_dx[3])
+                    half_az = 0.5 * a_z
+                    jx_sum = 0.0
+                    jy_sum = 0.0
+                    for dj in -1:0, di in -1:0
+                        ii = i + di
+                        jj = j + dj
+                        for c in (1, 2)
+                            bm2 = arr_Bin[ii, jj, k - 2, c]
+                            bm1 = arr_Bin[ii, jj, k - 1, c]
+                            b0 = arr_Bin[ii, jj, k, c]
+                            bp1 = arr_Bin[ii, jj, k + 1, c]
+                            sL = muscl_slope(lim_type, bm1 - bm2, b0 - bm1)
+                            sR = muscl_slope(lim_type, b0 - bm1, bp1 - b0)
+                            jmp = (b0 - 0.5 * sR) - (bm1 + 0.5 * sL)
+                            if c == 1
+                                jx_sum += jmp
+                            else
+                                jy_sum += jmp
+                            end
+                        end
+                    end
+                    ex -= half_az * (jy_sum * inv_nt)
+                    ey += half_az * (jx_sum * inv_nt)
+                end
             end
 
             arr_E[i, j, k, 1] = ex
@@ -671,7 +703,8 @@ function assemble_ohm_E!(
     end
 
     # 4. Hyper-resistivity: E -= (eta_hyper / 4π) * curl(∇²B)
-    if cfg.eta_hyper > 0.0
+    has_regional_eta_h = has_regional_eta && any(rd -> rd.eta_hyper > 0.0, cfg.regional_dissipation)
+    if cfg.eta_hyper > 0.0 || has_regional_eta_h
         lap_B = sim.center_lap_B[lev + 1]
         hyp_E = sim.node_hyper_E[lev + 1]
         lap_center_to_center!(B_in, lap_B, inv_dx; is_fake_2d = is_fake_2d)
@@ -680,8 +713,23 @@ function assemble_ohm_E!(
 
         curl_center_to_node!(lap_B, hyp_E, inv_dx; is_fake_2d = is_fake_2d)
         AMReX.fill_boundary!(hyp_E, geom)
-        f_global = cfg.eta_hyper * invFourPI
-        AMReX.saxpy!(E_out, -f_global, hyp_E, 0, 0, 3, 0)
+        if has_regional_eta_h
+            etah_mf = sim.node_eta_hyper_map[lev + 1]
+            AMReX.each_fab(E_out) do mfi, vbx, arr_E
+                arr_h = AMReX.array4(hyp_E, mfi)
+                arr_eh = AMReX.array4(etah_mf, mfi)
+                rx, ry, rz = AMReX.bounds(vbx)
+                @inbounds for k in rz, j in ry, i in rx
+                    f_loc = arr_eh[i, j, k, 1] * invFourPI
+                    arr_E[i, j, k, 1] -= f_loc * arr_h[i, j, k, 1]
+                    arr_E[i, j, k, 2] -= f_loc * arr_h[i, j, k, 2]
+                    arr_E[i, j, k, 3] -= f_loc * arr_h[i, j, k, 3]
+                end
+            end
+        else
+            f_global = cfg.eta_hyper * invFourPI
+            AMReX.saxpy!(E_out, -f_global, hyp_E, 0, 0, 3, 0)
+        end
     end
 
     apply_node_E_bc!(grid, lev, E_out, sim.field_bc)
@@ -949,6 +997,7 @@ function step_hybrid!(sim::HybridSimulation, dt::Float64; boundary_pin_cb::F = n
             end
             for lev in 0:(nlev - 1)
                 AMReX.copy!(sim.center_B_star[lev + 1], sim.center_B[lev + 1], 0, 0, 3, Int(AMReX.n_grow(sim.center_B[lev + 1])))
+                AMReX.copy!(sim.node_E_star[lev + 1], sim.node_E[lev + 1], 0, 0, 3, Int(AMReX.n_grow(sim.node_E[lev + 1])))
             end
             save_current_moments_to_prev!(sim)
 
@@ -985,6 +1034,15 @@ function step_hybrid!(sim::HybridSimulation, dt::Float64; boundary_pin_cb::F = n
                 )
                 average_center_to_node!(sim.center_B[lev + 1], sim.node_B[lev + 1]; is_fake_2d = grid.is_fake_2d)
                 _apply_sim_node_B_bc!(sim, lev, sim.node_B[lev + 1])
+                ng_e = Int(AMReX.n_grow(sim.node_E[lev + 1]))
+                AMReX.copy!(sim.node_E_stage[lev + 1], sim.node_E[lev + 1], 0, 0, 3, ng_e)
+                AMReX.lincomb!(
+                    sim.node_E[lev + 1],
+                    0.5, sim.node_E_star[lev + 1], 0,
+                    0.5, sim.node_E_stage[lev + 1], 0,
+                    0, 3, ng_e
+                )
+                apply_node_E_bc!(grid, lev, sim.node_E[lev + 1], sim.field_bc)
                 if boundary_pin_cb !== nothing
                     boundary_pin_cb(sim, sim.center_B[lev + 1], lev, sim.time + 0.5 * dt, :B)
                     boundary_pin_cb(sim, sim.node_E[lev + 1], lev, sim.time + 0.5 * dt, :E)
@@ -1180,10 +1238,12 @@ function update_Pe_hybrid!(sim::HybridSimulation, dt::Float64)
 
                 # Heat flux q = -κ̂ ⋅ ∇Te at nodes, then dPe/dt = -(γ-1) div(q)
                 grad_center_to_node!(cTe, nUe, inv_dx; is_fake_2d = is_fake_2d)
+                average_center_to_node!(cTe, sim.node_rho_temp[lev + 1]; is_fake_2d = is_fake_2d)
+                AMReX.fill_boundary!(sim.node_rho_temp[lev + 1], geom)
                 average_center_to_node!(sim.center_B[lev + 1], sim.node_B_stage[lev + 1]; is_fake_2d = is_fake_2d)
                 AMReX.fill_boundary!(sim.node_B_stage[lev + 1], geom)
                 AMReX.each_fab(nUe) do mfi, vbx, arr_q
-                    arr_te = AMReX.array4(cTe, mfi)
+                    arr_te = AMReX.array4(sim.node_rho_temp[lev + 1], mfi)
                     arr_b = AMReX.array4(sim.node_B_stage[lev + 1], mfi)
                     rx, ry, rz = AMReX.bounds(vbx)
                     @inbounds for k in rz, j in ry, i in rx
@@ -1221,6 +1281,7 @@ function update_Pe_hybrid!(sim::HybridSimulation, dt::Float64)
         if cfg.ei_collision_rate > 0.0 || cfg.eta_resistivity > 0.0 || !isempty(cfg.regional_dissipation)
             AMReX.copy!(sim.node_rho_temp[lev + 1], mom_mf, 0, 0, 1, Int(AMReX.n_grow(sim.node_rho_temp[lev + 1])))
             average_node_to_center!(sim.node_rho_temp[lev + 1], sim.center_Pe_rho[lev + 1]; is_fake_2d = is_fake_2d)
+            node_avg_w = is_fake_2d ? 0.25 : 0.125
             AMReX.each_fab(cPe_st) do mfi, vbx, arr_pe
                 arr_j = AMReX.array4(nJ, mfi)
                 arr_eta = AMReX.array4(sim.node_eta_map[lev + 1], mfi)
@@ -1228,15 +1289,29 @@ function update_Pe_hybrid!(sim::HybridSimulation, dt::Float64)
                 arr_r = AMReX.array4(sim.center_Pe_rho[lev + 1], mfi)
                 rx, ry, rz = AMReX.bounds(vbx)
                 @inbounds for k in rz, j in ry, i in rx
-                    # Ohmic heating eta * |J|^2
-                    jx = arr_j[i, j, k, 1] * invFourPI
-                    jy = arr_j[i, j, k, 2] * invFourPI
-                    jz = arr_j[i, j, k, 3] * invFourPI
-                    h_ohm = arr_eta[i, j, k, 1] * (jx * jx + jy * jy + jz * jz)
+                    # Average surrounding 4 (fake 2D) or 8 (3D) nodes to the cell center
+                    jx = 0.0; jy = 0.0; jz = 0.0; eta_c = 0.0; p_iso_sum = 0.0
+                    for dk in (is_fake_2d ? (0:0) : (0:1)), dj in 0:1, di in 0:1
+                        ni = i + di
+                        nj = j + dj
+                        nk = is_fake_2d ? 0 : (k + dk)
+                        jx += arr_j[ni, nj, nk, 1]
+                        jy += arr_j[ni, nj, nk, 2]
+                        jz += arr_j[ni, nj, nk, 3]
+                        eta_c += arr_eta[ni, nj, nk, 1]
+                        if cfg.ei_collision_rate > 0.0
+                            p_iso_sum += arr_m[ni, nj, nk, iPxx_] + arr_m[ni, nj, nk, iPyy_] + arr_m[ni, nj, nk, iPzz_]
+                        end
+                    end
+                    jx *= node_avg_w * invFourPI
+                    jy *= node_avg_w * invFourPI
+                    jz *= node_avg_w * invFourPI
+                    eta_c *= node_avg_w
+                    h_ohm = eta_c * (jx * jx + jy * jy + jz * jz)
                     h_coll = 0.0
                     if cfg.ei_collision_rate > 0.0
                         ne = max(arr_r[i, j, k, 1], rho_min)
-                        pi_iso = (arr_m[i, j, k, iPxx_] + arr_m[i, j, k, iPyy_] + arr_m[i, j, k, iPzz_]) / 3.0
+                        pi_iso = (p_iso_sum * node_avg_w) / 3.0
                         ti = pi_iso / ne
                         te = max(arr_pe[i, j, k, 1], pe_min) / ne
                         h_coll = cfg.ei_collision_rate * ne * (ti - te)

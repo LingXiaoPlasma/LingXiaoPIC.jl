@@ -47,7 +47,7 @@ end
 
 Internal spherical obstacle (planetary body) boundary condition types:
 - `BODY_NONE`: No internal body obstacle.
-- `BODY_INSULATING`: Insulating obstacle (unperturbed interior dipole/fixed $\mathbf{B}$, zeroed interior $\mathbf{E}$).
+- `BODY_INSULATING`: Insulating obstacle ($\mathbf{B}$ passes through unpinned, zeroed interior $\mathbf{E}$).
 - `BODY_LINETIED`: Line-tied ionosphere obstacle (damped electric field inside $r \le R_{\text{body}}$).
 - `BODY_CONDUCTING`: Perfectly conducting spherical core ($\mathbf{E} = \mathbf{0}$ inside $r \le R_{\text{body}}$).
 """

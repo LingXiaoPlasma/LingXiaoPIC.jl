@@ -320,11 +320,9 @@ function _apply_node_B_bc_core!(
         _apply_lev_boundary_3c_bc!(node_B, grid.node_status[lev + 1])
     end
 
-    if node_B0 !== nothing
-        bmode = bc.body_mode != BODY_NONE ? bc.body_mode : grid.config.body_field_bc
-        if grid.config.use_body && bmode == BODY_CONDUCTING
-            project_conducting_body_B!(grid, lev, node_B, node_B0)
-        end
+    bmode = bc.body_mode != BODY_NONE ? bc.body_mode : grid.config.body_field_bc
+    if grid.config.use_body && bmode == BODY_CONDUCTING
+        project_conducting_body_B!(grid, lev, node_B, node_B0)
     end
 
     apply_fake2d_k_clamp!(node_B, grid.is_fake_2d)
@@ -365,7 +363,8 @@ surface shell nodes (`is_body && !is_body_interior`) remove the normal component
 so that ``\mathbf B_\text{tot}\cdot\hat{\mathbf n} = 0`` there.
 """
 function project_conducting_body_B!(
-        grid::PICGrid, lev::Int, node_B::AMReX.JlMultiFab, node_B0::AMReX.JlMultiFab
+        grid::PICGrid, lev::Int, node_B::AMReX.JlMultiFab,
+        node_B0::Union{Nothing, AMReX.JlMultiFab} = nothing,
     )
     ns_mf = grid.node_status[lev + 1]
     plo = prob_lo(grid, lev)
@@ -373,7 +372,7 @@ function project_conducting_body_B!(
     bc0 = grid.config.body_center
     AMReX.each_fab(node_B) do mfi, vbx, arr
         ns = AMReX.iarray4(ns_mf, mfi)
-        a0 = AMReX.array4(node_B0, mfi)
+        a0 = node_B0 === nothing ? nothing : AMReX.array4(node_B0, mfi)
         rx, ry, rz = AMReX.bounds(vbx)
         @inbounds for k in rz, j in ry, i in rx
             st = ns[i, j, k, 1]
@@ -384,9 +383,12 @@ function project_conducting_body_B!(
             r = sqrt(nx * nx + ny * ny + nz * nz)
             r > 0.0 || continue
             nx /= r; ny /= r; nz /= r
-            bn = (arr[i, j, k, 1] + a0[i, j, k, 1]) * nx +
-                (arr[i, j, k, 2] + a0[i, j, k, 2]) * ny +
-                (arr[i, j, k, 3] + a0[i, j, k, 3]) * nz
+            b0x = a0 === nothing ? 0.0 : a0[i, j, k, 1]
+            b0y = a0 === nothing ? 0.0 : a0[i, j, k, 2]
+            b0z = a0 === nothing ? 0.0 : a0[i, j, k, 3]
+            bn = (arr[i, j, k, 1] + b0x) * nx +
+                (arr[i, j, k, 2] + b0y) * ny +
+                (arr[i, j, k, 3] + b0z) * nz
             arr[i, j, k, 1] -= bn * nx
             arr[i, j, k, 2] -= bn * ny
             arr[i, j, k, 3] -= bn * nz
@@ -531,7 +533,7 @@ function apply_node_E_bc!(
     end
 
     bmode = bc.body_mode != BODY_NONE ? bc.body_mode : grid.config.body_field_bc
-    if grid.config.use_body && (bmode == BODY_LINETIED || bmode == BODY_CONDUCTING)
+    if grid.config.use_body && (bmode == BODY_LINETIED || bmode == BODY_CONDUCTING || bmode == BODY_INSULATING)
         _apply_body_E_bc!(node_E, grid.node_status[lev + 1], geom)
     end
 
@@ -1106,12 +1108,13 @@ function inject_open_particles!(
                 rho <= 1.0e-12 && continue
                 n_loc = rho / max(sp.config.mass, 1.0e-30)
                 @inbounds begin
-                    ux0 = arr_m[in_i, in_j, in_k, iUx_]
-                    uy0 = arr_m[in_i, in_j, in_k, iUy_]
-                    uz0 = arr_m[in_i, in_j, in_k, iUz_]
-                    vtx = sqrt(max(1.0e-12, arr_m[in_i, in_j, in_k, iPxx_] / rho))
-                    vty = sqrt(max(1.0e-12, arr_m[in_i, in_j, in_k, iPyy_] / rho))
-                    vtz = sqrt(max(1.0e-12, arr_m[in_i, in_j, in_k, iPzz_] / rho))
+                    inv_rho = 1.0 / rho
+                    ux0 = arr_m[in_i, in_j, in_k, iUx_] * inv_rho
+                    uy0 = arr_m[in_i, in_j, in_k, iUy_] * inv_rho
+                    uz0 = arr_m[in_i, in_j, in_k, iUz_] * inv_rho
+                    vtx = sqrt(max(1.0e-12, arr_m[in_i, in_j, in_k, iPxx_] * inv_rho))
+                    vty = sqrt(max(1.0e-12, arr_m[in_i, in_j, in_k, iPyy_] * inv_rho))
+                    vtz = sqrt(max(1.0e-12, arr_m[in_i, in_j, in_k, iPzz_] * inv_rho))
                 end
                 u_loc = (ux0, uy0, uz0)
                 vth_loc = (vtx, vty, vtz)

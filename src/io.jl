@@ -307,15 +307,18 @@ function _fill_moment_var!(arr_out, arr_m, iv::Int, base::String, rx, ry, rz)
         end
     elseif base == "ux"
         @inbounds for k in rz, j in ry, i in rx
-            arr_out[i, j, k, iv] = arr_m[i, j, k, iUx_]
+            rho = arr_m[i, j, k, iRho_]
+            arr_out[i, j, k, iv] = abs(rho) > 1.0e-30 ? arr_m[i, j, k, iUx_] / rho : 0.0
         end
     elseif base == "uy"
         @inbounds for k in rz, j in ry, i in rx
-            arr_out[i, j, k, iv] = arr_m[i, j, k, iUy_]
+            rho = arr_m[i, j, k, iRho_]
+            arr_out[i, j, k, iv] = abs(rho) > 1.0e-30 ? arr_m[i, j, k, iUy_] / rho : 0.0
         end
     elseif base == "uz"
         @inbounds for k in rz, j in ry, i in rx
-            arr_out[i, j, k, iv] = arr_m[i, j, k, iUz_]
+            rho = arr_m[i, j, k, iRho_]
+            arr_out[i, j, k, iv] = abs(rho) > 1.0e-30 ? arr_m[i, j, k, iUz_] / rho : 0.0
         end
     elseif base == "p"
         @inbounds for k in rz, j in ry, i in rx
