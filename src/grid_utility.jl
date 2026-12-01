@@ -9,6 +9,7 @@ function curl_center_to_node!(
         center_mf::AMReX.JlMultiFab, node_mf::AMReX.JlMultiFab,
         inv_dx::NTuple{3, Float64}; is_fake_2d::Bool = false
     )
+    AMReX.is_device_accessible(node_mf) && return _gpu_curl_center_to_node!(center_mf, node_mf, inv_dx, is_fake_2d)
     AMReX.set_val!(node_mf, 0.0)
     idx, idy, idz = inv_dx
 
@@ -90,6 +91,7 @@ function curl_node_to_center!(
         node_mf::AMReX.JlMultiFab, center_mf::AMReX.JlMultiFab,
         inv_dx::NTuple{3, Float64}; is_fake_2d::Bool = false
     )
+    AMReX.is_device_accessible(center_mf) && return _gpu_curl_node_to_center!(node_mf, center_mf, inv_dx, is_fake_2d)
     AMReX.set_val!(center_mf, 0.0)
     idx, idy, idz = inv_dx
     ng_n = Int(AMReX.n_grow(node_mf))
@@ -177,6 +179,7 @@ function grad_center_to_node!(
         center_mf::AMReX.JlMultiFab, node_mf::AMReX.JlMultiFab,
         inv_dx::NTuple{3, Float64}; is_fake_2d::Bool = false
     )
+    AMReX.is_device_accessible(node_mf) && return _gpu_grad_center_to_node!(center_mf, node_mf, inv_dx, is_fake_2d)
     AMReX.set_val!(node_mf, 0.0)
     idx, idy, idz = inv_dx
 
@@ -230,6 +233,7 @@ function grad_node_to_center!(
         node_mf::AMReX.JlMultiFab, center_mf::AMReX.JlMultiFab,
         inv_dx::NTuple{3, Float64}; is_fake_2d::Bool = false
     )
+    AMReX.is_device_accessible(center_mf) && return _gpu_grad_node_to_center!(node_mf, center_mf, inv_dx, is_fake_2d)
     AMReX.set_val!(center_mf, 0.0)
     idx, idy, idz = inv_dx
 
@@ -283,6 +287,7 @@ function div_node_to_center!(
         node_mf::AMReX.JlMultiFab, center_mf::AMReX.JlMultiFab,
         inv_dx::NTuple{3, Float64}; is_fake_2d::Bool = false
     )
+    AMReX.is_device_accessible(center_mf) && return _gpu_div_node_to_center!(node_mf, center_mf, inv_dx, is_fake_2d)
     AMReX.set_val!(center_mf, 0.0)
     idx, idy, idz = inv_dx
 
@@ -337,6 +342,7 @@ function div_center_to_node!(
         center_mf::AMReX.JlMultiFab, node_mf::AMReX.JlMultiFab,
         inv_dx::NTuple{3, Float64}; is_fake_2d::Bool = false
     )
+    AMReX.is_device_accessible(node_mf) && return _gpu_div_center_to_node!(center_mf, node_mf, inv_dx, is_fake_2d)
     AMReX.set_val!(node_mf, 0.0)
     idx, idy, idz = inv_dx
 
@@ -391,6 +397,7 @@ function div_center_to_center!(
         in_mf::AMReX.JlMultiFab, out_mf::AMReX.JlMultiFab,
         inv_dx::NTuple{3, Float64}; is_fake_2d::Bool = false
     )
+    AMReX.is_device_accessible(out_mf) && return _gpu_div_center_to_center!(in_mf, out_mf, inv_dx, is_fake_2d)
     AMReX.set_val!(out_mf, 0.0)
     cx = 0.5 * inv_dx[1]
     cy = 0.5 * inv_dx[2]
@@ -425,6 +432,7 @@ function lap_center_to_center!(
         in_mf::AMReX.JlMultiFab, out_mf::AMReX.JlMultiFab,
         inv_dx::NTuple{3, Float64}; is_fake_2d::Bool = false
     )
+    AMReX.is_device_accessible(out_mf) && return _gpu_lap_center_to_center!(in_mf, out_mf, inv_dx, is_fake_2d)
     AMReX.set_val!(out_mf, 0.0)
     idx2 = inv_dx[1]^2
     idy2 = inv_dx[2]^2
@@ -465,6 +473,7 @@ function lap_node_to_node!(
         center_tmp_mf::AMReX.JlMultiFab, node_in_mf::AMReX.JlMultiFab, node_out_mf::AMReX.JlMultiFab,
         inv_dx::NTuple{3, Float64}, geom::AMReX.JlGeometry; is_fake_2d::Bool = false
     )
+    AMReX.is_device_accessible(node_out_mf) && return _gpu_lap_node_to_node!(node_in_mf, node_out_mf, inv_dx, is_fake_2d)
     # In FLEKS GridUtility.cpp:
     # lap_node_to_node computes div(grad(E)) = -curl(curl(E)) + grad(div(E))
     # Specifically, it computes the 7-point (5-point in 2D) nodal second difference along each axis
@@ -528,6 +537,7 @@ function average_center_to_node!(
         center_mf::AMReX.JlMultiFab, node_mf::AMReX.JlMultiFab;
         is_fake_2d::Bool = false
     )
+    AMReX.is_device_accessible(node_mf) && return _gpu_average_center_to_node!(center_mf, node_mf, is_fake_2d)
     AMReX.set_val!(node_mf, 0.0)
     nc = min(Int(AMReX.n_comp(center_mf)), Int(AMReX.n_comp(node_mf)))
 
@@ -565,6 +575,7 @@ function average_node_to_center!(
         node_mf::AMReX.JlMultiFab, center_mf::AMReX.JlMultiFab;
         is_fake_2d::Bool = false, nghost::Int = 0
     )
+    AMReX.is_device_accessible(center_mf) && return _gpu_average_node_to_center!(node_mf, center_mf, is_fake_2d, nghost)
     AMReX.set_val!(center_mf, 0.0)
     nc = min(Int(AMReX.n_comp(node_mf)), Int(AMReX.n_comp(center_mf)))
 
@@ -606,6 +617,7 @@ function smooth_multifab!(
         mf::AMReX.JlMultiFab, scratch_mf::AMReX.JlMultiFab, geom::AMReX.JlGeometry;
         di::Int = 1, coef::Float64 = 0.5, is_fake_2d::Bool = false, ndim::Int = 3
     )
+    AMReX.is_device_accessible(mf) && return _gpu_smooth_multifab!(mf, scratch_mf, geom, di, coef, is_fake_2d, ndim)
     nc = Int(AMReX.n_comp(mf))
     ng = Int(AMReX.n_grow(mf))
     w_self = 1.0 - coef

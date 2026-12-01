@@ -189,6 +189,7 @@ function apply_coulomb_collisions!(
     if dt == 0.0 || cfg.nu0 <= 0.0 || cfg.coulomb_log <= 0.0 || sp_a.config.is_neutral || sp_b.config.is_neutral
         return 0
     end
+    grid.is_gpu && return _gpu_apply_coulomb_collisions!(sp_a, sp_b, grid, dt, cfg, rng)
 
     intra = (sp_a === sp_b)
     m_ab = (sp_a.mass * sp_b.mass) / (sp_a.mass + sp_b.mass)
@@ -458,6 +459,7 @@ function apply_mcc_collisions!(
         return (collided = 0, created = 0)
     end
     1 <= sp_idx <= length(species) || throw(ArgumentError("Invalid sp_idx = $sp_idx"))
+    grid.is_gpu && return _gpu_apply_mcc_collisions!(species, sp_idx, grid, bg, processes, dt, rng)
 
     sp = species[sp_idx]
     m_p = sp.mass

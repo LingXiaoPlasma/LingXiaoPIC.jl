@@ -87,6 +87,7 @@ include("collisions.jl")
 include("ionosphere.jl")
 include("io.jl")
 include("diagnostics.jl")
+include("gpu_hooks.jl")
 
 const _PICTimed = Union{HybridSimulation, ImplicitPICSimulation, ExplicitPICSimulation, TestParticleTracker}
 @inline TimerOutputs.get_timer(obj::_PICTimed)::TimerOutput = obj.timer

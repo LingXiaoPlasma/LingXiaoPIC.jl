@@ -25,10 +25,13 @@ Unitful = "1986cc42-f94f-5a68-af5c-568840ba703d"
 
 [compat]
 AMReX = "0.1"
+Adapt = "4"
+Atomix = "1"
 BorisPushers = "0.2"
 Exosphere = "0.1"
 FastInterpolations = "0.4"
 IonosphereElectrodynamics = "0.1"
+KernelAbstractions = "0.9, 0.10"
 Krylov = "0.10"
 LinearAlgebra = "1.10"
 LinearOperators = "2.14"
@@ -44,6 +47,14 @@ StaticArrays = "1.9"
 TimerOutputs = "1.2"
 Unitful = "1"
 julia = "1.11"
+
+[weakdeps]
+Adapt = "79e6a3ab-5dfb-504d-930d-738a2a938a0e"
+Atomix = "a9b6321e-bd34-4604-b9c9-b65b8de01458"
+KernelAbstractions = "63c18a36-062a-441e-b654-da1e3ab1ce7c"
+
+[extensions]
+LingXiaoPICKAExt = ["KernelAbstractions", "Adapt", "Atomix"]
 
 [extras]
 LingXiaoTest = "f7ba2add-ffdd-4721-8c66-500d843b2f9f"

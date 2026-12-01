@@ -628,6 +628,7 @@ Apply the [`BeamIC`](@ref) split to freshly loaded particles of `sp` (particles 
 are stored consecutively by `init_particles_maxwellian!`).
 """
 function apply_beam_split!(sp::PicParticles, grid::PICGrid, ic::BeamIC)
+    grid.is_gpu && return _gpu_apply_beam_split!(sp, grid, ic)
     ppc = sp.config.ppc
     npc = ppc[1] * ppc[2] * (grid.is_fake_2d ? 1 : ppc[3])
     nbeam = floor(Int, npc * ic.ratio)
@@ -706,17 +707,19 @@ function apply_initial_condition!(
         rng::AbstractRNG = Random.default_rng(), random_pos::Bool = false
     )
     grid = sim.grid
-    ric = resolve_ic(ic, grid)
-    if ic_loads_particles(ric)
-        for sp in sim.species
-            load_species_ic!(sp, grid, ric; rng = rng, random_pos = random_pos)
+    return _with_gpu_stream(grid; sync_on_exit = true) do
+        ric = resolve_ic(ic, grid)
+        if ic_loads_particles(ric)
+            for sp in sim.species
+                load_species_ic!(sp, grid, ric; rng = rng, random_pos = random_pos)
+            end
         end
+        _init_fields!(
+            sim; B_fn = (x, y, z) -> last(ic_fields(ric, x, y, z)),
+            E_fn = (x, y, z) -> first(ic_fields(ric, x, y, z))
+        )
+        return ric
     end
-    _init_fields!(
-        sim; B_fn = (x, y, z) -> last(ic_fields(ric, x, y, z)),
-        E_fn = (x, y, z) -> first(ic_fields(ric, x, y, z))
-    )
-    return ric
 end
 
 function apply_initial_condition!(
@@ -725,12 +728,14 @@ function apply_initial_condition!(
     )
     grid = sim.grid
     1 <= ic.species <= length(sim.species) || throw(ArgumentError("BeamIC: species index out of range"))
-    for sp in sim.species
-        init_particles_maxwellian!(sp, grid; rng = rng, random_pos = random_pos)
+    return _with_gpu_stream(grid; sync_on_exit = true) do
+        for sp in sim.species
+            init_particles_maxwellian!(sp, grid; rng = rng, random_pos = random_pos)
+        end
+        apply_beam_split!(sim.species[ic.species], grid, ic)
+        _init_fields!(sim; B_fn = B_fn, E_fn = E_fn)
+        return ic
     end
-    apply_beam_split!(sim.species[ic.species], grid, ic)
-    _init_fields!(sim; B_fn = B_fn, E_fn = E_fn)
-    return ic
 end
 
 # ---------------------------------------------------------------------------

@@ -10,6 +10,7 @@ function apply_fake2d_k_clamp!(mf::AMReX.JlMultiFab, is_fake_2d::Bool)
     if !is_fake_2d
         return nothing
     end
+    AMReX.is_device_accessible(mf) && return _gpu_apply_fake2d_k_clamp!(mf)
     nc = Int(AMReX.n_comp(mf))
     AMReX.each_fab(mf) do mfi, vbx, arr
         _, _, rz_v = AMReX.bounds(vbx)
@@ -198,6 +199,7 @@ function apply_center_B_bc!(
         disc_bc::Union{Nothing, DiscontinuityBC} = nothing,
         clamp_lev_boundary::Bool = true,
     )
+    grid.is_gpu && return _gpu_apply_center_B_bc!(grid, lev, center_B, bc, time, wave_bc, disc_bc, clamp_lev_boundary)
     geom = geometry(grid, lev)
     AMReX.fill_boundary!(center_B, geom)
 
@@ -311,6 +313,7 @@ function _apply_node_B_bc_core!(
         node_B0::Union{Nothing, AMReX.JlMultiFabAllocated};
         clamp_lev_boundary::Bool = true,
     )
+    grid.is_gpu && return _gpu_apply_node_B_bc_core!(grid, lev, node_B, bc, node_B0, clamp_lev_boundary)
     geom = geometry(grid, lev)
     AMReX.fill_boundary!(node_B, geom)
 
@@ -366,6 +369,7 @@ function project_conducting_body_B!(
         grid::PICGrid, lev::Int, node_B::AMReX.JlMultiFab,
         node_B0::Union{Nothing, AMReX.JlMultiFab} = nothing,
     )
+    grid.is_gpu && return _gpu_project_conducting_body_B!(grid, lev, node_B, node_B0)
     ns_mf = grid.node_status[lev + 1]
     plo = prob_lo(grid, lev)
     dx = cell_size(grid, lev)
@@ -525,6 +529,7 @@ function apply_node_E_bc!(
         ionosphere = nothing,
         b0 = nothing,
     )
+    grid.is_gpu && return _gpu_apply_node_E_bc!(grid, lev, node_E, bc, time, wave_bc, disc_bc, clamp_lev_boundary, ionosphere, b0)
     geom = geometry(grid, lev)
     AMReX.fill_boundary!(node_E, geom)
 
@@ -557,6 +562,7 @@ end
 Zero-gradient (Neumann / foextrap) boundary condition across non-periodic domain faces for scalar `Pe`.
 """
 function apply_pe_zero_gradient_bc!(grid::PICGrid, lev::Int, pe_mf::AMReX.JlMultiFab)
+    grid.is_gpu && return _gpu_apply_pe_zero_gradient_bc!(grid, lev, pe_mf)
     geom = geometry(grid, lev)
     AMReX.fill_boundary!(pe_mf, geom)
 
@@ -611,6 +617,7 @@ Fold particle moments/current deposited into ghost nodes across reflecting/absor
 function fold_wall_ghost_nodes!(
         grid::PICGrid, lev::Int, node_mf::AMReX.JlMultiFab, pbc::ParticleBCConfig
     )
+    grid.is_gpu && return _gpu_fold_wall_ghost_nodes!(grid, lev, node_mf, pbc)
     if all(grid.config.is_periodic)
         return nothing
     end
@@ -801,6 +808,7 @@ function apply_absorbing_layer!(
         center_B::AMReX.JlMultiFab, node_E::AMReX.JlMultiFab,
         bc::FieldBCConfig, cfg::AbsorbLayerConfig, dt::Float64
     )
+    grid.is_gpu && return _gpu_apply_absorbing_layer!(grid, lev, center_B, node_E, bc, cfg, dt)
     cfg.sigma_max <= 0.0 && return nothing
     plo = prob_lo(grid, lev)
     phi = prob_hi(grid, lev)
@@ -923,6 +931,7 @@ function inject_inflow_particles!(
         wave_bc::Union{Nothing, WaveBoundaryManager} = nothing,
         rng::AbstractRNG = Random.default_rng()
     )::Int
+    grid.is_gpu && return _gpu_inject_inflow_particles!(sp, grid, pbc, inflow_cfg, dt, time, disc_bc, wave_bc, rng)
     dt <= 0.0 && return 0
     lev = 0
     rx_dom, ry_dom, rz_dom = grid.domain_bounds[lev + 1]
@@ -1132,6 +1141,7 @@ function apply_silver_muller_bc!(
         node_E_old::AMReX.JlMultiFab, bc::FieldBCConfig, dt::Float64;
         c::Float64 = 1.0,
     )
+    grid.is_gpu && return _gpu_apply_silver_muller_bc_old!(grid, lev, center_B, node_E, node_E_old, bc, dt, c)
     lev == 0 || return nothing
     has_sm = any(==(BC_SILVER_MULLER), bc.lo) || any(==(BC_SILVER_MULLER), bc.hi)
     has_sm || return nothing
@@ -1198,6 +1208,7 @@ function apply_silver_muller_bc!(
         bc::FieldBCConfig, dt::Float64;
         c::Float64 = 1.0,
     )
+    grid.is_gpu && return _gpu_apply_silver_muller_bc_rhs!(grid, lev, center_B, node_E, node_curl_B, node_J, bc, dt, c)
     lev == 0 || return nothing
     has_sm = any(==(BC_SILVER_MULLER), bc.lo) || any(==(BC_SILVER_MULLER), bc.hi)
     has_sm || return nothing
@@ -1327,6 +1338,7 @@ function apply_cpml_curl_E!(
         cpml::CPMLState, grid::PICGrid, lev::Int,
         node_E::AMReX.JlMultiFab, center_curl_E::AMReX.JlMultiFab, dt::Float64
     )
+    grid.is_gpu && return _gpu_apply_cpml_curl_E!(cpml, grid, lev, node_E, center_curl_E, dt)
     cfg = cpml.cfg
     any(>(0), cfg.n_cells_lo) || any(>(0), cfg.n_cells_hi) || return nothing
 
@@ -1433,6 +1445,7 @@ function apply_cpml_curl_B!(
         cpml::CPMLState, grid::PICGrid, lev::Int,
         center_B::AMReX.JlMultiFab, node_curl_B::AMReX.JlMultiFab, dt::Float64
     )
+    grid.is_gpu && return _gpu_apply_cpml_curl_B!(cpml, grid, lev, center_B, node_curl_B, dt)
     cfg = cpml.cfg
     any(>(0), cfg.n_cells_lo) || any(>(0), cfg.n_cells_hi) || return nothing
 
@@ -1539,6 +1552,7 @@ function inject_open_particles!(
         node_plasma_sp::AMReX.JlMultiFab, dt::Float64;
         rng::AbstractRNG = Random.default_rng()
     )::Int
+    grid.is_gpu && return _gpu_inject_open_particles!(sp, grid, pbc, node_plasma_sp, dt, rng)
     dt <= 0.0 && return 0
     lev = 0
     rx_dom, ry_dom, rz_dom = grid.domain_bounds[lev + 1]

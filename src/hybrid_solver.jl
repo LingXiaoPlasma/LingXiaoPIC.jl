@@ -89,6 +89,7 @@ function _populate_regional_dissipation!(
         grid::PICGrid,
         regional_dissipation::Vector{RegionalDissipation},
     )
+    grid.is_gpu && return _gpu_populate_regional_dissipation!(node_eta_map, node_eta_hyper_map, grid, regional_dissipation)
     isempty(regional_dissipation) && return nothing
     for lev in 0:(n_levels(grid) - 1)
         plo = prob_lo(grid, lev)
@@ -277,6 +278,7 @@ function init_hybrid_fields!(
         B_fn::FB,
         E_fn::FE = nothing
     ) where {FB, FE}
+    sim.grid.is_gpu && return _gpu_init_hybrid_fields!(sim, B_fn, E_fn)
     grid = sim.grid
     nlev = n_levels(grid)
 
@@ -343,6 +345,11 @@ end
 Deposit moments for all species and accumulate into `sim.node_plasma[end]`.
 """
 function sum_all_species_moments!(sim::HybridSimulation)
+    if sim.grid.is_gpu && !_IN_GPU_STREAM[]
+        return _with_gpu_stream(sim.grid; sync_on_exit = true) do
+            sum_all_species_moments!(sim)
+        end
+    end
     grid = sim.grid
     nlev = n_levels(grid)
     nspec = length(sim.species)
@@ -416,6 +423,7 @@ Initialize `sim.center_Pe_state` from total ion density `sim.node_plasma[end]` v
 `polytropic_closure` and apply zero-gradient boundary conditions across all AMR levels.
 """
 function init_electron_pressure!(sim::HybridSimulation)
+    sim.grid.is_gpu && return _gpu_init_electron_pressure!(sim)
     grid = sim.grid
     cfg = sim.solver_cfg
     nlev = n_levels(grid)
@@ -443,6 +451,7 @@ end
 Compute `node_E_ambi = -grad(Pe) / max(rho, rho_min_ohm)` matching `Pic::compute_ambipolar_E`.
 """
 function compute_ambipolar_E!(sim::HybridSimulation)
+    sim.grid.is_gpu && return _gpu_compute_ambipolar_E!(sim)
     cfg = sim.solver_cfg
     grid = sim.grid
     nlev = n_levels(grid)
@@ -515,6 +524,7 @@ function assemble_ohm_E!(
         sim::HybridSimulation, B_in::AMReX.JlMultiFab, E_out::AMReX.JlMultiFab,
         lev::Int, hstep::Float64, include_ambi::Bool = true
     )
+    sim.grid.is_gpu && return _gpu_assemble_ohm_E!(sim, B_in, E_out, lev, hstep, include_ambi)
     grid = sim.grid
     cfg = sim.solver_cfg
     geom = geometry(grid, lev)
@@ -797,6 +807,11 @@ Advance cell-centered `center_B` over `[t^n, t^{n+1}]` using subcycled RK4 or SS
 Faraday integration `dB/dt = -curl(E_Ohm(B))`, update `node_B`, and assemble `node_E`.
 """
 function update_B_hybrid!(sim::HybridSimulation, dt::Float64; boundary_pin_cb::F = nothing) where {F}
+    if sim.grid.is_gpu && !_IN_GPU_STREAM[]
+        return _with_gpu_stream(sim.grid; sync_on_exit = true) do
+            update_B_hybrid!(sim, dt; boundary_pin_cb = boundary_pin_cb)
+        end
+    end
     if dt <= 0.0
         return nothing
     end
@@ -983,6 +998,11 @@ Execute a complete Hybrid-PIC timestep of size `dt` (supporting both standard le
 and predictor-corrector time integration).
 """
 function step_hybrid!(sim::HybridSimulation, dt::Float64; boundary_pin_cb::F = nothing) where {F}
+    if sim.grid.is_gpu && !_IN_GPU_STREAM[]
+        return _with_gpu_stream(sim.grid; sync_on_exit = true) do
+            step_hybrid!(sim, dt; boundary_pin_cb = boundary_pin_cb)
+        end
+    end
     @timeit sim.timer "step_hybrid!" begin
         grid = sim.grid
         cfg = sim.solver_cfg
@@ -1164,6 +1184,7 @@ Operator-split advance of the scalar electron pressure `center_Pe_state`:
 `∂Pe/∂t + ∇⋅(u_e Pe) + (γ_e - 1) Pe (∇⋅u_e) = (γ_e - 1) [∇⋅(κ̂ ⋅ ∇Te) + H_ei]`.
 """
 function update_Pe_hybrid!(sim::HybridSimulation, dt::Float64)
+    sim.grid.is_gpu && return _gpu_update_Pe_hybrid!(sim, dt)
     cfg = sim.solver_cfg
     grid = sim.grid
     nlev = n_levels(grid)
@@ -1402,6 +1423,7 @@ advances `φ^{n+1} = (φ^n - Δt c_h^2 ∇⋅B)(1 - hyp_decay)` with `c_h = 0.8 
 applies `B ← B - Δt ∇φ`.
 """
 function solve_hyp_divB!(sim::HybridSimulation, dt::Float64)
+    sim.grid.is_gpu && return _gpu_solve_hyp_divB!(sim, dt)
     dt <= 0.0 && return nothing
     grid = sim.grid
     decay = 1.0 - clamp(sim.solver_cfg.hyp_decay, 0.0, 1.0)
@@ -1457,6 +1479,7 @@ Faraday subcycle count `n_sub` from whistler/Hall, resistive, and hyper-resistiv
 limits (RK4 / SSPRK3 stability boundaries matching `PicHybrid.cpp`).
 """
 function calc_hybrid_dt_and_subcycle(sim::HybridSimulation; dt_override::Float64 = -1.0)::Tuple{Float64, Int}
+    sim.grid.is_gpu && return _gpu_calc_hybrid_dt_and_subcycle(sim, dt_override)
     grid = sim.grid
     cfg = sim.solver_cfg
     itot = length(sim.species) + 1
@@ -1560,6 +1583,7 @@ end
 Compute total magnetic field energy `∫ B² / (8π) dV` over all unrefined cells.
 """
 function calc_B_energy(grid::PICGrid, center_B::AbstractVector{<:AMReX.JlMultiFab})::Float64
+    grid.is_gpu && return _gpu_calc_B_energy(grid, center_B)
     total = 0.0
     nlev = n_levels(grid)
     sum_ref = Ref(0.0)
@@ -1590,6 +1614,7 @@ end
 Compute total electric field energy `∫ E² / (8π) dV` matching `Pic::calc_E_field_energy`.
 """
 function calc_E_energy(grid::PICGrid, node_E::AbstractVector{<:AMReX.JlMultiFab})::Float64
+    grid.is_gpu && return _gpu_calc_E_energy(grid, node_E)
     total = 0.0
     nlev = n_levels(grid)
     avg_w = grid.is_fake_2d ? 0.25 : 0.125

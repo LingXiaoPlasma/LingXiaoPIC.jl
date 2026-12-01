@@ -341,6 +341,7 @@ end
 Evaluate the intrinsic field at every node and cell center (valid + ghost) of every level.
 """
 function populate_b0!(b0::IntrinsicB0Fields, grid::PICGrid)
+    grid.is_gpu && return _gpu_populate_b0!(b0, grid)
     f = b0.field
     zfix = _b0_center_z(f)
     for lev in 0:(n_levels(grid) - 1)
@@ -370,6 +371,10 @@ end
 Fill and return `b0.node_B_tot = node_B + node_B0` on every level (valid + ghost).
 """
 function total_node_B!(b0::IntrinsicB0Fields, node_B::AbstractVector{<:AMReX.JlMultiFab})
+    if AMReX.is_device_accessible(b0.node_B_tot[1])
+        _gpu_total_node_B!(b0, node_B)
+        return b0.node_B_tot
+    end
     for lev in eachindex(node_B)
         dst = b0.node_B_tot[lev]
         AMReX.each_fab(dst) do mfi, vbx, out

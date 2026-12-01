@@ -18,6 +18,7 @@ mutable struct PICGrid <: AbstractAMReXGrid{3}
     const is_fake_2d::Bool
     const ndim::Int
     const refine_shapes::Vector{AbstractGeoShape}
+    const is_gpu::Bool
 end
 
 function PICGrid(cfg::GridConfig; refine_shapes::Vector{AbstractGeoShape} = AbstractGeoShape[])
@@ -54,7 +55,7 @@ function PICGrid(cfg::GridConfig; refine_shapes::Vector{AbstractGeoShape} = Abst
     node_status = Vector{AMReX.JliMultiFabAllocated}(undef, nlev)
     domain_bounds = Vector{NTuple{3, UnitRange{Int}}}(undef, nlev)
 
-    grid = PICGrid(cfg, amr, geoms, cell_status, node_status, domain_bounds, is_fake_2d, ndim, copy(refine_shapes))
+    grid = PICGrid(cfg, amr, geoms, cell_status, node_status, domain_bounds, is_fake_2d, ndim, copy(refine_shapes), AMReX.is_gpu_build())
     rebuild_status_masks!(grid)
     return grid
 end
@@ -70,7 +71,7 @@ function PICGrid(amr::AMReX.JlAmrCoreAllocated, cfg::GridConfig; refine_shapes::
     node_status = Vector{AMReX.JliMultiFabAllocated}(undef, nlev)
     domain_bounds = Vector{NTuple{3, UnitRange{Int}}}(undef, nlev)
 
-    grid = PICGrid(cfg, amr, geoms, cell_status, node_status, domain_bounds, is_fake_2d, ndim, copy(refine_shapes))
+    grid = PICGrid(cfg, amr, geoms, cell_status, node_status, domain_bounds, is_fake_2d, ndim, copy(refine_shapes), AMReX.is_gpu_build())
     rebuild_status_masks!(grid)
     return grid
 end
@@ -174,6 +175,7 @@ coordinate of `grid.node_status[lev + 1]` across all AMR levels and update
 function mark_node_region_bits!(
         g::PICGrid, in_active_fn::FA, in_buffer_fn::FB
     ) where {FA, FB}
+    g.is_gpu && return _gpu_mark_node_region_bits!(g, in_active_fn, in_buffer_fn)
     nlev = n_levels(g)
     is_f2d = g.is_fake_2d
     for lev in 0:(nlev - 1)

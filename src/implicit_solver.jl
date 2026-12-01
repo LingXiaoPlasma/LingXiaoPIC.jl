@@ -267,44 +267,54 @@ function init_implicit_fields!(
     grid = sim.grid
     nlev = n_levels(grid)
 
-    for lev in 0:(nlev - 1)
-        plo = prob_lo(grid, lev)
-        dx = cell_size(grid, lev)
-        cB = sim.center_B[lev + 1]
-        nE = sim.node_E[lev + 1]
+    _with_gpu_stream(grid) do
+        for lev in 0:(nlev - 1)
+            plo = prob_lo(grid, lev)
+            dx = cell_size(grid, lev)
+            cB = sim.center_B[lev + 1]
+            nE = sim.node_E[lev + 1]
 
-        AMReX.each_fab(cB) do mfi, vbx, arr
-            rx, ry, rz = AMReX.bounds(vbx)
-            @inbounds for k in rz, j in ry, i in rx
-                xc = plo[1] + (i + 0.5) * dx[1]
-                yc = plo[2] + (j + 0.5) * dx[2]
-                zc = grid.is_fake_2d ? 0.0 : (plo[3] + (k + 0.5) * dx[3])
-                bx, by, bz = B_fn(xc, yc, zc)
-                arr[i, j, k, 1] = bx
-                arr[i, j, k, 2] = by
-                arr[i, j, k, 3] = bz
+            if grid.is_gpu
+                _gpu_fill_mf_fn!(cB, plo, dx, 0.5, grid.is_fake_2d, B_fn)
+            else
+                AMReX.each_fab(cB) do mfi, vbx, arr
+                    rx, ry, rz = AMReX.bounds(vbx)
+                    @inbounds for k in rz, j in ry, i in rx
+                        xc = plo[1] + (i + 0.5) * dx[1]
+                        yc = plo[2] + (j + 0.5) * dx[2]
+                        zc = grid.is_fake_2d ? 0.0 : (plo[3] + (k + 0.5) * dx[3])
+                        bx, by, bz = B_fn(xc, yc, zc)
+                        arr[i, j, k, 1] = bx
+                        arr[i, j, k, 2] = by
+                        arr[i, j, k, 3] = bz
+                    end
+                end
             end
-        end
-        apply_center_B_bc!(grid, lev, cB, sim.field_bc)
-        average_center_to_node!(cB, sim.node_B[lev + 1]; is_fake_2d = grid.is_fake_2d)
-        _apply_sim_node_B_bc!(sim, lev, sim.node_B[lev + 1])
+            apply_center_B_bc!(grid, lev, cB, sim.field_bc)
+            average_center_to_node!(cB, sim.node_B[lev + 1]; is_fake_2d = grid.is_fake_2d)
+            _apply_sim_node_B_bc!(sim, lev, sim.node_B[lev + 1])
 
-        AMReX.each_fab(nE) do mfi, vbx, arr
-            rx, ry, rz = AMReX.bounds(vbx)
-            @inbounds for k in rz, j in ry, i in rx
-                xn = plo[1] + i * dx[1]
-                yn = plo[2] + j * dx[2]
-                zn = grid.is_fake_2d ? 0.0 : (plo[3] + k * dx[3])
-                ex, ey, ez = E_fn(xn, yn, zn)
-                arr[i, j, k, 1] = ex
-                arr[i, j, k, 2] = ey
-                arr[i, j, k, 3] = ez
+            if grid.is_gpu
+                _gpu_fill_mf_fn!(nE, plo, dx, 0.0, grid.is_fake_2d, E_fn)
+            else
+                AMReX.each_fab(nE) do mfi, vbx, arr
+                    rx, ry, rz = AMReX.bounds(vbx)
+                    @inbounds for k in rz, j in ry, i in rx
+                        xn = plo[1] + i * dx[1]
+                        yn = plo[2] + j * dx[2]
+                        zn = grid.is_fake_2d ? 0.0 : (plo[3] + k * dx[3])
+                        ex, ey, ez = E_fn(xn, yn, zn)
+                        arr[i, j, k, 1] = ex
+                        arr[i, j, k, 2] = ey
+                        arr[i, j, k, 3] = ez
+                    end
+                end
             end
+            _apply_sim_node_E_bc!(sim, lev, nE)
         end
-        _apply_sim_node_E_bc!(sim, lev, nE)
+
+        sum_implicit_species_moments!(sim)
     end
-
-    sum_implicit_species_moments!(sim)
     return nothing
 end
 
@@ -320,48 +330,50 @@ function sum_implicit_species_moments!(sim::ImplicitPICSimulation)
     nspec = length(sim.species)
     itot = nspec + 1
 
-    for lev in 0:(nlev - 1)
-        AMReX.set_val!(sim.node_plasma[itot][lev + 1], 0.0)
-        AMReX.set_val!(sim.node_net_charge[lev + 1], 0.0)
-    end
+    return _with_gpu_stream(grid) do
+        for lev in 0:(nlev - 1)
+            AMReX.set_val!(sim.node_plasma[itot][lev + 1], 0.0)
+            AMReX.set_val!(sim.node_net_charge[lev + 1], 0.0)
+        end
 
-    sim.total_plasma_energy = 0.0
-    for s in 1:nspec
-        sp = sim.species[s]
-        # Deposit raw charge-weighted moments first so we can accumulate net charge density rho_q
-        e_s = sum_moments!(
-            sp, grid, sim.node_plasma[s], lorentz_node_B(sim);
-            pbc = sim.part_bc, convert_to_fluid = false,
-            relativistic = sim.solver_cfg.relativistic,
-        )
-        sim.species_energy[s] = e_s
-        sim.total_plasma_energy += e_s
+        sim.total_plasma_energy = 0.0
+        for s in 1:nspec
+            sp = sim.species[s]
+            # Deposit raw charge-weighted moments first so we can accumulate net charge density rho_q
+            e_s = sum_moments!(
+                sp, grid, sim.node_plasma[s], lorentz_node_B(sim);
+                pbc = sim.part_bc, convert_to_fluid = false,
+                relativistic = sim.solver_cfg.relativistic,
+            )
+            sim.species_energy[s] = e_s
+            sim.total_plasma_energy += e_s
 
-        if !sp.config.is_neutral
+            if !sp.config.is_neutral
+                for lev in 0:(nlev - 1)
+                    ng = Int(AMReX.n_grow(sim.node_net_charge[lev + 1]))
+                    AMReX.plus!(sim.node_net_charge[lev + 1], sim.node_plasma[s][lev + 1], 0, 0, 1, ng)
+                end
+            end
+
             for lev in 0:(nlev - 1)
-                ng = Int(AMReX.n_grow(sim.node_net_charge[lev + 1]))
-                AMReX.plus!(sim.node_net_charge[lev + 1], sim.node_plasma[s][lev + 1], 0, 0, 1, ng)
+                geom = geometry(grid, lev)
+                convert_to_fluid_moments!(sp, sim.node_plasma[s][lev + 1])
+                AMReX.fill_boundary!(sim.node_plasma[s][lev + 1], geom)
+                apply_fake2d_k_clamp!(sim.node_plasma[s][lev + 1], grid.is_fake_2d)
+                if !sp.config.is_neutral
+                    ng = Int(AMReX.n_grow(sim.node_plasma[itot][lev + 1]))
+                    AMReX.plus!(sim.node_plasma[itot][lev + 1], sim.node_plasma[s][lev + 1], 0, 0, nMoments, ng)
+                end
             end
         end
 
         for lev in 0:(nlev - 1)
             geom = geometry(grid, lev)
-            convert_to_fluid_moments!(sp, sim.node_plasma[s][lev + 1])
-            AMReX.fill_boundary!(sim.node_plasma[s][lev + 1], geom)
-            apply_fake2d_k_clamp!(sim.node_plasma[s][lev + 1], grid.is_fake_2d)
-            if !sp.config.is_neutral
-                ng = Int(AMReX.n_grow(sim.node_plasma[itot][lev + 1]))
-                AMReX.plus!(sim.node_plasma[itot][lev + 1], sim.node_plasma[s][lev + 1], 0, 0, nMoments, ng)
-            end
+            AMReX.fill_boundary!(sim.node_net_charge[lev + 1], geom)
+            apply_fake2d_k_clamp!(sim.node_net_charge[lev + 1], grid.is_fake_2d)
         end
+        return sim.total_plasma_energy
     end
-
-    for lev in 0:(nlev - 1)
-        geom = geometry(grid, lev)
-        AMReX.fill_boundary!(sim.node_net_charge[lev + 1], geom)
-        apply_fake2d_k_clamp!(sim.node_net_charge[lev + 1], grid.is_fake_2d)
-    end
-    return sim.total_plasma_energy
 end
 
 const _MM_CORNERS = (
@@ -665,6 +677,7 @@ end
 
 function calc_mass_matrix!(sim::ImplicitPICSimulation, dt::Float64)
     grid = sim.grid
+    grid.is_gpu && return _gpu_calc_mass_matrix!(sim, dt)
     nlev = n_levels(grid)
     is_fake_2d = grid.is_fake_2d
     relativistic = sim.solver_cfg.relativistic
@@ -798,6 +811,7 @@ and apply electric field boundary conditions.
 """
 function assemble_implicit_rhs!(sim::ImplicitPICSimulation, dt::Float64)
     grid = sim.grid
+    grid.is_gpu && return _gpu_assemble_implicit_rhs!(sim, dt)
     nlev = n_levels(grid)
     theta = sim.solver_cfg.theta
     th_dt = theta * dt
@@ -888,6 +902,7 @@ end
 
 function apply_maxwell_matvec!(sim::ImplicitPICSimulation, dt::Float64)
     grid = sim.grid
+    grid.is_gpu && return _gpu_apply_maxwell_matvec!(sim, dt)
     cfg = sim.solver_cfg
     nlev = n_levels(grid)
     is_fake_2d = grid.is_fake_2d
@@ -1520,6 +1535,7 @@ function solve_implicit_E!(
         boundary_E_theta::Union{Nothing, AbstractVector{<:AMReX.JlMultiFab}} = nothing,
     )
     grid = sim.grid
+    grid.is_gpu && return _gpu_solve_implicit_E!(sim, dt, active_only, boundary_E_theta)
     cfg = sim.solver_cfg
     nlev = n_levels(grid)
 
@@ -1799,6 +1815,9 @@ function push_particles_implicit_pc!(
         current_mf::Union{Nothing, AbstractVector{<:AMReX.JlMultiFab}} = nothing,
         relativistic::Bool = false, pusher::PusherType = PUSHER_BORIS
     )
+    grid.is_gpu && return _gpu_push_particles_implicit_pc!(
+        sp, grid, node_E_theta, node_B, dt, n_pc_iter, pbc, current_mf, relativistic, pusher,
+    )
     nlev = n_levels(grid)
     qdto2mc = sp.qom * 0.5 * dt
     inv_dt = 1.0 / dt
@@ -1911,56 +1930,62 @@ function update_fields_from_E_theta!(sim::ImplicitPICSimulation, dt::Float64)
     inv_th = 1.0 / theta
     c_old = 1.0 - inv_th
 
-    for lev in 0:(nlev - 1)
-        inv_dx = inv_cell_size(grid, lev)
-        cCurlE = sim.center_curl_E[lev + 1]
-        cB = sim.center_B[lev + 1]
-        nE = sim.node_E[lev + 1]
-        nEth = sim.node_E_theta[lev + 1]
+    _with_gpu_stream(grid) do
+        for lev in 0:(nlev - 1)
+            inv_dx = inv_cell_size(grid, lev)
+            cCurlE = sim.center_curl_E[lev + 1]
+            cB = sim.center_B[lev + 1]
+            nE = sim.node_E[lev + 1]
+            nEth = sim.node_E_theta[lev + 1]
 
-        # Optional Rusanov curl-upwind B stabilization (Pic::add_curl_upwind_E)
-        if cfg.use_curl_upwind_B || cfg.use_upwind_B
-            a_up = cfg.fixed_upwind_vel > 0.0 ? cfg.fixed_upwind_vel : 0.25
-            AMReX.copy!(sim.node_matvec_in[lev + 1], nEth, 0, 0, 3, Int(AMReX.n_grow(nEth)))
-            AMReX.each_fab(sim.node_matvec_in[lev + 1]) do mfi, vbx, arr_e
-                arr_b = AMReX.array4(cB, mfi)
-                rx, ry, rz = AMReX.bounds(vbx)
-                is_f2d = grid.is_fake_2d
-                @inbounds for k in rz, j in ry, i in rx
-                    # First-order Rusanov jump e_d × (B^R - B^L)
-                    db_x_y = arr_b[i, j, k, 2] - arr_b[i - 1, j, k, 2]
-                    db_x_z = arr_b[i, j, k, 3] - arr_b[i - 1, j, k, 3]
-                    db_y_x = arr_b[i, j, k, 1] - arr_b[i, j - 1, k, 1]
-                    db_y_z = arr_b[i, j, k, 3] - arr_b[i, j - 1, k, 3]
-                    if !is_f2d
-                        db_z_x = arr_b[i, j, k, 1] - arr_b[i, j, k - 1, 1]
-                        db_z_y = arr_b[i, j, k, 2] - arr_b[i, j, k - 1, 2]
-                        arr_e[i, j, k, 1] += 0.5 * a_up * (db_y_z - db_z_y)
-                        arr_e[i, j, k, 2] += 0.5 * a_up * (db_z_x - db_x_z)
-                    else
-                        arr_e[i, j, k, 1] += 0.5 * a_up * db_y_z
-                        arr_e[i, j, k, 2] += -0.5 * a_up * db_x_z
+            # Optional Rusanov curl-upwind B stabilization (Pic::add_curl_upwind_E)
+            if cfg.use_curl_upwind_B || cfg.use_upwind_B
+                a_up = cfg.fixed_upwind_vel > 0.0 ? cfg.fixed_upwind_vel : 0.25
+                AMReX.copy!(sim.node_matvec_in[lev + 1], nEth, 0, 0, 3, Int(AMReX.n_grow(nEth)))
+                if grid.is_gpu
+                    _gpu_add_curl_upwind_E!(sim.node_matvec_in[lev + 1], cB, a_up, grid.is_fake_2d)
+                else
+                    AMReX.each_fab(sim.node_matvec_in[lev + 1]) do mfi, vbx, arr_e
+                        arr_b = AMReX.array4(cB, mfi)
+                        rx, ry, rz = AMReX.bounds(vbx)
+                        is_f2d = grid.is_fake_2d
+                        @inbounds for k in rz, j in ry, i in rx
+                            # First-order Rusanov jump e_d × (B^R - B^L)
+                            db_x_y = arr_b[i, j, k, 2] - arr_b[i - 1, j, k, 2]
+                            db_x_z = arr_b[i, j, k, 3] - arr_b[i - 1, j, k, 3]
+                            db_y_x = arr_b[i, j, k, 1] - arr_b[i, j - 1, k, 1]
+                            db_y_z = arr_b[i, j, k, 3] - arr_b[i, j - 1, k, 3]
+                            if !is_f2d
+                                db_z_x = arr_b[i, j, k, 1] - arr_b[i, j, k - 1, 1]
+                                db_z_y = arr_b[i, j, k, 2] - arr_b[i, j, k - 1, 2]
+                                arr_e[i, j, k, 1] += 0.5 * a_up * (db_y_z - db_z_y)
+                                arr_e[i, j, k, 2] += 0.5 * a_up * (db_z_x - db_x_z)
+                            else
+                                arr_e[i, j, k, 1] += 0.5 * a_up * db_y_z
+                                arr_e[i, j, k, 2] += -0.5 * a_up * db_x_z
+                            end
+                            arr_e[i, j, k, 3] += 0.5 * a_up * (db_x_y - db_y_x)
+                        end
                     end
-                    arr_e[i, j, k, 3] += 0.5 * a_up * (db_x_y - db_y_x)
                 end
+                apply_node_E_bc!(grid, lev, sim.node_matvec_in[lev + 1], sim.field_bc; clamp_lev_boundary = (lev == 0))
+                curl_node_to_center!(sim.node_matvec_in[lev + 1], cCurlE, inv_dx; is_fake_2d = grid.is_fake_2d)
+            else
+                curl_node_to_center!(nEth, cCurlE, inv_dx; is_fake_2d = grid.is_fake_2d)
             end
-            apply_node_E_bc!(grid, lev, sim.node_matvec_in[lev + 1], sim.field_bc; clamp_lev_boundary = (lev == 0))
-            curl_node_to_center!(sim.node_matvec_in[lev + 1], cCurlE, inv_dx; is_fake_2d = grid.is_fake_2d)
-        else
-            curl_node_to_center!(nEth, cCurlE, inv_dx; is_fake_2d = grid.is_fake_2d)
+
+            AMReX.saxpy!(cB, -dt, cCurlE, 0, 0, 3, 0)
+            apply_center_B_bc!(grid, lev, cB, sim.field_bc; clamp_lev_boundary = (lev == 0))
+            average_center_to_node!(cB, sim.node_B[lev + 1]; is_fake_2d = grid.is_fake_2d)
+            _apply_sim_node_B_bc!(sim, lev, sim.node_B[lev + 1]; clamp_lev_boundary = (lev == 0))
+
+            AMReX.lincomb!(nE, inv_th, nEth, 0, c_old, nE, 0, 0, 3, Int(AMReX.n_grow(nE)))
+            _apply_sim_node_E_bc!(sim, lev, nE; clamp_lev_boundary = (lev == 0))
         end
 
-        AMReX.saxpy!(cB, -dt, cCurlE, 0, 0, 3, 0)
-        apply_center_B_bc!(grid, lev, cB, sim.field_bc; clamp_lev_boundary = (lev == 0))
-        average_center_to_node!(cB, sim.node_B[lev + 1]; is_fake_2d = grid.is_fake_2d)
-        _apply_sim_node_B_bc!(sim, lev, sim.node_B[lev + 1]; clamp_lev_boundary = (lev == 0))
-
-        AMReX.lincomb!(nE, inv_th, nEth, 0, c_old, nE, 0, 0, 3, Int(AMReX.n_grow(nE)))
-        _apply_sim_node_E_bc!(sim, lev, nE; clamp_lev_boundary = (lev == 0))
-    end
-
-    if cfg.use_hyperbolic_divB_cleaning
-        solve_hyp_divB!(sim, dt)
+        if cfg.use_hyperbolic_divB_cleaning
+            solve_hyp_divB!(sim, dt)
+        end
     end
     return nothing
 end
@@ -1972,6 +1997,7 @@ Dedner-style hyperbolic `∇⋅B` cleaning on `sim.center_B` using `sim.center_h
 """
 function solve_hyp_divB!(sim::ImplicitPICSimulation, dt::Float64)
     dt <= 0.0 && return nothing
+    sim.grid.is_gpu && return _gpu_solve_hyp_divB!(sim, dt)
     grid = sim.grid
     decay = 1.0 - clamp(sim.solver_cfg.hyp_decay, 0.0, 1.0)
     is_fake_2d = grid.is_fake_2d
@@ -2020,6 +2046,7 @@ Compute adaptive CFL timestep `dt = cfl * dx_min / u_max` across all species and
 """
 function calc_implicit_dt(sim::ImplicitPICSimulation)::Float64
     grid = sim.grid
+    grid.is_gpu && return _gpu_calc_implicit_dt(sim)
     cfg = sim.solver_cfg
     dt_min = Inf
     u_max_ref = Ref(0.0)
@@ -2446,6 +2473,7 @@ end
 
 function divE_cleaning!(sim::ImplicitPICSimulation, dt::Float64 = 0.0; active_only::Bool = false)
     grid = sim.grid
+    grid.is_gpu && return _gpu_divE_cleaning!(sim, dt, active_only)
     cfg = sim.solver_cfg
     nlev = n_levels(grid)
     is_fake_2d = grid.is_fake_2d
@@ -3054,6 +3082,7 @@ end
 
 function _step_implicit_pic_cc!(sim::ImplicitPICSimulation, dt::Float64)
     grid = sim.grid
+    grid.is_gpu && return _gpu_step_implicit_pic_cc!(sim, dt)
     cfg = sim.solver_cfg
     nlev = n_levels(grid)
     th_dt = 0.5 * dt
@@ -3304,7 +3333,7 @@ function step_implicit_pic!(
         boundary_E_theta::Union{Nothing, AbstractVector{<:AMReX.JlMultiFab}} = nothing,
         boundary_pin_cb::F = nothing,
     ) where {F}
-    @timeit sim.timer "step_implicit_pic!" begin
+    @timeit sim.timer "step_implicit_pic!" _with_gpu_stream(sim.grid) do
         grid = sim.grid
         cfg = sim.solver_cfg
         if sim.ionosphere !== nothing
@@ -3371,15 +3400,19 @@ function step_implicit_pic!(
                 if active_only && boundary_E_theta !== nothing
                     bEth = boundary_E_theta[lev + 1]
                     ns = grid.node_status[lev + 1]
-                    AMReX.each_fab(sim.node_smooth_E[lev + 1]) do mfi, _, arr
-                        b_arr = AMReX.array4(bEth, mfi)
-                        ns_arr = AMReX.iarray4(ns, mfi)
-                        frx, fry, frz = axes(arr)[1:3]
-                        @inbounds for k in frz, j in fry, i in frx
-                            if !Bit.is_kinetic_active(ns_arr[i, j, k, 1])
-                                arr[i, j, k, 1] = b_arr[i, j, k, 1]
-                                arr[i, j, k, 2] = b_arr[i, j, k, 2]
-                                arr[i, j, k, 3] = b_arr[i, j, k, 3]
+                    if grid.is_gpu
+                        _gpu_mask_non_active_nodes!(sim.node_smooth_E[lev + 1], bEth, ns)
+                    else
+                        AMReX.each_fab(sim.node_smooth_E[lev + 1]) do mfi, _, arr
+                            b_arr = AMReX.array4(bEth, mfi)
+                            ns_arr = AMReX.iarray4(ns, mfi)
+                            frx, fry, frz = axes(arr)[1:3]
+                            @inbounds for k in frz, j in fry, i in frx
+                                if !Bit.is_kinetic_active(ns_arr[i, j, k, 1])
+                                    arr[i, j, k, 1] = b_arr[i, j, k, 1]
+                                    arr[i, j, k, 2] = b_arr[i, j, k, 2]
+                                    arr[i, j, k, 3] = b_arr[i, j, k, 3]
+                                end
                             end
                         end
                     end

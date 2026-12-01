@@ -99,6 +99,11 @@ function init_explicit_fields!(
         B_fn::FB = (x, y, z) -> (0.0, 0.0, 0.0),
         E_fn::FE = (x, y, z) -> (0.0, 0.0, 0.0)
     ) where {FB, FE}
+    if sim.grid.is_gpu && !_IN_GPU_STREAM[]
+        return _with_gpu_stream(sim.grid; sync_on_exit = true) do
+            init_explicit_fields!(sim; B_fn = B_fn, E_fn = E_fn)
+        end
+    end
     grid = sim.grid
     for lev in 0:(n_levels(grid) - 1)
         plo = prob_lo(grid, lev)
@@ -114,6 +119,7 @@ function init_explicit_fields!(
 end
 
 function _fill_mf_fn!(mf, plo, dx, off::Float64, is_fake_2d::Bool, fn::F) where {F}
+    AMReX.is_device_accessible(mf) && return _gpu_fill_mf_fn!(mf, plo, dx, off, is_fake_2d, fn)
     AMReX.each_fab(mf) do mfi, vbx, arr
         rx, ry, rz = AMReX.bounds(vbx)
         @inbounds for k in rz, j in ry, i in rx
@@ -143,6 +149,11 @@ Deposit per-species and total plasma moments plus the net charge density, and re
 total particle kinetic energy.
 """
 function sum_explicit_species_moments!(sim::ExplicitPICSimulation)
+    if sim.grid.is_gpu && !_IN_GPU_STREAM[]
+        return _with_gpu_stream(sim.grid; sync_on_exit = true) do
+            sum_explicit_species_moments!(sim)
+        end
+    end
     grid = sim.grid
     nlev = n_levels(grid)
     nspec = length(sim.species)
@@ -197,6 +208,11 @@ function push_and_deposit_explicit!(
         node_B::AbstractVector{<:AMReX.JlMultiFab} = sim.node_B,
         trial_only::Bool = false
     )
+    if sim.grid.is_gpu && !_IN_GPU_STREAM[]
+        return _with_gpu_stream(sim.grid; sync_on_exit = true) do
+            push_and_deposit_explicit!(sim, dt; node_E = node_E, node_B = node_B, trial_only = trial_only)
+        end
+    end
     grid = sim.grid
     nlev = n_levels(grid)
     cfg = sim.solver_cfg
@@ -227,6 +243,7 @@ end
 Optional binomial smoothing of `node_J`, zero current inside the body, and boundary sync.
 """
 function finalize_explicit_current!(sim::ExplicitPICSimulation)
+    sim.grid.is_gpu && return _gpu_finalize_explicit_current!(sim)
     grid = sim.grid
     cfg = sim.solver_cfg
     for lev in 0:(n_levels(grid) - 1)
@@ -274,6 +291,11 @@ function update_EB_explicit_leapfrog!(
         sim::ExplicitPICSimulation, dt::Float64;
         boundary_pin_cb::F = nothing,
     ) where {F}
+    if sim.grid.is_gpu && !_IN_GPU_STREAM[]
+        return _with_gpu_stream(sim.grid; sync_on_exit = true) do
+            update_EB_explicit_leapfrog!(sim, dt; boundary_pin_cb = boundary_pin_cb)
+        end
+    end
     grid = sim.grid
     nsub = sim.solver_cfg.n_subcycle
     dts = dt / nsub
@@ -354,6 +376,11 @@ function step_explicit_pic!(
         sim::ExplicitPICSimulation, dt::Float64;
         boundary_pin_cb::F = nothing,
     ) where {F}
+    if sim.grid.is_gpu && !_IN_GPU_STREAM[]
+        return _with_gpu_stream(sim.grid; sync_on_exit = true) do
+            step_explicit_pic!(sim, dt; boundary_pin_cb = boundary_pin_cb)
+        end
+    end
     @timeit sim.timer "step_explicit_pic!" begin
         if sim.solver_cfg.use_predictor_corrector
             # Predictor: trial current at t^n without moving particles

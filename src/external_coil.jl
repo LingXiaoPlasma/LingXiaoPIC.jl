@@ -471,6 +471,7 @@ function populate_coil_fields!(
         node_E_ext::AbstractVector{<:AMReX.JlMultiFab},
         t::Float64 = 0.0
     )
+    grid.is_gpu && return _gpu_populate_coil_fields!(grid, field, center_B_ext, node_B_ext, node_E_ext, t)
     is_fake_2d = grid.is_fake_2d
     scales = Tuple{Float64, Float64}[eval_waveform(wf, t) for wf in field.waveforms]
     for lev in 0:(n_levels(grid) - 1)

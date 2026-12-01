@@ -235,6 +235,9 @@ function _populate_particles_cells!(
         rng::AbstractRNG = Random.default_rng(), random_pos::Bool = false,
         allow_quiet_start::Bool = false
     ) where {SV, FD, FW}
+    grid.is_gpu && return _gpu_populate_particles_cells!(
+        sp, grid, sample_vel!, density_fn, weight_mod_fn, rng, random_pos, allow_quiet_start,
+    )
     nlev = n_levels(grid)
     ppc = sp.config.ppc
     nx_p = ppc[1]
@@ -450,6 +453,7 @@ Save particle positions, velocities, weights, and IDs across all tiles for predi
 reusing preallocated `ParticleTileBackup` buffers in `sp.backups`.
 """
 function save_particles_for_pc!(sp::PicParticles, grid::PICGrid)
+    grid.is_gpu && return _gpu_save_particles_for_pc!(sp, grid)
     empty!(sp.active_backup_keys)
     nlev = n_levels(grid)
     for lev in 0:(nlev - 1)
@@ -501,6 +505,7 @@ end
 Restore particle state from `sp.backups` before the corrector push.
 """
 function restore_particles_from_pc!(sp::PicParticles, grid::PICGrid)
+    grid.is_gpu && return _gpu_restore_particles_from_pc!(sp, grid)
     for key in sp.active_backup_keys
         lev, gidx, tidx = key
         b = sp.backups[key]
@@ -1338,6 +1343,10 @@ function _push_particles_impl!(
         current_mf::Union{Nothing, AbstractVector{<:AMReX.JlMultiFab}},
         trial_only::Bool, relativistic::Bool, pusher::PusherType, shape_val::Val{Order}
     ) where {Order}
+    grid.is_gpu && return _gpu_push_particles_impl!(
+        sp, grid, node_E, node_B, dt, dt_next, push_stage, pbc,
+        current_mf, trial_only, relativistic, pusher, shape_val,
+    )
     nlev = n_levels(grid)
     qdto2mc = sp.qom * 0.5 * dt
     dt_loc = 0.5 * (dt + dt_next)
@@ -1489,6 +1498,7 @@ Advance particle positions by a half step `0.5 * dt * v` and redistribute.
 function update_position_to_half_stage!(
         sp::PicParticles, grid::PICGrid, dt::Float64; pbc::ParticleBCConfig = ParticleBCConfig()
     )
+    grid.is_gpu && return _gpu_update_position_to_half_stage!(sp, grid, dt, pbc)
     dt_loc = 0.5 * dt
     nlev = n_levels(grid)
     is_per = grid.config.is_periodic
@@ -1659,6 +1669,9 @@ function _sum_moments_impl!(
         pbc::ParticleBCConfig, convert_to_fluid::Bool,
         relativistic::Bool, shape_val::Val{Order}
     )::Float64 where {Order}
+    grid.is_gpu && return _gpu_sum_moments_impl!(
+        sp, grid, node_moments, node_B, pbc, convert_to_fluid, relativistic, shape_val,
+    )
     nlev = n_levels(grid)
     is_fake_2d = grid.is_fake_2d
     total_energy_ref = sp.energy_ref
@@ -1763,6 +1776,7 @@ Convert raw charge-weighted moments into fluid mass density `rho`, momentum dens
 and pressure tensor components `P_ij` matching `ParticlesMoments.cpp`.
 """
 function convert_to_fluid_moments!(sp::PicParticles, mom_mf::AMReX.JlMultiFab)
+    AMReX.is_device_accessible(mom_mf) && return _gpu_convert_to_fluid_moments!(sp, mom_mf)
     factor = sp.qom_sign * (sp.config.is_neutral ? sp.mass : (sp.mass / abs(sp.charge)))
     AMReX.each_fab(mom_mf) do mfi, vbx, arr
         rx, ry, rz = AMReX.bounds(vbx)
@@ -1813,6 +1827,9 @@ function populate_cells_from_arrays!(
         random_pos::Bool = false,
         redistribute::Bool = true,
     ) where {F}
+    grid.is_gpu && return _gpu_populate_cells_from_arrays!(
+        sp, grid, rho_mfs, u_mfs, uth_mfs, cell_pred, weight_scale, rng, random_pos, redistribute,
+    )
     nlev = n_levels(grid)
     ppc = sp.config.ppc
     nx_p = ppc[1]
@@ -1973,6 +1990,9 @@ function prune_and_refresh_buffer_particles!(
         weight_scale::Float64 = 1.0,
         rng::AbstractRNG = Random.default_rng(),
         random_pos::Bool = false,
+    )
+    grid.is_gpu && return _gpu_prune_and_refresh_buffer_particles!(
+        sp, grid, rho_mfs, u_mfs, uth_mfs, prune_exterior, refresh_buffer, weight_scale, rng, random_pos,
     )
     if prune_exterior || refresh_buffer
         nlev = n_levels(grid)
