@@ -325,6 +325,7 @@ function set_source!(rs::ReactionSet, sim, dt::Float64)
     species = _species_of(sim)
     nS = length(species)
     nS == 0 && return nothing
+    grid.is_gpu && return _gpu_set_source!(rs, sim, dt)
     nC = rs.exo === nothing ? 0 : n_components(rs.exo)
     eS = rs.electron_species
     sc = rs.scratch
@@ -563,9 +564,15 @@ function _deposit_pic_neutral_feedback!(rs::ReactionSet, sim, dt::Float64)
         dx = cell_size(grid, lev)
         inv_dx = inv_cell_size(grid, lev)
         cs = grid.cell_status[lev + 1]
-        AMReX.each_fab(cs) do mfi, vbx, status
+        host_cs = AMReX.is_host_accessible(cs) ? cs : AMReX.copy_mf_to_host!(AMReX.pinned_imultifab(cs; nghost = 0), cs; nghost = 0, sync = true)
+        host_moms = if AMReX.is_host_accessible(sim.node_plasma[1][lev + 1])
+            [sim.node_plasma[s][lev + 1] for s in 1:nS]
+        else
+            [AMReX.copy_mf_to_host!(AMReX.pinned_multifab(sim.node_plasma[s][lev + 1]), sim.node_plasma[s][lev + 1]; nghost = -1, sync = true) for s in 1:nS]
+        end
+        AMReX.each_fab(host_cs) do mfi, vbx, status
             rx, ry, rz = AMReX.bounds(vbx)
-            mom = [AMReX.array4(sim.node_plasma[s][lev + 1], mfi) for s in 1:nS]
+            mom = [AMReX.array4(host_moms[s], mfi) for s in 1:nS]
             @inbounds for k in rz, j in ry, i in rx
                 st = status[i, j, k, 1]
                 Bit.is_refined(st) && continue
@@ -705,6 +712,7 @@ function apply_particle_loss!(
         active_only::Bool = false,
         rng::Random.Xoshiro = Random.Xoshiro(1)
     )
+    grid.is_gpu && return _gpu_apply_particle_loss!(sp, grid, node_loss, dt, step, min_loss_weight_ratio, active_only, rng)
     is_fake_2d = grid.is_fake_2d
     ppc = sp.config.ppc
     npc = ppc[1] * ppc[2] * (is_fake_2d ? 1 : ppc[3])
@@ -776,6 +784,7 @@ function add_particles_source!(
         rng::Random.Xoshiro = Random.Xoshiro(1)
     )
     sp.config.is_neutral && return 0
+    grid.is_gpu && return _gpu_add_particles_source!(sp, grid, node_source, dt, opts, n_ref, step, active_only, rng)
     is_fake_2d = grid.is_fake_2d
     my_rank = Int(AMReX.mpi_rank())
     abs_qom = abs(sp.charge) / sp.mass
@@ -906,6 +915,7 @@ Cell weights (summing to one over the domain) of the one-cell emission shell jus
 `em.radius`, proportional to the day/night profile times the cell volume.
 """
 function emission_shell_weights(grid::PICGrid, em::IonosphereEmission, center)
+    grid.is_gpu && return _gpu_emission_shell_weights(grid, em, center)
     nlev = n_levels(grid)
     is_fake_2d = grid.is_fake_2d
     W = [allocate_cell_mf(grid, l, 1) for l in 0:(nlev - 1)]
@@ -963,6 +973,7 @@ function emit_ionosphere_particles!(
     )
     nS = length(species)
     length(em.rates) == nS || throw(ArgumentError("IonosphereEmission: one rate per species required"))
+    grid.is_gpu && return _gpu_emit_ionosphere_particles!(species, grid, em, dt, center, step, weights, rng)
     is_fake_2d = grid.is_fake_2d
     my_rank = Int(AMReX.mpi_rank())
     ions = [s for s in 1:nS if species[s].charge > 0 && em.rates[s] > 0]
@@ -1049,6 +1060,7 @@ refresh. Call it once per step before the field/particle step (see
 """
 function apply_reactions!(sim, rs::ReactionSet, dt::Float64)
     grid = sim.grid
+    _with_gpu_stream(grid; sync_on_exit = true) do
     species = _species_of(sim)
     rs.step += 1
     set_source!(rs, sim, dt)
@@ -1064,6 +1076,7 @@ function apply_reactions!(sim, rs::ReactionSet, dt::Float64)
         rs.inject_count .+= cnt
     end
     _refresh_moments!(sim)
+    end
     return nothing
 end
 

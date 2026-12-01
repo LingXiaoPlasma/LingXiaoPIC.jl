@@ -38,29 +38,38 @@ function extract_level_grid_data(
         i_off, j_off, k_off = first(rx_d), first(ry_d), first(rz_d)
     end
 
+    src_mf = mf
+    src_comp = comp
+    if !AMReX.is_host_accessible(mf)
+        pinned = AMReX.pinned_multifab(mf; ncomp = 1, nghost = 0)
+        AMReX.copy_mf_to_host!(pinned, mf; scomp = comp - 1, dcomp = 0, ncomp = 1, nghost = 0, sync = true)
+        src_mf = pinned
+        src_comp = 1
+    end
+
     if grid.is_fake_2d
         data = zeros(Float64, length(xr), length(yr))
-        AMReX.each_fab(mf) do mfi, vbx, arr
+        AMReX.each_fab(src_mf) do mfi, vbx, arr
             rx, ry, _ = AMReX.bounds(vbx)
             @inbounds for j in ry, i in rx
                 ii = i - i_off + 1
                 jj = j - j_off + 1
                 if (1 <= ii <= size(data, 1)) && (1 <= jj <= size(data, 2))
-                    data[ii, jj] = arr[i, j, 0, comp]
+                    data[ii, jj] = arr[i, j, 0, src_comp]
                 end
             end
         end
         return ((xr, yr), data)
     else
         data = zeros(Float64, length(xr), length(yr), length(zr))
-        AMReX.each_fab(mf) do mfi, vbx, arr
+        AMReX.each_fab(src_mf) do mfi, vbx, arr
             rx, ry, rz = AMReX.bounds(vbx)
             @inbounds for k in rz, j in ry, i in rx
                 ii = i - i_off + 1
                 jj = j - j_off + 1
                 kk = k - k_off + 1
                 if (1 <= ii <= size(data, 1)) && (1 <= jj <= size(data, 2)) && (1 <= kk <= size(data, 3))
-                    data[ii, jj, kk] = arr[i, j, k, comp]
+                    data[ii, jj, kk] = arr[i, j, k, src_comp]
                 end
             end
         end

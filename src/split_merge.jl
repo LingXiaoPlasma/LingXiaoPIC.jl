@@ -16,6 +16,7 @@ function split_particles!(
     if !cfg.enable_split
         return 0
     end
+    grid.is_gpu && return _gpu_split_particles!(sp, grid, cfg, rng)
 
     nlev = n_levels(grid)
     is_fake_2d = grid.is_fake_2d
@@ -312,6 +313,7 @@ function merge_particles!(
     if !cfg.enable_merge
         return 0
     end
+    grid.is_gpu && return _gpu_merge_particles!(sp, grid, cfg, rng)
 
     nlev = n_levels(grid)
     is_fake_2d = grid.is_fake_2d
@@ -432,6 +434,7 @@ function sync_amr_fields!(
         node_E::AbstractVector{<:AMReX.JlMultiFab},
         field_bc::FieldBCConfig
     )
+    _with_gpu_stream(grid; sync_on_exit = true) do
     nlev = n_levels(grid)
     if nlev <= 1
         apply_center_B_bc!(grid, 0, center_B[1], field_bc)
@@ -490,6 +493,7 @@ function sync_amr_fields!(
         apply_center_B_bc!(grid, lev, center_B[lev + 1], field_bc; clamp_lev_boundary = (lev == 0))
         apply_node_B_bc!(grid, lev, node_B[lev + 1], field_bc; clamp_lev_boundary = (lev == 0))
         apply_node_E_bc!(grid, lev, node_E[lev + 1], field_bc; clamp_lev_boundary = (lev == 0))
+    end
     end
     return nothing
 end
@@ -589,6 +593,7 @@ function regrid_pic!(
         return sim
     end
 
+    _with_gpu_stream(grid; sync_on_exit = true) do
     if n_levels(grid) > 1
         sync_amr_fields!(grid, sim.center_B, sim.node_B, sim.node_E, sim.field_bc)
     end
@@ -635,6 +640,7 @@ function regrid_pic!(
 
     _redistribute_all_species!(sim)
     _refresh_pic_moments!(sim)
+    end
 
     if load_balance
         load_balance_pic!(sim; particle_weight = particle_weight, strategy = strategy)
@@ -664,6 +670,7 @@ function load_balance_pic!(
 
     grid = sim.grid
     nlev = n_levels(grid)
+    _with_gpu_stream(grid; sync_on_exit = true) do
     old_cB = sim.center_B
     old_nB = sim.node_B
     old_nE = sim.node_E
@@ -720,5 +727,6 @@ function load_balance_pic!(
 
     _redistribute_all_species!(sim)
     _refresh_pic_moments!(sim)
+    end
     return sim
 end

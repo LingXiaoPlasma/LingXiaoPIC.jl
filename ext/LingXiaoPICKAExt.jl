@@ -23,5 +23,7 @@ include("ka/particle_kernels.jl")
 include("ka/explicit_hybrid_kernels.jl")
 include("ka/implicit_kernels.jl")
 include("ka/collision_kernels.jl")
+include("ka/aux_kernels.jl")
+include("ka/reaction_split_kernels.jl")
 
 end # module LingXiaoPICKAExt

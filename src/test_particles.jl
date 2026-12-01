@@ -74,6 +74,7 @@ function add_test_particles!(
     if n_add == 0
         return Int64[]
     end
+    tracker.grid.is_gpu && return _gpu_add_test_particles!(tracker, positions, velocities, weights)
 
     my_rank = Int(AMReX.mpi_rank())
     lev = 0
@@ -330,38 +331,42 @@ function step_test_particles!(
         record_history = tracker.record_history
         trajectories = tracker.trajectories
 
-        for lev in 0:(nlev - 1)
-            plo = prob_lo(grid, lev)
-            phi = prob_hi(grid, lev)
-            inv_dx = inv_cell_size(grid, lev)
-            cs = grid.cell_status[lev + 1]
+        if grid.is_gpu
+            _gpu_step_test_particles!(tracker, dt, node_E, node_B, E_fn, B_fn)
+        else
+            for lev in 0:(nlev - 1)
+                plo = prob_lo(grid, lev)
+                phi = prob_hi(grid, lev)
+                inv_dx = inv_cell_size(grid, lev)
+                cs = grid.cell_status[lev + 1]
 
-            AMReX.each_fab(cs) do mfi, vbx, st_arr
-                gidx = Int(AMReX.grid_index(mfi))
-                tidx = Int(AMReX.local_tile_index(mfi))
-                np = Int(AMReX.tile_num_particles(tracker.pc, Int32(lev), Int32(gidx), Int32(tidx)))
-                if np == 0
-                    return
+                AMReX.each_fab(cs) do mfi, vbx, st_arr
+                    gidx = Int(AMReX.grid_index(mfi))
+                    tidx = Int(AMReX.local_tile_index(mfi))
+                    np = Int(AMReX.tile_num_particles(tracker.pc, Int32(lev), Int32(gidx), Int32(tidx)))
+                    if np == 0
+                        return
+                    end
+
+                    sv = AMReX.tile_soa_views(tracker.pc, lev, gidx, tidx, Val(4), Val(0))
+                    dummy_arr = AMReX.Array4View{Float64}(Ptr{Float64}(C_NULL), (0, 0, 0), (0, 0, 0, 0))
+                    E_arr = has_E ? AMReX.array4(node_E[lev + 1], mfi) : dummy_arr
+                    B_arr = has_B ? AMReX.array4(node_B[lev + 1], mfi) : dummy_arr
+
+                    _step_test_particles_tile!(
+                        sv.idcpu, sv.px, sv.py, sv.pz, sv.real[2], sv.real[3], sv.real[4], np,
+                        E_arr, B_arr, has_E, has_B, E_fn, B_fn,
+                        plo, phi, inv_dx, dt, qdto2mc, t_eval, t_new,
+                        mass, relativistic, is_fake_2d, is_per,
+                        use_body, bcenter, brad2, pbc, record_history, trajectories
+                    )
                 end
-
-                sv = AMReX.tile_soa_views(tracker.pc, lev, gidx, tidx, Val(4), Val(0))
-                dummy_arr = AMReX.Array4View{Float64}(Ptr{Float64}(C_NULL), (0, 0, 0), (0, 0, 0, 0))
-                E_arr = has_E ? AMReX.array4(node_E[lev + 1], mfi) : dummy_arr
-                B_arr = has_B ? AMReX.array4(node_B[lev + 1], mfi) : dummy_arr
-
-                _step_test_particles_tile!(
-                    sv.idcpu, sv.px, sv.py, sv.pz, sv.real[2], sv.real[3], sv.real[4], np,
-                    E_arr, B_arr, has_E, has_B, E_fn, B_fn,
-                    plo, phi, inv_dx, dt, qdto2mc, t_eval, t_new,
-                    mass, relativistic, is_fake_2d, is_per,
-                    use_body, bcenter, brad2, pbc, record_history, trajectories
-                )
             end
-        end
 
-        AMReX.redistribute!(tracker.pc)
-        tracker.time = t_new
-        tracker.step += 1
+            AMReX.redistribute!(tracker.pc)
+            tracker.time = t_new
+            tracker.step += 1
+        end
     end
     return nothing
 end
@@ -372,6 +377,7 @@ function _collect_test_particles!(
         weights::Vector{Float64},
         sp::PicParticles, grid::PICGrid, region::R, stride::Int, max_particles::Int
     ) where {R}
+    grid.is_gpu && return _gpu_collect_test_particles!(positions, velocities, weights, sp, grid, region, stride, max_particles)
     seen_ref = Ref(0)
     for lev in 0:(n_levels(grid) - 1)
         AMReX.each_fab(grid.cell_status[lev + 1]) do mfi, vbx, _

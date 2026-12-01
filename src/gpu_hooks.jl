@@ -358,3 +358,109 @@ end
     )::NamedTuple{(:collided, :created), Tuple{Int, Int}}
     return _ka_ext_missing("_gpu_apply_mcc_collisions!")
 end
+
+# ---------------------------------------------------------------------------
+# Stage 4.3: I/O, diagnostics, test particles, split/merge, reactions
+# ---------------------------------------------------------------------------
+
+@noinline function _gpu_pack_plot_multifab!(
+        ::Any, ::Any, ::Int, ::Any, ::Any, ::Any, ::Any, ::Any, ::Any, ::Any,
+        ::Vector{Any}, ::Vector{Any}, ::Vector{String},
+    )::Nothing
+    return _ka_ext_missing("_gpu_pack_plot_multifab!")
+end
+
+@noinline function _gpu_species_ke_and_count(
+        ::Any, ::Any,
+    )::Tuple{Float64, Int}
+    return _ka_ext_missing("_gpu_species_ke_and_count")
+end
+
+@noinline function _gpu_compute_vdf_1d(
+        ::Any, ::Any, ::Symbol, ::Int, ::Any, ::Any,
+        ::Any, ::Bool, ::Bool,
+    )::Tuple{Vector{Float64}, Vector{Float64}, Vector{Float64}, Float64}
+    return _ka_ext_missing("_gpu_compute_vdf_1d")
+end
+
+@noinline function _gpu_compute_vdf_2d(
+        ::Any, ::Any, ::Symbol, ::Symbol, ::NTuple{2, Int},
+        ::Any, ::Any, ::Any, ::Bool, ::Bool,
+    )::Tuple{Vector{Float64}, Vector{Float64}, Vector{Float64}, Vector{Float64}, Matrix{Float64}, Float64}
+    return _ka_ext_missing("_gpu_compute_vdf_2d")
+end
+
+@noinline function _gpu_compute_vdf_par_perp(
+        ::Any, ::Any, ::Any, ::NTuple{2, Int},
+        ::Any, ::Any, ::Any, ::Bool, ::Bool,
+    )::Tuple{Vector{Float64}, Vector{Float64}, Vector{Float64}, Vector{Float64}, Matrix{Float64}, Float64}
+    return _ka_ext_missing("_gpu_compute_vdf_par_perp")
+end
+
+@noinline function _gpu_sample_virtual_satellite!(
+        ::Vector{Float64}, ::Any, ::Any, ::Any, ::Any, ::Any, ::Int,
+        ::Float64, ::Float64, ::Float64,
+    )::Nothing
+    return _ka_ext_missing("_gpu_sample_virtual_satellite!")
+end
+
+@noinline function _gpu_add_test_particles!(
+        ::Any, ::Vector{NTuple{3, Float64}}, ::Vector{NTuple{3, Float64}}, ::Any,
+    )::Vector{Int64}
+    return _ka_ext_missing("_gpu_add_test_particles!")
+end
+
+@noinline function _gpu_step_test_particles!(
+        ::Any, ::Float64, ::Any, ::Any, ::Any, ::Any,
+    )::Nothing
+    return _ka_ext_missing("_gpu_step_test_particles!")
+end
+
+@noinline function _gpu_collect_test_particles!(
+        ::Vector{NTuple{3, Float64}}, ::Vector{NTuple{3, Float64}}, ::Vector{Float64},
+        ::Any, ::Any, ::Any, ::Int, ::Int,
+    )::Nothing
+    return _ka_ext_missing("_gpu_collect_test_particles!")
+end
+
+@noinline function _gpu_split_particles!(
+        ::Any, ::Any, ::Any, ::AbstractRNG,
+    )::Int
+    return _ka_ext_missing("_gpu_split_particles!")
+end
+
+@noinline function _gpu_merge_particles!(
+        ::Any, ::Any, ::Any, ::AbstractRNG,
+    )::Int
+    return _ka_ext_missing("_gpu_merge_particles!")
+end
+
+@noinline function _gpu_set_source!(
+        ::Any, ::Any, ::Float64,
+    )::Nothing
+    return _ka_ext_missing("_gpu_set_source!")
+end
+
+@noinline function _gpu_apply_particle_loss!(
+        ::Any, ::Any, ::Any, ::Float64, ::Int, ::Float64, ::Bool, ::AbstractRNG,
+    )::Nothing
+    return _ka_ext_missing("_gpu_apply_particle_loss!")
+end
+
+@noinline function _gpu_add_particles_source!(
+        ::Any, ::Any, ::Any, ::Float64, ::Any, ::Float64, ::Int, ::Bool, ::AbstractRNG,
+    )::Int
+    return _ka_ext_missing("_gpu_add_particles_source!")
+end
+
+@noinline function _gpu_emission_shell_weights(
+        ::Any, ::Any, ::Any,
+    )::Vector{AMReX.JlMultiFabAllocated}
+    return _ka_ext_missing("_gpu_emission_shell_weights")
+end
+
+@noinline function _gpu_emit_ionosphere_particles!(
+        ::Any, ::Any, ::Any, ::Float64, ::Any, ::Int, ::Any, ::AbstractRNG,
+    )::Vector{Int}
+    return _ka_ext_missing("_gpu_emit_ionosphere_particles!")
+end

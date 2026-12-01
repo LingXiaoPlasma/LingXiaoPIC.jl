@@ -351,8 +351,8 @@ end
     end
 end
 
-function _upload_and_scatter_particles!(
-        sp::LP.PicParticles, backend,
+function _upload_and_scatter_pc!(
+        pc, backend,
         lev::Int, gidx::Int, tidx::Int,
         idcpu_h::Vector{UInt64},
         px_h::Vector{Float64}, py_h::Vector{Float64}, pz_h::Vector{Float64},
@@ -361,9 +361,9 @@ function _upload_and_scatter_particles!(
     )::Int
     n_add = length(idcpu_h)
     n_add == 0 && return 0
-    AMReX.ensure_tile!(sp.pc, Int32(lev), Int32(gidx), Int32(tidx))
-    old_np = Int(AMReX.tile_num_particles(sp.pc, Int32(lev), Int32(gidx), Int32(tidx)))
-    AMReX.resize_tile!(sp.pc, Int32(lev), Int32(gidx), Int32(tidx), old_np + n_add)
+    AMReX.ensure_tile!(pc, Int32(lev), Int32(gidx), Int32(tidx))
+    old_np = Int(AMReX.tile_num_particles(pc, Int32(lev), Int32(gidx), Int32(tidx)))
+    AMReX.resize_tile!(pc, Int32(lev), Int32(gidx), Int32(tidx), old_np + n_add)
 
     sc = _get_upload_scratch(backend, n_add)
     copyto!(sc.idcpu, 1, idcpu_h, 1, n_add)
@@ -376,11 +376,64 @@ function _upload_and_scatter_particles!(
     copyto!(sc.wp, 1, wp_h, 1, n_add)
     copyto!(sc.sup, 1, sup_h, 1, n_add)
 
-    soa = AMReX.device_soa_views(sp.pc, lev, gidx, tidx, Val(4), Val(1))
+    soa = AMReX.device_soa_views(pc, lev, gidx, tidx, Val(4), Val(1))
     _scatter_new_particles_kernel!(backend, 256)(
         soa, old_np, n_add,
         sc.idcpu, sc.px, sc.py, sc.pz, sc.qp, sc.up, sc.vp, sc.wp, sc.sup;
         ndrange = n_add,
     )
     return n_add
+end
+
+function _download_tile_soa!(
+        idv::AbstractVector{UInt64},
+        pxv::AbstractVector{Float64}, pyv::AbstractVector{Float64}, pzv::AbstractVector{Float64},
+        qpv::AbstractVector{Float64}, upv::AbstractVector{Float64}, vpv::AbstractVector{Float64}, wpv::AbstractVector{Float64},
+        pc, backend, lev::Int, gidx::Int, tidx::Int, np::Int,
+    )
+    np == 0 && return nothing
+    sc = _get_upload_scratch(backend, np)
+    soa = AMReX.device_soa_views(pc, lev, gidx, tidx, Val(4), Val(0))
+    _copy_soa_to_backup_kernel!(backend, 256)(
+        sc.idcpu, sc.px, sc.py, sc.pz, sc.qp, sc.up, sc.vp, sc.wp, soa, np; ndrange = np,
+    )
+    AMReX.sync_julia_stream!()
+    copyto!(idv, 1, sc.idcpu, 1, np)
+    copyto!(pxv, 1, sc.px, 1, np); copyto!(pyv, 1, sc.py, 1, np); copyto!(pzv, 1, sc.pz, 1, np)
+    copyto!(qpv, 1, sc.qp, 1, np)
+    copyto!(upv, 1, sc.up, 1, np); copyto!(vpv, 1, sc.vp, 1, np); copyto!(wpv, 1, sc.wp, 1, np)
+    return nothing
+end
+
+function _upload_tile_soa!(
+        pc, backend, lev::Int, gidx::Int, tidx::Int, np::Int,
+        idv::AbstractVector{UInt64},
+        pxv::AbstractVector{Float64}, pyv::AbstractVector{Float64}, pzv::AbstractVector{Float64},
+        qpv::AbstractVector{Float64}, upv::AbstractVector{Float64}, vpv::AbstractVector{Float64}, wpv::AbstractVector{Float64},
+    )
+    np == 0 && return nothing
+    sc = _get_upload_scratch(backend, np)
+    copyto!(sc.idcpu, 1, idv, 1, np)
+    copyto!(sc.px, 1, pxv, 1, np); copyto!(sc.py, 1, pyv, 1, np); copyto!(sc.pz, 1, pzv, 1, np)
+    copyto!(sc.qp, 1, qpv, 1, np)
+    copyto!(sc.up, 1, upv, 1, np); copyto!(sc.vp, 1, vpv, 1, np); copyto!(sc.wp, 1, wpv, 1, np)
+    soa = AMReX.device_soa_views(pc, lev, gidx, tidx, Val(4), Val(0))
+    _copy_backup_to_soa_kernel!(backend, 256)(
+        soa, sc.idcpu, sc.px, sc.py, sc.pz, sc.qp, sc.up, sc.vp, sc.wp, np; ndrange = np,
+    )
+    return nothing
+end
+
+function _upload_and_scatter_particles!(
+        sp::LP.PicParticles, backend,
+        lev::Int, gidx::Int, tidx::Int,
+        idcpu_h::Vector{UInt64},
+        px_h::Vector{Float64}, py_h::Vector{Float64}, pz_h::Vector{Float64},
+        qp_h::Vector{Float64}, up_h::Vector{Float64}, vp_h::Vector{Float64}, wp_h::Vector{Float64},
+        sup_h::Vector{Int32},
+    )::Int
+    return _upload_and_scatter_pc!(
+        sp.pc, backend, lev, gidx, tidx,
+        idcpu_h, px_h, py_h, pz_h, qp_h, up_h, vp_h, wp_h, sup_h,
+    )
 end

@@ -226,8 +226,13 @@ function extract_fac!(
         )
         bmf = center_B[lev + 1]
         AMReX.fill_boundary!(bmf, geometry(grid, lev))
+        host_bmf = bmf
+        if !AMReX.is_host_accessible(bmf)
+            host_bmf = AMReX.pinned_multifab(bmf)
+            AMReX.copy_mf_to_host!(host_bmf, bmf; nghost = -1, sync = true)
+        end
 
-        AMReX.each_fab(bmf) do _, vbx, arr
+        AMReX.each_fab(host_bmf) do _, vbx, arr
             rx, ry, rz = AMReX.bounds(vbx)
             @inbounds for idx in 1:npts
                 coupler.found_mask[idx] && continue
@@ -335,8 +340,19 @@ function apply_ionosphere_E_bc!(
     e_scl = coupler.e_scale
     is_f2d = grid.is_fake_2d
 
-    AMReX.each_fab(node_E) do mfi, vbx, arr
-        ns_arr = AMReX.iarray4(ns_mf, mfi)
+    e_host = AMReX.is_host_accessible(node_E)
+    ns_host = AMReX.is_host_accessible(ns_mf)
+    work_E = e_host ? node_E : AMReX.pinned_multifab(node_E; nghost = 0)
+    work_ns = ns_host ? ns_mf : AMReX.pinned_imultifab(ns_mf; nghost = 0)
+    if !e_host
+        AMReX.copy_mf_to_host!(work_E, node_E; nghost = 0, sync = true)
+    end
+    if !ns_host
+        AMReX.copy_mf_to_host!(work_ns, ns_mf; nghost = 0, sync = true)
+    end
+
+    AMReX.each_fab(work_E) do mfi, vbx, arr
+        ns_arr = AMReX.iarray4(work_ns, mfi)
         rx, ry, rz = AMReX.bounds(vbx)
         @inbounds for k in rz, j in ry, i in rx
             if Bit.is_body(ns_arr[i, j, k, 1])
@@ -351,6 +367,9 @@ function apply_ionosphere_E_bc!(
                 arr[i, j, k, 3] = e_scl * Float64(e_val[3])
             end
         end
+    end
+    if !e_host
+        AMReX.copy_mf_to_device!(node_E, work_E; nghost = 0, sync = true)
     end
     AMReX.fill_boundary!(node_E, geometry(grid, lev))
     return nothing

@@ -723,11 +723,218 @@ function _compare_values(key::String, gval, rval; rtol::Float64 = 1.0e-11, atol:
     end
 end
 
-@testset "LingXiaoPIC Stage 4.1 + 4.2 GPU Backend" begin
+function _fill_level_analytic!(mf::AMReX.JlMultiFab, plo, dx, off::Float64, is_f2d::Bool, fn)
+    hmf = AMReX.is_host_accessible(mf) ? mf : AMReX.pinned_multifab(mf; nghost = 0)
+    nc = Int(AMReX.n_comp(mf))
+    AMReX.each_fab(hmf; tiling = false) do _, vbx, arr
+        rx, ry, rz = AMReX.bounds(vbx)
+        @inbounds for k in rz, j in ry, i in rx
+            x = plo[1] + (i + off) * dx[1]
+            y = plo[2] + (j + off) * dx[2]
+            z = is_f2d ? 0.0 : plo[3] + (k + off) * dx[3]
+            val = fn(x, y, z)
+            for c in 1:nc
+                arr[i, j, k, c] = Float64(val[c])
+            end
+        end
+    end
+    if !AMReX.is_host_accessible(mf)
+        AMReX.copy_mf_to_device!(mf, hmf; nghost = 0, sync = true)
+    end
+    return nothing
+end
+
+function _run_stage43_parity_suite()
+    res = Dict{String, Any}()
+
+    # 1. Interpolation & VectorFieldInterpolant
+    g_interp = PICGrid(GridConfig(
+        n_cells = (8, 6, 1), prob_lo = (0.0, 0.0, 0.0), prob_hi = (4.0, 3.0, 1.0),
+        is_periodic = (true, true, true), max_grid_size = 4, n_ghost = 1,
+    ))
+    mf_B = LingXiaoPIC.allocate_cell_mf(g_interp, 0, 3, 1)
+    _fill_analytic!(g_interp, mf_B, 0.5, (x, y, z) -> (1.0 + 0.2 * x, -0.5 + 0.3 * y, 0.25))
+    axes2d, data2d = extract_level_grid_data(g_interp, mf_B; lev = 0, comp = 2)
+    itp = build_vector_field_interpolant(g_interp, mf_B; lev = 0)
+    res["interp_data"] = data2d
+    res["interp_axes_len"] = (length(axes2d[1]), length(axes2d[2]))
+    res["interp_eval"] = collect(itp(1.75, 1.25, 0.0))
+
+    # 2. Exosphere (ExosphereModel & AbstractNeutralModel kinematics)
+    us = NormalizedUnits()
+    exo_m = exosphere(
+        us; planet_radius = 0.25,
+        components = [NeutralComponent(profile = :exponential, n0 = 2.5, H = 5.0, T = 0.05)],
+    )
+    g_exo = PICGrid(GridConfig(
+        n_cells = (6, 6, 1), prob_lo = (-1.5, -1.5, 0.0), prob_hi = (1.5, 1.5, 1.0),
+        is_periodic = (false, false, true), max_grid_size = 6,
+    ))
+    neu_m = build_neutral_average(g_exo, exo_m)
+    res["exo_model_neu"] = _dump_mf(neu_m[1])
+
+    ng = LingXiaoPIC.Exosphere.CartesianNeutralGrid((-1.25, -1.25, -0.5), (0.5, 0.5, 1.0), (6, 6, 2))
+    g_neu = LingXiaoPIC.Exosphere.GriddedNeutralField(ng, 1; masses = [1.0], two_way = false)
+    g_neu.n .= 3.0
+    g_neu.T .= 0.1
+    g_neu.u .= Ref(LingXiaoPIC.SVector{3, Float64}(0.2, -0.1, 0.0))
+    neu_g = build_neutral_average(g_exo, g_neu)
+    nkin_g = build_neutral_kinematics(g_exo, g_neu)
+    res["exo_grid_neu"] = _dump_mf(neu_g[1])
+    res["exo_grid_nkin"] = _dump_mf(nkin_g[1])
+
+    # 3. Reactions set_source! (ChemistryReaction + ExosphereModel) & emission_shell_weights
+    g_rx = PICGrid(GridConfig(
+        n_cells = (8, 4, 1), prob_lo = (0.0, 0.0, 0.0), prob_hi = (4.0, 2.0, 1.0),
+        is_periodic = (true, true, true), max_grid_size = 4,
+    ))
+    sp_A = SpeciesConfig(name = "A+", charge = 1.0, mass = 2.0, ppc = (2, 2, 1), density = 2.0, u_bulk = (0.3, 0.0, 0.0), u_th = (0.02, 0.02, 0.02))
+    sp_B = SpeciesConfig(name = "B+", charge = 1.0, mass = 4.0, ppc = (1, 1, 1), density = 1.0e-3, u_th = (0.01, 0.01, 0.01))
+    hsim_rx = HybridSimulation(g_rx, [sp_A, sp_B]; solver_cfg = HybridSolverConfig(electron_temperature = 0.1, use_hall = false))
+    init_particles_maxwellian!(hsim_rx.species[1], g_rx; rng = MersenneTwister(4301), random_pos = false)
+    init_particles_maxwellian!(hsim_rx.species[2], g_rx; rng = MersenneTwister(4302), random_pos = false)
+    init_hybrid_fields!(hsim_rx; B_fn = (x, y, z) -> (0.0, 0.0, 1.0))
+    sum_all_species_moments!(hsim_rx)
+    rs = ReactionSet(
+        us, hsim_rx;
+        exosphere = exo_m,
+        chemistry = [ChemistryReaction(us; reactant = 1, product = 2, neutral = 1, k = 0.05)],
+        source_particles = SourceParticles(ppc = (2, 2, 1)),
+    )
+    set_source!(rs, hsim_rx, 0.05)
+    res["rx_node_source_1"] = _dump_mf(rs.node_source[1][1])
+    res["rx_node_source_2"] = _dump_mf(rs.node_source[2][1])
+    res["rx_node_loss_1"] = _dump_mf(rs.node_loss[1][1])
+    res["rx_node_loss_2"] = _dump_mf(rs.node_loss[2][1])
+
+    g_em = PICGrid(GridConfig(
+        n_cells = (12, 12, 1), prob_lo = (-3.0, -3.0, -0.25), prob_hi = (3.0, 3.0, 0.25),
+        is_periodic = (false, false, true), max_grid_size = 6,
+    ))
+    em = IonosphereEmission(
+        us; radius = 1.0, solar_dir = (1.0, 0.0, 0.0), noon = 1.0, night = 0.1,
+        ppc = 2, rates = [1.0, 1.0], temperatures = [0.05, 0.05],
+    )
+    res["rx_emission_w"] = _dump_mf(emission_shell_weights(g_em, em, (0.0, 0.0, 0.0))[1])
+
+    # 4. 3D Ionosphere Coupling (extract_fac!, update_ionosphere!, apply_ionosphere_E_bc!)
+    g_iono = PICGrid(GridConfig(
+        n_cells = (8, 8, 8), prob_lo = (-4.0, -4.0, -4.0), prob_hi = (4.0, 4.0, 4.0),
+        is_periodic = (false, false, false), max_grid_size = 8,
+        use_body = true, body_radius = 1.5, body_field_bc = BODY_IONOSPHERE,
+    ))
+    b_dip = IntrinsicBField(; dipole = DipoleB0((0.0, 0.0, 0.0), (0.0, 0.0, -2.0)))
+    bc_iono = FieldBCConfig(lo = (BC_OUTFLOW, BC_OUTFLOW, BC_OUTFLOW), hi = (BC_INFLOW, BC_OUTFLOW, BC_OUTFLOW), body_mode = BODY_IONOSPHERE)
+    pbc_iono = ParticleBCConfig(lo = (PBC_OUTFLOW, PBC_OUTFLOW, PBC_OUTFLOW), hi = (PBC_INFLOW, PBC_OUTFLOW, PBC_OUTFLOW), absorb_at_body = true)
+    sp_iono = SpeciesConfig(name = "i", charge = 1.0, mass = 1.0, ppc = (1, 1, 1), density = 1.0, u_th = (0.05, 0.05, 0.05))
+    _iono_mod = parentmodule(LingXiaoPIC.IonosphereSolver)
+    isolver = _iono_mod.IonosphereSolver(
+        _iono_mod.IonosphereConfig(;
+            n_theta_hem = 13, n_phi = 24,
+            conductance = _iono_mod.UniformConductance(5.0, 2.0),
+        );
+        r_iono = 0.75, dipole_moment = (0.0, 0.0, -2.0),
+    )
+    coupler = PICIonosphereCoupler(isolver; r_fac = 2.0, fac_scale = 1.0, e_scale = 1.0)
+    hsim_iono = HybridSimulation(
+        g_iono, [sp_iono];
+        solver_cfg = HybridSolverConfig(use_predictor_corrector = false, n_subcycle = 1),
+        field_bc = bc_iono, part_bc = pbc_iono,
+        intrinsic_field = b_dip, ionosphere = coupler,
+    )
+    init_particles_maxwellian!(hsim_iono.species[1], g_iono; rng = MersenneTwister(4303), random_pos = false)
+    init_hybrid_fields!(hsim_iono; B_fn = (x, y, z) -> begin
+        r2 = x * x + y * y + z * z + 1.0
+        (-0.05 * y / r2, 0.05 * x / r2, 0.02 * (x * z) / r2)
+    end)
+    update_ionosphere!(coupler, hsim_iono; force = true)
+    apply_ionosphere_E_bc!(hsim_iono.node_E[1], g_iono, 0, coupler; b0 = hsim_iono.b0)
+    res["iono_jr"] = copy(isolver.jr_outward)
+    res["iono_phi"] = copy(isolver.phi_pot)
+    res["iono_node_E"] = _dump_mf(hsim_iono.node_E[1])
+
+    # 5. Plotfile packing & diagnostics (VDF 1D/2D/par_perp, virtual satellite, power spectrum)
+    vars_pack = expand_plot_vars(["{all}", "{fluid}", "divB", "divE"], hsim_rx)
+    packed = LingXiaoPIC._pack_plot_multifabs(hsim_rx, vars_pack)
+    res["pack_mf"] = _dump_mf(packed[1])
+    ke1, cnt1 = LingXiaoPIC._species_kin_energy_and_count(hsim_rx.species[1], g_rx)
+    res["species_ke"] = ke1
+    res["species_cnt"] = cnt1
+
+    vdf1 = compute_vdf_1d(hsim_rx.species[1], g_rx; component = :vx, nbins = 16, vmin = -0.2, vmax = 0.8)
+    reg_box = BoxShape((0.5, 0.25, -1.0), (2.5, 1.5, 1.0))
+    vdf1_reg = compute_vdf_1d(hsim_rx.species[1], g_rx; component = :v, nbins = 12, region = reg_box)
+    vdf2 = compute_vdf_2d(hsim_rx.species[1], g_rx; comp1 = :vx, comp2 = :vy, nbins = (10, 10), range1 = (-0.2, 0.8), range2 = (-0.5, 0.5))
+    vdfpp = compute_vdf_par_perp(hsim_rx.species[1], g_rx, hsim_rx.node_B; nbins = (10, 8))
+    res["vdf1_cnt"] = vdf1[3]
+    res["vdf1_w"] = vdf1[4]
+    res["vdf1_reg_cnt"] = vdf1_reg[3]
+    res["vdf2_hist"] = vdf2[5]
+    res["vdfpp_hist"] = vdfpp[5]
+
+    sat = VirtualSatelliteTracker((1.35, 0.85, 0.0); name = "sat", dn = 1)
+    rec = sample_virtual_satellite!(sat, hsim_rx; force = true)
+    res["sat_B"] = collect(rec.B)
+    res["sat_rho"] = rec.rho
+    res["sat_P"] = collect(rec.P_diag)
+    res["spec_1d"] = compute_power_spectrum_1d(g_rx, hsim_rx.center_B[1]; comp = 3, axis = 1)[2]
+
+    # 6. TestParticleTracker (analytic isbits + grid + VectorFieldInterpolant)
+    tp_grid = PICGrid(GridConfig(
+        n_cells = (8, 8, 8), prob_lo = (-4.0, -4.0, -4.0), prob_hi = (4.0, 4.0, 4.0),
+        is_periodic = (true, true, true), max_grid_size = 4,
+    ))
+    tp_ana = TestParticleTracker(tp_grid; charge = 1.0, mass = 1.0, record_history = true)
+    pids_a = add_test_particles!(tp_ana, [(0.0, 0.2, 0.0)], [(0.4, 0.0, 0.1)])
+    dt_tp = 2π / (2.0 * 20.0)
+    for _ in 1:5
+        step_test_particles!(tp_ana, dt_tp; E_fn = (x, y, z, t) -> (0.0, 0.05, 0.0), B_fn = (x, y, z, t) -> (0.0, 0.0, 2.0))
+    end
+    st_a = last(tp_ana.trajectories[pids_a[1]])
+    res["tp_ana_pos"] = [st_a.x, st_a.y, st_a.z]
+    res["tp_ana_vel"] = [st_a.ux, st_a.uy, st_a.uz]
+    res["tp_ana_mu"] = st_a.mu
+
+    tp_itp = TestParticleTracker(g_interp; charge = 1.0, mass = 1.0, record_history = true)
+    pids_i = add_test_particles!(tp_itp, [(1.2, 1.1, 0.0)], [(0.2, -0.1, 0.05)])
+    for _ in 1:3
+        step_test_particles!(tp_itp, 0.05; B_fn = itp)
+    end
+    st_i = last(tp_itp.trajectories[pids_i[1]])
+    res["tp_itp_state"] = [st_i.x, st_i.y, st_i.ux, st_i.uy, st_i.uz]
+
+    # 7. Multi-level AMR sync_amr_fields!
+    patch_amr = BoxShape((0.25, 0.25, 0.0), (0.75, 0.75, 1.0))
+    g_amr = PICGrid(
+        GridConfig(
+            n_cells = (8, 8, 1), prob_lo = (0.0, 0.0, 0.0), prob_hi = (1.0, 1.0, 1.0),
+            is_periodic = (true, true, true), max_level = 1, ref_ratio = 2,
+        );
+        refine_shapes = AbstractGeoShape[patch_amr],
+    )
+    cB_amr = [LingXiaoPIC.allocate_cell_mf(g_amr, l, 3, 1) for l in 0:1]
+    nB_amr = [LingXiaoPIC.allocate_node_mf(g_amr, l, 3, 1) for l in 0:1]
+    nE_amr = [LingXiaoPIC.allocate_node_mf(g_amr, l, 3, 1) for l in 0:1]
+    for l in 0:1
+        plo_l = prob_lo(g_amr, l); dx_l = cell_size(g_amr, l)
+        _fill_level_analytic!(cB_amr[l + 1], plo_l, dx_l, 0.5, g_amr.is_fake_2d, (x, y, z) -> (1.0 + 0.1 * cos(2π * x), 0.2 * sin(2π * y), 0.5))
+        _fill_level_analytic!(nB_amr[l + 1], plo_l, dx_l, 0.0, g_amr.is_fake_2d, (x, y, z) -> (1.0 + 0.1 * cos(2π * x), 0.2 * sin(2π * y), 0.5))
+        _fill_level_analytic!(nE_amr[l + 1], plo_l, dx_l, 0.0, g_amr.is_fake_2d, (x, y, z) -> (0.01 * sin(2π * x), -0.02 * cos(2π * y), 0.0))
+    end
+    sync_amr_fields!(g_amr, cB_amr, nB_amr, nE_amr, FieldBCConfig())
+    res["amr_cB_0"] = _dump_mf(cB_amr[1])
+    res["amr_cB_1"] = _dump_mf(cB_amr[2])
+    res["amr_nE_1"] = _dump_mf(nE_amr[2])
+
+    return res
+end
+
+@testset "LingXiaoPIC Stage 4.1 + 4.2 + 4.3 GPU Backend" begin
     if haskey(ENV, "LINGXIAO_PIC_GPU_PARITY_OUT")
         res = Dict{String, Any}(
             "stage41" => _run_stage41_parity_suite(),
             "stage42" => _run_stage42_parity_suite(),
+            "stage43" => _run_stage43_parity_suite(),
         )
         open(ENV["LINGXIAO_PIC_GPU_PARITY_OUT"], "w") do io
             serialize(io, res)
@@ -761,9 +968,21 @@ end
                 end
             end
         end
+        if haskey(ref, "stage43")
+            got43 = _run_stage43_parity_suite()
+            @testset "Stage 4.3 Auxiliary Modules CPU/GPU Parity" begin
+                ref43 = ref["stage43"]
+                for k in sort!(collect(keys(ref43)))
+                    @testset "$k" begin
+                        _compare_values(k, got43[k], ref43[k]; rtol = 1.0e-11, atol = 1.0e-12)
+                    end
+                end
+            end
+        end
     else
         @test !isempty(_run_stage41_parity_suite())
         @test !isempty(_run_stage42_parity_suite())
+        @test !isempty(_run_stage43_parity_suite())
     end
 
     @testset "Stage 4.2 Implicit PIC Physics Invariants" begin
@@ -952,5 +1171,189 @@ end
         @test res_cxc.created == res_cxc.collided
         @test Int(AMReX.total_number_of_particles(sp_cx.pc)) == n_fast0 - res_cxc.collided
         @test Int(AMReX.total_number_of_particles(sp_cx_slow.pc)) == n_slow0 + res_cxc.collided
+    end
+
+function _gpu_particle_invariants(sp::PicParticles, grid::PICGrid)
+    mass_tot = 0.0
+    charge_tot = 0.0
+    px_tot = 0.0; py_tot = 0.0; pz_tot = 0.0
+    ke_tot = 0.0
+    inv_qom = sp.config.is_neutral ? 1.0 : (sp.mass / abs(sp.charge))
+    q_factor = sp.config.is_neutral ? 0.0 : Float64(sp.qom_sign)
+    positions = NTuple{3, Float64}[]
+    velocities = NTuple{3, Float64}[]
+    weights = Float64[]
+    LingXiaoPIC._collect_test_particles!(positions, velocities, weights, sp, grid, nothing, 1, typemax(Int))
+    @inbounds for p in eachindex(weights)
+        aq = abs(weights[p])
+        mp = aq * inv_qom
+        ux, uy, uz = velocities[p]
+        mass_tot += mp
+        charge_tot += q_factor * aq
+        px_tot += mp * ux
+        py_tot += mp * uy
+        pz_tot += mp * uz
+        ke_tot += 0.5 * mp * (ux * ux + uy * uy + uz * uz)
+    end
+    return (mass = mass_tot, charge = charge_tot, px = px_tot, py = py_tot, pz = pz_tot, ke = ke_tot)
+end
+
+    @testset "Stage 4.3 I/O, Split/Merge, Reactions, TestParticles & AMR GPU Physics" begin
+        # 1. I/O roundtrip (plotfile, IDL .out, LogWriter, save_checkpoint!/load_checkpoint!)
+        mktempdir() do tmpdir
+            g_io = PICGrid(GridConfig(
+                n_cells = (8, 4, 1), prob_lo = (0.0, 0.0, 0.0), prob_hi = (4.0, 2.0, 1.0),
+                is_periodic = (true, true, true), max_grid_size = 4,
+            ))
+            sp_io = SpeciesConfig(name = "ion", charge = 1.0, mass = 1.0, ppc = (2, 2, 1), density = 1.0, u_th = (0.05, 0.05, 0.05))
+            sim_io = HybridSimulation(g_io, [sp_io]; solver_cfg = HybridSolverConfig(electron_temperature = 0.01))
+            init_particles_maxwellian!(sim_io.species[1], g_io; rng = MersenneTwister(4310))
+            init_hybrid_fields!(sim_io; B_fn = (x, y, z) -> (1.0, 0.02 * cos(2π * x / 4.0), 0.0))
+            step_hybrid!(sim_io, 0.005)
+
+            plt_dir = joinpath(tmpdir, "plt_gpu")
+            write_sim_plotfile!(sim_io, plt_dir; vars = ["{fluid}"], include_particles = true)
+            @test isfile(joinpath(plt_dir, "Header"))
+            @test isdir(joinpath(plt_dir, "species_0_ion"))
+
+            out_file = joinpath(tmpdir, "hyb_gpu.out")
+            write_idl_out!(sim_io, out_file; vars = ["Bx", "By", "Bz", "Ex", "Ey", "Ez", "rhoS0"], real4 = true)
+            @test isfile(out_file) && filesize(out_file) > 500
+
+            log_path = joinpath(tmpdir, "sim.log")
+            lw = LogWriter(log_path; schedule = EventSchedule(; dn = 1))
+            @test write_sim_log!(lw, sim_io; force = true)
+            @test isfile(log_path) && countlines(log_path) >= 2
+
+            ckpt_dir = joinpath(tmpdir, "ckpt_gpu")
+            save_checkpoint!(sim_io, ckpt_dir)
+            eb_orig = calc_B_energy(g_io, sim_io.center_B)
+            np_orig = Int(AMReX.total_number_of_particles(sim_io.species[1].pc))
+
+            g_io2 = PICGrid(GridConfig(
+                n_cells = (8, 4, 1), prob_lo = (0.0, 0.0, 0.0), prob_hi = (4.0, 2.0, 1.0),
+                is_periodic = (true, true, true), max_grid_size = 4,
+            ))
+            sim_io2 = HybridSimulation(g_io2, [sp_io]; solver_cfg = HybridSolverConfig(electron_temperature = 0.01))
+            load_checkpoint!(sim_io2, ckpt_dir)
+            @test Int(AMReX.total_number_of_particles(sim_io2.species[1].pc)) == np_orig
+            @test isapprox(calc_B_energy(g_io2, sim_io2.center_B), eb_orig; rtol = 1.0e-12)
+        end
+
+        # 2. Split & Merge exact conservation (2D & 3D)
+        for is_3d in (false, true)
+            cfg_sm = GridConfig(
+                n_cells = is_3d ? (4, 4, 4) : (4, 4, 1),
+                prob_lo = (0.0, 0.0, 0.0), prob_hi = (1.0, 1.0, 1.0),
+                is_periodic = (true, true, true), max_grid_size = 4,
+            )
+            g_sm = PICGrid(cfg_sm)
+            sp_sm_cfg = SpeciesConfig(
+                name = "ions", charge = 1.0, mass = 2.0,
+                ppc = is_3d ? (2, 2, 2) : (4, 4, 1), density = 1.5,
+                u_bulk = (0.2, -0.1, 0.05), u_th = (0.15, 0.12, 0.1), quiet_start = false,
+            )
+            sp_sm = PicParticles(g_sm, sp_sm_cfg, 1)
+            n0 = init_particles_maxwellian!(sp_sm, g_sm; rng = MersenneTwister(4320 + Int(is_3d)), random_pos = true)
+            inv0 = _gpu_particle_invariants(sp_sm, g_sm)
+            n_sp = split_particles!(sp_sm, g_sm, SplitMergeConfig(enable_split = true, enable_merge = false, split_limit = 0.5); rng = MersenneTwister(4321))
+            @test n_sp == n0
+            @test Int(AMReX.total_number_of_particles(sp_sm.pc)) == 2 * n0
+            inv1 = _gpu_particle_invariants(sp_sm, g_sm)
+            @test isapprox(inv1.mass, inv0.mass; rtol = 1.0e-13)
+            @test isapprox(inv1.px, inv0.px; atol = 1.0e-12)
+            @test isapprox(inv1.py, inv0.py; atol = 1.0e-12)
+            @test isapprox(inv1.pz, inv0.pz; atol = 1.0e-12)
+            @test isapprox(inv1.ke, inv0.ke; rtol = 1.0e-12)
+
+            n_mg = merge_particles!(sp_sm, g_sm, SplitMergeConfig(enable_split = false, enable_merge = true, merge_limit = 1.0, n_part_combine = 6, n_part_new = 5); rng = MersenneTwister(4322))
+            @test n_mg > 0
+            @test Int(AMReX.total_number_of_particles(sp_sm.pc)) == 2 * n0 - n_mg
+            inv2 = _gpu_particle_invariants(sp_sm, g_sm)
+            @test isapprox(inv2.mass, inv0.mass; rtol = 1.0e-12)
+            @test isapprox(inv2.px, inv0.px; atol = 1.0e-11)
+            @test isapprox(inv2.py, inv0.py; atol = 1.0e-11)
+            @test isapprox(inv2.pz, inv0.pz; atol = 1.0e-11)
+            @test isapprox(inv2.ke, inv0.ke; rtol = 1.0e-11)
+        end
+
+        # 3. Reactions (ChemistryReaction + apply_reactions! + TwoWay GriddedNeutralField + IonosphereEmission)
+        us = NormalizedUnits()
+        g_rx2 = PICGrid(GridConfig(
+            n_cells = (4, 4, 4), prob_lo = (-2.0, -2.0, -2.0), prob_hi = (2.0, 2.0, 2.0),
+            is_periodic = (true, true, true), max_grid_size = 4,
+        ))
+        sp_h = SpeciesConfig(name = "H+", charge = 1.0, mass = 1.0, ppc = (2, 2, 2), density = 1.0, u_th = (0.05, 0.05, 0.05))
+        hsim_2w = HybridSimulation(g_rx2, [sp_h]; solver_cfg = HybridSolverConfig(electron_temperature = 0.2))
+        init_particles_maxwellian!(hsim_2w.species[1], g_rx2; rng = MersenneTwister(4330))
+        init_hybrid_fields!(hsim_2w; B_fn = (x, y, z) -> (0.0, 0.0, 1.0))
+
+        ng2 = LingXiaoPIC.Exosphere.CartesianNeutralGrid((-1.5, -1.5, -1.5), (1.0, 1.0, 1.0), (4, 4, 4))
+        g_neu2 = LingXiaoPIC.Exosphere.GriddedNeutralField(ng2, 1; masses = [1.0], two_way = true)
+        g_neu2.n .= 5.0; g_neu2.T .= 0.2; g_neu2.u .= Ref(LingXiaoPIC.SVector{3, Float64}(0.35, -0.15, 0.0))
+        rs_2w = ReactionSet(
+            us, hsim_2w; exosphere = g_neu2, component_species = [1],
+            photo_rates = [0.5], source_particles = SourceParticles(ppc = (1, 1, 1)), active_only = false,
+        )
+        np_r0 = Int(AMReX.total_number_of_particles(hsim_2w.species[1].pc))
+        apply_reactions!(hsim_2w, rs_2w, 0.01)
+        @test Int(AMReX.total_number_of_particles(hsim_2w.species[1].pc)) > np_r0
+        @test sum(g_neu2.sources.dn) < 0.0
+        @test sum(g_neu2.sources.dmom_x) < 0.0
+
+        # IonosphereEmission mass + charge neutrality in ExplicitPICSimulation
+        g_em2 = PICGrid(GridConfig(
+            n_cells = (16, 16, 1), prob_lo = (-3.0, -3.0, -0.2), prob_hi = (3.0, 3.0, 0.2),
+            is_periodic = (false, false, true), max_grid_size = 8,
+        ))
+        sp_emi = SpeciesConfig(name = "O+", charge = 1.0, mass = 16.0, ppc = (1, 1, 1), density = 1.0, u_th = (0.01, 0.01, 0.01))
+        sp_eme = SpeciesConfig(name = "e-", charge = -1.0, mass = 1.0, ppc = (1, 1, 1), density = 1.0, u_th = (0.05, 0.05, 0.05))
+        esim_em = ExplicitPICSimulation(g_em2, [sp_emi, sp_eme])
+        em2 = IonosphereEmission(
+            us; radius = 1.0, solar_dir = (1.0, 0.0, 0.0), noon = 1.0, night = 0.2,
+            ppc = 3, rates = [2.0, 2.0], temperatures = [0.05, 0.05],
+        )
+        dt_em = 0.05
+        cnt_em = emit_ionosphere_particles!(esim_em.species, g_em2, em2, dt_em)
+        @test cnt_em[1] > 0 && cnt_em[1] == cnt_em[2]
+        inv_ei = _gpu_particle_invariants(esim_em.species[1], g_em2)
+        inv_ee = _gpu_particle_invariants(esim_em.species[2], g_em2)
+        @test isapprox(inv_ei.mass, 2.0 * dt_em * 16.0; rtol = 1.0e-10)
+        @test isapprox(inv_ei.charge + inv_ee.charge, 0.0; atol = 1.0e-10)
+
+        # 4. TestParticleTracker init_test_particles_from_pic! & relativistic gyromotion
+        tp_rel = TestParticleTracker(g_rx2; charge = 1.0, mass = 1.0, relativistic = true, record_history = true)
+        pids_r = add_test_particles!(tp_rel, [(0.0, 0.0, 0.0)], [(0.8, 0.3, 0.2)])
+        gamma0 = sqrt(1.0 + 0.8^2 + 0.3^2 + 0.2^2)
+        for _ in 1:10
+            step_test_particles!(tp_rel, 0.05; B_fn = (x, y, z, t) -> (0.0, 0.0, 3.0))
+        end
+        st_r = last(tp_rel.trajectories[pids_r[1]])
+        gamma1 = sqrt(1.0 + st_r.ux^2 + st_r.uy^2 + st_r.uz^2)
+        @test isapprox(gamma1, gamma0; rtol = 1.0e-12)
+
+        tp_from_pic = TestParticleTracker(g_rx2; charge = 1.0, mass = 1.0, record_history = false)
+        ids_fp = init_test_particles_from_pic!(tp_from_pic, hsim_2w.species[1], g_rx2; stride = 4, max_particles = 16)
+        @test 1 <= length(ids_fp) <= 16
+        step_test_particles!(tp_from_pic, 0.01; node_E = hsim_2w.node_E, node_B = hsim_2w.node_B)
+        @test tp_from_pic.step == 1
+
+        # 5. AMR regrid_pic! & load_balance_pic!
+        patch2 = BoxShape((0.25, 0.25, 0.0), (0.75, 0.75, 1.0))
+        g_lb = PICGrid(
+            GridConfig(
+                n_cells = (8, 8, 1), prob_lo = (0.0, 0.0, 0.0), prob_hi = (1.0, 1.0, 1.0),
+                is_periodic = (true, true, true), max_grid_size = 4, max_level = 1, ref_ratio = 2,
+            );
+            refine_shapes = AbstractGeoShape[patch2],
+        )
+        sp_lb = SpeciesConfig(name = "i", charge = 1.0, mass = 1.0, ppc = (2, 2, 1), density = 1.0, u_th = (0.05, 0.05, 0.05))
+        hsim_lb = HybridSimulation(g_lb, [sp_lb]; solver_cfg = HybridSolverConfig(electron_temperature = 0.01))
+        init_particles_maxwellian!(hsim_lb.species[1], g_lb; rng = MersenneTwister(4340))
+        init_hybrid_fields!(hsim_lb; B_fn = (x, y, z) -> (0.0, 0.0, 1.0))
+        np_before_amr = Int(AMReX.total_number_of_particles(hsim_lb.species[1].pc))
+        regrid_pic!(hsim_lb; load_balance = true, particle_weight = 2.0, strategy = :knapsack)
+        @test Int(AMReX.total_number_of_particles(hsim_lb.species[1].pc)) == np_before_amr
+        @test isfinite(calc_B_energy(g_lb, hsim_lb.center_B))
     end
 end

@@ -122,6 +122,7 @@ function _pack_plot_multifabs(sim::AbstractSimulation, varnames::Vector{String})
     node_J = _sim_node_J(sim)
     out_mfs = Vector{AMReX.JlMultiFabAllocated}(undef, nlev)
 
+    _with_gpu_stream(grid; sync_on_exit = true) do
     for lev in 0:(nlev - 1)
         mf = allocate_cell_mf(grid, lev, nvar, 0; init_val = 0.0)
         cB = sim.center_B[lev + 1]
@@ -166,6 +167,16 @@ function _pack_plot_multifabs(sim::AbstractSimulation, varnames::Vector{String})
             end
         end
 
+    if grid.is_gpu
+        cMom_keys = Any[k for k in keys(cMom_cache)]
+        cMom_vals = Any[cMom_cache[k] for k in cMom_keys]
+        _gpu_pack_plot_multifab!(
+            mf, sim, lev, cB, cE, cJ, cDivB, cDivE,
+            sim isa HybridSimulation ? sim.center_Pe[lev + 1] : nothing,
+            sim.b0 !== nothing ? sim.b0.center_B0[lev + 1] : nothing,
+            cMom_keys, cMom_vals, varnames,
+        )
+    else
         AMReX.each_fab(mf) do mfi, vbx, arr_out
             arr_B = AMReX.array4(cB, mfi)
             arr_E = AMReX.array4(cE, mfi)
@@ -249,7 +260,9 @@ function _pack_plot_multifabs(sim::AbstractSimulation, varnames::Vector{String})
                 end
             end
         end
+    end
         out_mfs[lev + 1] = mf
+    end
     end
     return out_mfs
 end
@@ -655,6 +668,7 @@ function _calc_max_divE(sim::AbstractSimulation)::Float64
 end
 
 function _species_kin_energy_and_count(sp::PicParticles, grid::PICGrid)
+    grid.is_gpu && return _gpu_species_ke_and_count(sp, grid)
     ke_ref = Ref(0.0)
     npart_ref = Ref(0)
     inv_qom = sp.config.mass / abs(sp.config.charge == 0.0 ? 1.0 : sp.config.charge)

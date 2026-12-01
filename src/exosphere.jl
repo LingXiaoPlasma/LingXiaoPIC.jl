@@ -120,7 +120,8 @@ function build_neutral_average(grid::PICGrid, exo::ExosphereModel)
         dom = AMReX.domain(geometry(grid, lev))
         rxd, ryd, rzd = AMReX.bounds(dom)
         nhi = (last(rxd) + 1, last(ryd) + 1, last(rzd) + 1)
-        AMReX.each_fab(out[lev + 1]) do mfi, vbx, arr
+        fill_mf = grid.is_gpu ? AMReX.pinned_multifab(out[lev + 1]; nghost = 0) : out[lev + 1]
+        AMReX.each_fab(fill_mf) do mfi, vbx, arr
             rx, ry, rz = AMReX.bounds(vbx)
             for k in rz, j in ry, i in rx
                 idx = (i, j, k)
@@ -150,6 +151,9 @@ function build_neutral_average(grid::PICGrid, exo::ExosphereModel)
                 arr[i, j, k, 3nC + 1] = vpl / vbox
             end
         end
+        if grid.is_gpu
+            AMReX.copy_mf_to_device!(out[lev + 1], fill_mf; nghost = 0, sync = true)
+        end
         AMReX.fill_boundary!(out[lev + 1], geometry(grid, lev))
     end
     return out
@@ -164,7 +168,8 @@ function build_neutral_average(grid::PICGrid, exo::Exosphere.AbstractNeutralMode
     for lev in 0:(n_levels(grid) - 1)
         plo = prob_lo(grid, lev)
         dx = cell_size(grid, lev)
-        AMReX.each_fab(out[lev + 1]) do _, vbx, arr
+        fill_mf = grid.is_gpu ? AMReX.pinned_multifab(out[lev + 1]; nghost = 0) : out[lev + 1]
+        AMReX.each_fab(fill_mf) do _, vbx, arr
             rx, ry, rz = AMReX.bounds(vbx)
             @inbounds for k in rz, j in ry, i in rx
                 xn = plo[1] + i * dx[1]
@@ -188,6 +193,9 @@ function build_neutral_average(grid::PICGrid, exo::Exosphere.AbstractNeutralMode
                 arr[i, j, k, 3nC + 1] = frac
             end
         end
+        if grid.is_gpu
+            AMReX.copy_mf_to_device!(out[lev + 1], fill_mf; nghost = 0, sync = true)
+        end
         AMReX.fill_boundary!(out[lev + 1], geometry(grid, lev))
     end
     return out
@@ -205,7 +213,8 @@ function build_neutral_kinematics(grid::PICGrid, exo::Exosphere.AbstractNeutralM
     for lev in 0:(n_levels(grid) - 1)
         plo = prob_lo(grid, lev)
         dx = cell_size(grid, lev)
-        AMReX.each_fab(out[lev + 1]) do _, vbx, arr
+        fill_mf = grid.is_gpu ? AMReX.pinned_multifab(out[lev + 1]; nghost = 0) : out[lev + 1]
+        AMReX.each_fab(fill_mf) do _, vbx, arr
             rx, ry, rz = AMReX.bounds(vbx)
             @inbounds for k in rz, j in ry, i in rx
                 xn = plo[1] + i * dx[1]
@@ -221,6 +230,9 @@ function build_neutral_kinematics(grid::PICGrid, exo::Exosphere.AbstractNeutralM
                     arr[i, j, k, base + 4] = Float64(ns.T)
                 end
             end
+        end
+        if grid.is_gpu
+            AMReX.copy_mf_to_device!(out[lev + 1], fill_mf; nghost = 0, sync = true)
         end
         AMReX.fill_boundary!(out[lev + 1], geometry(grid, lev))
     end

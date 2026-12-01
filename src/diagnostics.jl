@@ -120,6 +120,7 @@ function compute_vdf_1d(
     )
     nbins >= 1 || throw(ArgumentError("compute_vdf_1d: nbins must be >= 1 (got $nbins)"))
     _validate_vdf_component(component)
+    grid.is_gpu && return _gpu_compute_vdf_1d(sp, grid, component, nbins, vmin, vmax, region, relativistic, normalize)
     nlev = n_levels(grid)
     is_fake_2d = grid.is_fake_2d
     has_reg = region !== nothing
@@ -222,6 +223,7 @@ function compute_vdf_2d(
     (nx >= 1 && ny >= 1) || throw(ArgumentError("compute_vdf_2d: nbins must be >= (1, 1) (got $nbins)"))
     _validate_vdf_component(comp1)
     _validate_vdf_component(comp2)
+    grid.is_gpu && return _gpu_compute_vdf_2d(sp, grid, comp1, comp2, nbins, range1, range2, region, relativistic, normalize)
     nlev = n_levels(grid)
     is_fake_2d = grid.is_fake_2d
     has_reg = region !== nothing
@@ -342,6 +344,7 @@ function compute_vdf_par_perp(
     )
     npar, nperp = nbins
     (npar >= 1 && nperp >= 1) || throw(ArgumentError("compute_vdf_par_perp: nbins must be >= (1, 1) (got $nbins)"))
+    grid.is_gpu && return _gpu_compute_vdf_par_perp(sp, grid, node_B, nbins, vpar_range, vperp_range, region, relativistic, normalize)
     nlev = n_levels(grid)
     is_fake_2d = grid.is_fake_2d
     has_reg = region !== nothing
@@ -570,35 +573,40 @@ function sample_virtual_satellite!(
         cs_mf = cs_all[lev + 1]
         local_found = false
 
-        AMReX.each_fab(B_mf) do mfi, vbx, B_arr
-            local_found && return
-            rx, ry, rz = AMReX.bounds(vbx)
-            if (ix in rx) && (iy in ry) && (is_fake_2d || (iz in rz))
-                st_arr = AMReX.iarray4(cs_mf, mfi)
-                @inbounds st = st_arr[ix, iy, iz, 1]
-                Bit.is_refined(st) && return
+        if grid.is_gpu
+            _gpu_sample_virtual_satellite!(buf, grid, B_mf, E_mf, M_mf, cs_mf, lev, x, y, z)
+            local_found = buf[1] > 0.0
+        else
+            AMReX.each_fab(B_mf) do mfi, vbx, B_arr
+                local_found && return
+                rx, ry, rz = AMReX.bounds(vbx)
+                if (ix in rx) && (iy in ry) && (is_fake_2d || (iz in rz))
+                    st_arr = AMReX.iarray4(cs_mf, mfi)
+                    @inbounds st = st_arr[ix, iy, iz, 1]
+                    Bit.is_refined(st) && return
 
-                E_arr = AMReX.array4(E_mf, mfi)
-                M_arr = AMReX.array4(M_mf, mfi)
-                (i0, j0, k0), _, w_cic = find_node_interpolation_cic(x, y, z, plo, inv_dx, is_fake_2d)
-                @inbounds begin
-                    bx, by, bz = interpolate_node_vector_cic(B_arr, i0, j0, k0, w_cic, is_fake_2d)
-                    ex, ey, ez = interpolate_node_vector_cic(E_arr, i0, j0, k0, w_cic, is_fake_2d)
-                    rho = _interp_node_scalar_cic(M_arr, i0, j0, k0, w_cic, is_fake_2d, iRho_)
-                    mx = _interp_node_scalar_cic(M_arr, i0, j0, k0, w_cic, is_fake_2d, iMx_)
-                    my = _interp_node_scalar_cic(M_arr, i0, j0, k0, w_cic, is_fake_2d, iMy_)
-                    mz = _interp_node_scalar_cic(M_arr, i0, j0, k0, w_cic, is_fake_2d, iMz_)
-                    pxx = _interp_node_scalar_cic(M_arr, i0, j0, k0, w_cic, is_fake_2d, iPxx_)
-                    pyy = _interp_node_scalar_cic(M_arr, i0, j0, k0, w_cic, is_fake_2d, iPyy_)
-                    pzz = _interp_node_scalar_cic(M_arr, i0, j0, k0, w_cic, is_fake_2d, iPzz_)
+                    E_arr = AMReX.array4(E_mf, mfi)
+                    M_arr = AMReX.array4(M_mf, mfi)
+                    (i0, j0, k0), _, w_cic = find_node_interpolation_cic(x, y, z, plo, inv_dx, is_fake_2d)
+                    @inbounds begin
+                        bx, by, bz = interpolate_node_vector_cic(B_arr, i0, j0, k0, w_cic, is_fake_2d)
+                        ex, ey, ez = interpolate_node_vector_cic(E_arr, i0, j0, k0, w_cic, is_fake_2d)
+                        rho = _interp_node_scalar_cic(M_arr, i0, j0, k0, w_cic, is_fake_2d, iRho_)
+                        mx = _interp_node_scalar_cic(M_arr, i0, j0, k0, w_cic, is_fake_2d, iMx_)
+                        my = _interp_node_scalar_cic(M_arr, i0, j0, k0, w_cic, is_fake_2d, iMy_)
+                        mz = _interp_node_scalar_cic(M_arr, i0, j0, k0, w_cic, is_fake_2d, iMz_)
+                        pxx = _interp_node_scalar_cic(M_arr, i0, j0, k0, w_cic, is_fake_2d, iPxx_)
+                        pyy = _interp_node_scalar_cic(M_arr, i0, j0, k0, w_cic, is_fake_2d, iPyy_)
+                        pzz = _interp_node_scalar_cic(M_arr, i0, j0, k0, w_cic, is_fake_2d, iPzz_)
+                    end
+                    buf[1] = 1.0
+                    buf[2] = bx; buf[3] = by; buf[4] = bz
+                    buf[5] = ex; buf[6] = ey; buf[7] = ez
+                    buf[8] = rho
+                    buf[9] = mx; buf[10] = my; buf[11] = mz
+                    buf[12] = pxx; buf[13] = pyy; buf[14] = pzz
+                    local_found = true
                 end
-                buf[1] = 1.0
-                buf[2] = bx; buf[3] = by; buf[4] = bz
-                buf[5] = ex; buf[6] = ey; buf[7] = ez
-                buf[8] = rho
-                buf[9] = mx; buf[10] = my; buf[11] = mz
-                buf[12] = pxx; buf[13] = pyy; buf[14] = pzz
-                local_found = true
             end
         end
 
@@ -719,14 +727,23 @@ function _extract_level_component_mpi(
     data = zeros(Float64, nx, ny, nz)
     counts = zeros(Float64, nx, ny, nz)
 
-    AMReX.each_fab(mf) do _, vbx, arr
+    src_mf = mf
+    src_comp = comp
+    if !AMReX.is_host_accessible(mf)
+        pinned = AMReX.pinned_multifab(mf; ncomp = 1, nghost = 0)
+        AMReX.copy_mf_to_host!(pinned, mf; scomp = comp - 1, dcomp = 0, ncomp = 1, nghost = 0, sync = true)
+        src_mf = pinned
+        src_comp = 1
+    end
+
+    AMReX.each_fab(src_mf) do _, vbx, arr
         rx, ry, rz = AMReX.bounds(vbx)
         @inbounds for k in rz, j in ry, i in rx
             ii = i - i_off + 1
             jj = j - j_off + 1
             kk = grid.is_fake_2d ? 1 : (k - k_off + 1)
             if (1 <= ii <= nx) && (1 <= jj <= ny) && (1 <= kk <= nz)
-                data[ii, jj, kk] += arr[i, j, grid.is_fake_2d ? 0 : k, comp]
+                data[ii, jj, kk] += arr[i, j, grid.is_fake_2d ? 0 : k, src_comp]
                 counts[ii, jj, kk] += 1.0
             end
         end
