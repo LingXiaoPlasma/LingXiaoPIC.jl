@@ -150,6 +150,7 @@ mutable struct ImplicitPICSimulation <: AbstractTimedObject
     gmres_ws::Union{Nothing, Krylov.GmresWorkspace{Float64, Float64, MPIDistVector}}
     bicgstab_ws::Union{Nothing, Krylov.BicgstabWorkspace{Float64, Float64, MPIDistVector}}
     divE_gmres_ws::Union{Nothing, Krylov.GmresWorkspace{Float64, Float64, MPIDistVector}}
+    divE_minres_ws::Union{Nothing, Krylov.MinresWorkspace{Float64, Float64, MPIDistVector}}
     cc_ws::Union{Nothing, CCImplicitWorkspace{Vector{Float64}, Matrix{Float64}}}
 
     # Diagnostics from most recent linear / nonlinear solve
@@ -233,7 +234,7 @@ function ImplicitPICSimulation(
         NTuple{4, Int}[],
         Float64[], Float64[], Float64[],
         Ref(1), fill(false, nlev), Ref(false), Ref(0.0),
-        nothing, nothing, nothing, nothing,
+        nothing, nothing, nothing, nothing, nothing,
         0, 0.0, 0, 0.0, 0.0, 0,
         ionosphere,
         TimerOutput("LingXiaoPIC Implicit-PIC")
@@ -2471,6 +2472,26 @@ function _solve_divE_mlmg!(sim::ImplicitPICSimulation)
     return nothing
 end
 
+function _divE_is_symmetric(grid::PICGrid, bc::FieldBCConfig, do_smooth::Bool)::Bool
+    do_smooth && return false
+    bmode = bc.body_mode != BODY_NONE ? bc.body_mode : grid.config.body_field_bc
+    if grid.config.use_body && bmode == BODY_IONOSPHERE
+        return false
+    end
+    max_d = grid.is_fake_2d ? 2 : 3
+    @inbounds for d in 1:max_d
+        if !grid.config.is_periodic[d]
+            blo = bc.lo[d]
+            bhi = bc.hi[d]
+            if blo == BC_FIXED || blo == BC_INFLOW || blo == BC_WAVE ||
+                    bhi == BC_FIXED || bhi == BC_INFLOW || bhi == BC_WAVE
+                return false
+            end
+        end
+    end
+    return true
+end
+
 function divE_cleaning!(sim::ImplicitPICSimulation, dt::Float64 = 0.0; active_only::Bool = false)
     grid = sim.grid
     grid.is_gpu && return _gpu_divE_cleaning!(sim, dt, active_only)
@@ -2512,11 +2533,7 @@ function divE_cleaning!(sim::ImplicitPICSimulation, dt::Float64 = 0.0; active_on
     end
 
     A_div = _DivELinearOp(sim, ncells, active_only)
-    ws_div = sim.divE_gmres_ws
-    if ws_div === nothing || length(ws_div.x) != ncells
-        ws_div = Krylov.GmresWorkspace(ncells, ncells, MPIDistVector)
-        sim.divE_gmres_ws = ws_div
-    end
+    is_sym = _divE_is_symmetric(grid, sim.field_bc, do_smooth)
 
     did_shift = false
     idx_ref = sim.dof_idx_ref
@@ -2597,8 +2614,29 @@ function divE_cleaning!(sim::ImplicitPICSimulation, dt::Float64 = 0.0; active_on
                 apply_node_E_bc!(grid, lev, sim.node_grad_phi[lev + 1], sim.field_bc; clamp_lev_boundary = (lev == 0))
             end
         else
-            Krylov.gmres!(ws_div, A_div, MPIDistVector(b_vec); atol = cfg.divE_tol, rtol = cfg.divE_tol, itmax = cfg.divE_max_iter)
-            phi_sol = ws_div.x
+            if is_sym
+                ws_min = sim.divE_minres_ws
+                if ws_min === nothing || length(ws_min.x) != ncells
+                    ws_min = Krylov.MinresWorkspace(ncells, ncells, MPIDistVector)
+                    sim.divE_minres_ws = ws_min
+                end
+                Krylov.minres!(
+                    ws_min, A_div, MPIDistVector(b_vec);
+                    atol = cfg.divE_tol, rtol = cfg.divE_tol, itmax = cfg.divE_max_iter,
+                )
+                phi_sol = ws_min.x
+            else
+                ws_div = sim.divE_gmres_ws
+                if ws_div === nothing || length(ws_div.x) != ncells
+                    ws_div = Krylov.GmresWorkspace(ncells, ncells, MPIDistVector)
+                    sim.divE_gmres_ws = ws_div
+                end
+                Krylov.gmres!(
+                    ws_div, A_div, MPIDistVector(b_vec);
+                    atol = cfg.divE_tol, rtol = cfg.divE_tol, itmax = cfg.divE_max_iter,
+                )
+                phi_sol = ws_div.x
+            end
 
             # Unpack phi_sol and compute nodal grad(phi)
             idx_ref[] = 1
@@ -3538,6 +3576,7 @@ function LingXiaoBase.reallocate_fields!(sim::ImplicitPICSimulation)
     sim.gmres_ws = nothing
     sim.bicgstab_ws = nothing
     sim.divE_gmres_ws = nothing
+    sim.divE_minres_ws = nothing
     sim.cc_ws = nothing
     return sim
 end

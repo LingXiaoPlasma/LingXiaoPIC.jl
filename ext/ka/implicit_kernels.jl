@@ -71,10 +71,33 @@ function _create_gpu_cc_ws(backend, ndof::Int, m_aa::Int, ::Type{MDV}) where {MD
     )
 end
 
+struct _GpuDivEEllCache{
+        VI32 <: AbstractVector{Int32},
+        MI32 <: AbstractMatrix{Int32},
+        GV <: AbstractVector{Float64},
+        GM <: AbstractMatrix{Float64},
+    }
+    cell_map::_GpuCellDofCache{VI32}
+    nbr::MI32
+    A_val::GM
+    x::GV
+    v0::GV
+    v1::GV
+    q::GV
+    w0::GV
+    w1::GV
+    part::GV
+    sc::GV
+    hsc::Vector{Float64}
+    nst::Int
+    n::Int
+end
+
 mutable struct _ImplicitGpuCache{
         GV <: AbstractVector{Float64},
         GM <: AbstractMatrix{Float64},
         VI32 <: AbstractVector{Int32},
+        MI32 <: AbstractMatrix{Int32},
         VB3 <: AbstractVector{SMatrix{3, 3, Float64, 9}},
         MDV,
     }
@@ -89,6 +112,9 @@ mutable struct _ImplicitGpuCache{
     gmres_ws::Union{Nothing, Krylov.GmresWorkspace{Float64, Float64, MDV}}
     bicgstab_ws::Union{Nothing, Krylov.BicgstabWorkspace{Float64, Float64, MDV}}
     divE_gmres_ws::Union{Nothing, Krylov.GmresWorkspace{Float64, Float64, MDV}}
+    divE_minres_ws::Union{Nothing, Krylov.MinresWorkspace{Float64, Float64, MDV}}
+    divE_ell_all::Union{Nothing, _GpuDivEEllCache{VI32, MI32, GV, GM}}
+    divE_ell_active::Union{Nothing, _GpuDivEEllCache{VI32, MI32, GV, GM}}
     cc_ws::Union{Nothing, _GpuCCWorkspace{GV, GM, MDV}}
 end
 
@@ -102,12 +128,13 @@ function _get_implicit_cache(sim::LP.ImplicitPICSimulation, backend)
     db0 = KA.zeros(backend, Float64, 0)
     invB0 = KA.allocate(backend, SMatrix{3, 3, Float64, 9}, 0)
     vi0 = KA.zeros(backend, Int32, 0)
+    mi0 = KA.zeros(backend, Int32, 0, 0)
     gm0 = KA.zeros(backend, Float64, 0, 0)
     MDV = AMReX.GenericMPIDistVector{Float64, typeof(b0)}
-    c = _ImplicitGpuCache{typeof(b0), typeof(gm0), typeof(vi0), typeof(invB0), MDV}(
+    c = _ImplicitGpuCache{typeof(b0), typeof(gm0), typeof(vi0), typeof(mi0), typeof(invB0), MDV}(
         nothing, nothing, nothing, nothing,
         b0, x0, db0, invB0,
-        nothing, nothing, nothing, nothing,
+        nothing, nothing, nothing, nothing, nothing, nothing, nothing,
     )
     _IMPLICIT_GPU_CACHE[sim] = c
     return c
@@ -2251,6 +2278,769 @@ function _gpu_solve_divE_mlmg!(sim::LP.ImplicitPICSimulation, backend)
     return nothing
 end
 
+@kernel function _fused_divE_matvec_kernel!(
+        y, @Const(d_phi), @Const(d_chi),
+        @Const(d_fab), @Const(d_i), @Const(d_j), @Const(d_k),
+        @Const(offset::Int), @Const(cnt::Int),
+        @Const(idx::Float64), @Const(idy::Float64), @Const(idz::Float64),
+        @Const(chi_floor::Float64), @Const(is_fake_2d::Bool),
+    )
+    m = @index(Global, Linear)
+    @inbounds if m <= cnt
+        f = Int(d_fab[m])
+        i = Int(d_i[m])
+        j = Int(d_j[m])
+        k = Int(d_k[m])
+        p = d_phi[f].arr
+        chi = d_chi[f].arr
+        if is_fake_2d
+            cx = 0.5 * idx
+            cy = 0.5 * idy
+            p_mm = p[i - 1, j - 1, 0, 1]
+            p_0m = p[i, j - 1, 0, 1]
+            p_pm = p[i + 1, j - 1, 0, 1]
+            p_m0 = p[i - 1, j, 0, 1]
+            p_00 = p[i, j, 0, 1]
+            p_p0 = p[i + 1, j, 0, 1]
+            p_mp = p[i - 1, j + 1, 0, 1]
+            p_0p = p[i, j + 1, 0, 1]
+            p_pp = p[i + 1, j + 1, 0, 1]
+            w00 = LP.fourPI * max(chi[i, j, 0, 1], chi_floor)
+            w10 = LP.fourPI * max(chi[i + 1, j, 0, 1], chi_floor)
+            w01 = LP.fourPI * max(chi[i, j + 1, 0, 1], chi_floor)
+            w11 = LP.fourPI * max(chi[i + 1, j + 1, 0, 1], chi_floor)
+
+            gx00 = w00 * cx * (p_00 + p_0m - p_m0 - p_mm)
+            gy00 = w00 * cy * (p_00 + p_m0 - p_0m - p_mm)
+            gx10 = w10 * cx * (p_p0 + p_pm - p_00 - p_0m)
+            gy10 = w10 * cy * (p_p0 + p_00 - p_pm - p_0m)
+            gx01 = w01 * cx * (p_0p + p_00 - p_mp - p_m0)
+            gy01 = w01 * cy * (p_0p + p_mp - p_00 - p_m0)
+            gx11 = w11 * cx * (p_pp + p_p0 - p_0p - p_00)
+            gy11 = w11 * cy * (p_pp + p_0p - p_p0 - p_00)
+
+            div_v = cx * (gx10 + gx11 - gx00 - gx01) + cy * (gy01 + gy11 - gy00 - gy10)
+            y[offset + m] = -div_v
+        else
+            cx = 0.25 * idx
+            cy = 0.25 * idy
+            cz = 0.25 * idz
+            div_v = 0.0
+            for dk in 0:1, dj in 0:1, di in 0:1
+                ni = i + di
+                nj = j + dj
+                nk = k + dk
+                w = LP.fourPI * max(chi[ni, nj, nk, 1], chi_floor)
+                p000 = p[ni - 1, nj - 1, nk - 1, 1]
+                p100 = p[ni, nj - 1, nk - 1, 1]
+                p010 = p[ni - 1, nj, nk - 1, 1]
+                p110 = p[ni, nj, nk - 1, 1]
+                p001 = p[ni - 1, nj - 1, nk, 1]
+                p101 = p[ni, nj - 1, nk, 1]
+                p011 = p[ni - 1, nj, nk, 1]
+                p111 = p[ni, nj, nk, 1]
+                gx = w * cx * ((p100 + p110 + p101 + p111) - (p000 + p010 + p001 + p011))
+                gy = w * cy * ((p010 + p110 + p011 + p111) - (p000 + p100 + p001 + p101))
+                gz = w * cz * ((p001 + p101 + p011 + p111) - (p000 + p100 + p010 + p110))
+                sx = di == 1 ? 1.0 : -1.0
+                sy = dj == 1 ? 1.0 : -1.0
+                sz = dk == 1 ? 1.0 : -1.0
+                div_v += cx * sx * gx + cy * sy * gy + cz * sz * gz
+            end
+            y[offset + m] = -div_v
+        end
+    end
+end
+
+function _divE_ell_eligible(grid::LP.PICGrid, bc::LP.FieldBCConfig, do_smooth::Bool)::Bool
+    do_smooth && return false
+    AMReX.parallel_nprocs() > 1 && return false
+    LP.n_levels(grid) == 1 || return false
+    grid.config.use_body && return false
+    max_d = grid.is_fake_2d ? 2 : 3
+    @inbounds for d in 1:max_d
+        grid.config.is_periodic[d] && continue
+        for b in (bc.lo[d], bc.hi[d])
+            ok = b == LP.BC_PERIODIC || b == LP.BC_OUTFLOW || b == LP.BC_ABSORB ||
+                b == LP.BC_VACUUM || b == LP.BC_SILVER_MULLER || b == LP.BC_CONDUCTING
+            ok || return false
+        end
+    end
+    return true
+end
+
+function _build_divE_ell_cache(
+        grid::LP.PICGrid, cell_map::_GpuCellDofCache, backend,
+    )
+    is_fake_2d = grid.is_fake_2d
+    is_per = grid.config.is_periodic
+    rx_d, ry_d, rz_d = grid.domain_bounds[1]
+    xlo, xhi = first(rx_d), last(rx_d)
+    ylo, yhi = first(ry_d), last(ry_d)
+    zlo, zhi = first(rz_d), last(rz_d)
+    nx = xhi - xlo + 1
+    ny = yhi - ylo + 1
+    nz = zhi - zlo + 1
+
+    lm = cell_map.levels[1]
+    n = lm.count
+    hi = Array(lm.d_i)
+    hj = Array(lm.d_j)
+    hk = Array(lm.d_k)
+    dof_of = Dict{NTuple{3, Int}, Int32}()
+    sizehint!(dof_of, n)
+    @inbounds for m in 1:n
+        dof_of[(Int(hi[m]), Int(hj[m]), Int(hk[m]))] = Int32(m)
+    end
+
+    nst = is_fake_2d ? 9 : 27
+    nbr_h = zeros(Int32, nst, n)
+    kr = is_fake_2d ? (0:0) : (-1:1)
+    @inbounds for m in 1:n
+        ci = Int(hi[m])
+        cj = Int(hj[m])
+        ck = Int(hk[m])
+        s = 0
+        for dk in kr, dj in -1:1, di in -1:1
+            s += 1
+            ni = ci + di
+            if ni < xlo
+                ni = is_per[1] ? (ni + nx) : xlo
+            elseif ni > xhi
+                ni = is_per[1] ? (ni - nx) : xhi
+            end
+            nj = cj + dj
+            if nj < ylo
+                nj = is_per[2] ? (nj + ny) : ylo
+            elseif nj > yhi
+                nj = is_per[2] ? (nj - ny) : yhi
+            end
+            nk = ck
+            if !is_fake_2d
+                nk = ck + dk
+                if nk < zlo
+                    nk = is_per[3] ? (nk + nz) : zlo
+                elseif nk > zhi
+                    nk = is_per[3] ? (nk - nz) : zhi
+                end
+            end
+            nbr_h[s, m] = get(dof_of, (ni, nj, nk), Int32(0))
+        end
+    end
+
+    nbr_d = KA.allocate(backend, Int32, nst, n)
+    n > 0 && copyto!(nbr_d, nbr_h)
+    nb = min(256, max(1, cld(n, 256)))
+    return _GpuDivEEllCache(
+        cell_map,
+        nbr_d,
+        KA.zeros(backend, Float64, nst, n),
+        KA.zeros(backend, Float64, n),
+        KA.zeros(backend, Float64, n),
+        KA.zeros(backend, Float64, n),
+        KA.zeros(backend, Float64, n),
+        KA.zeros(backend, Float64, n),
+        KA.zeros(backend, Float64, n),
+        KA.zeros(backend, Float64, nb),
+        KA.zeros(backend, Float64, 15),
+        Vector{Float64}(undef, 15),
+        nst,
+        n,
+    )
+end
+
+function _get_divE_ell_cache(
+        cache::_ImplicitGpuCache, grid::LP.PICGrid,
+        cell_map::_GpuCellDofCache, backend, active_only::Bool,
+    )
+    existing = active_only ? cache.divE_ell_active : cache.divE_ell_all
+    if existing !== nothing && existing.cell_map === cell_map
+        return existing
+    end
+    built = _build_divE_ell_cache(grid, cell_map, backend)
+    if active_only
+        cache.divE_ell_active = built
+    else
+        cache.divE_ell_all = built
+    end
+    return built
+end
+
+@kernel function _assemble_divE_ell_2d_kernel!(
+        A_val, @Const(d_chi),
+        @Const(d_fab), @Const(d_i), @Const(d_j),
+        @Const(cnt::Int), @Const(idx::Float64), @Const(idy::Float64),
+        @Const(chi_floor::Float64),
+        @Const(xlo::Int), @Const(xhi_n::Int), @Const(ylo::Int), @Const(yhi_n::Int),
+        @Const(pec_xlo::Bool), @Const(pec_xhi::Bool),
+        @Const(pec_ylo::Bool), @Const(pec_yhi::Bool),
+    )
+    m = @index(Global, Linear)
+    @inbounds if m <= cnt
+        f = Int(d_fab[m])
+        i = Int(d_i[m])
+        j = Int(d_j[m])
+        chi = d_chi[f].arr
+        cx2 = 0.25 * idx * idx
+        cy2 = 0.25 * idy * idy
+        for s in 1:9
+            A_val[s, m] = 0.0
+        end
+        for dj in 0:1, di in 0:1
+            ni = i + di
+            nj = j + dj
+            w = LP.fourPI * max(chi[ni, nj, 0, 1], chi_floor)
+            zero_gy = (pec_xlo && ni == xlo) || (pec_xhi && ni == xhi_n)
+            zero_gx = (pec_ylo && nj == ylo) || (pec_yhi && nj == yhi_n)
+            wx2 = zero_gx ? 0.0 : (w * cx2)
+            wy2 = zero_gy ? 0.0 : (w * cy2)
+            sx0 = di == 0 ? 1.0 : -1.0
+            sy0 = dj == 0 ? 1.0 : -1.0
+            for oy in 0:1, ox in 0:1
+                rx = di - 1 + ox
+                ry = dj - 1 + oy
+                s_idx = (rx + 1) + 3 * (ry + 1) + 1
+                sx1 = ox == 1 ? 1.0 : -1.0
+                sy1 = oy == 1 ? 1.0 : -1.0
+                A_val[s_idx, m] += wx2 * sx0 * sx1 + wy2 * sy0 * sy1
+            end
+        end
+    end
+end
+
+@kernel function _assemble_divE_ell_3d_kernel!(
+        A_val, @Const(d_chi),
+        @Const(d_fab), @Const(d_i), @Const(d_j), @Const(d_k),
+        @Const(cnt::Int),
+        @Const(idx::Float64), @Const(idy::Float64), @Const(idz::Float64),
+        @Const(chi_floor::Float64),
+        @Const(xlo::Int), @Const(xhi_n::Int),
+        @Const(ylo::Int), @Const(yhi_n::Int),
+        @Const(zlo::Int), @Const(zhi_n::Int),
+        @Const(pec_xlo::Bool), @Const(pec_xhi::Bool),
+        @Const(pec_ylo::Bool), @Const(pec_yhi::Bool),
+        @Const(pec_zlo::Bool), @Const(pec_zhi::Bool),
+    )
+    m = @index(Global, Linear)
+    @inbounds if m <= cnt
+        f = Int(d_fab[m])
+        i = Int(d_i[m])
+        j = Int(d_j[m])
+        k = Int(d_k[m])
+        chi = d_chi[f].arr
+        cx2 = 0.0625 * idx * idx
+        cy2 = 0.0625 * idy * idy
+        cz2 = 0.0625 * idz * idz
+        for s in 1:27
+            A_val[s, m] = 0.0
+        end
+        for dk in 0:1, dj in 0:1, di in 0:1
+            ni = i + di
+            nj = j + dj
+            nk = k + dk
+            w = LP.fourPI * max(chi[ni, nj, nk, 1], chi_floor)
+            on_x = (pec_xlo && ni == xlo) || (pec_xhi && ni == xhi_n)
+            on_y = (pec_ylo && nj == ylo) || (pec_yhi && nj == yhi_n)
+            on_z = (pec_zlo && nk == zlo) || (pec_zhi && nk == zhi_n)
+            wx2 = (on_y || on_z) ? 0.0 : (w * cx2)
+            wy2 = (on_x || on_z) ? 0.0 : (w * cy2)
+            wz2 = (on_x || on_y) ? 0.0 : (w * cz2)
+            sx0 = di == 0 ? 1.0 : -1.0
+            sy0 = dj == 0 ? 1.0 : -1.0
+            sz0 = dk == 0 ? 1.0 : -1.0
+            for oz in 0:1, oy in 0:1, ox in 0:1
+                rx = di - 1 + ox
+                ry = dj - 1 + oy
+                rz = dk - 1 + oz
+                s_idx = (rx + 1) + 3 * (ry + 1) + 9 * (rz + 1) + 1
+                sx1 = ox == 1 ? 1.0 : -1.0
+                sy1 = oy == 1 ? 1.0 : -1.0
+                sz1 = oz == 1 ? 1.0 : -1.0
+                A_val[s_idx, m] += wx2 * sx0 * sx1 + wy2 * sy0 * sy1 + wz2 * sz0 * sz1
+            end
+        end
+    end
+end
+
+@kernel function _ell_minres_singleblock_kernel!(
+        x, v_prev, v_curr, q_vec, w0, w1,
+        @Const(b), @Const(A_val), @Const(nbr),
+        @Const(nst::Int), @Const(n::Int), @Const(tol::Float64), @Const(itmax::Int),
+    )
+    tid = @index(Local, Linear)
+    bs = @uniform @groupsize()[1]
+    sh1 = @localmem Float64 256
+
+    ab = 0.0
+    i = tid
+    @inbounds while i <= n
+        bi = b[i]
+        x[i] = 0.0
+        v_prev[i] = 0.0
+        w0[i] = 0.0
+        w1[i] = 0.0
+        v_curr[i] = bi
+        ab += bi * bi
+        i += bs
+    end
+    @inbounds sh1[tid] = ab
+    @synchronize()
+    s = bs ÷ 2
+    while s > 0
+        if tid <= s
+            @inbounds sh1[tid] += sh1[tid + s]
+        end
+        @synchronize()
+        s ÷= 2
+    end
+    beta1 = sqrt(@inbounds sh1[1])
+    @synchronize()
+
+    phi_bar = beta1
+    tol_abs = tol + tol * beta1
+    if beta1 > 1.0e-300 && beta1 > tol_abs
+        inv_b1 = 1.0 / beta1
+        i = tid
+        @inbounds while i <= n
+            v_curr[i] *= inv_b1
+            i += bs
+        end
+        @synchronize()
+
+        beta_prev = 0.0
+        c0 = 1.0
+        s0 = 0.0
+        c1 = 1.0
+        s1 = 0.0
+
+        for _ in 1:itmax
+            acc_a = 0.0
+            m = tid
+            @inbounds while m <= n
+                acc = 0.0
+                for st in 1:nst
+                    col = Int(nbr[st, m])
+                    col > 0 && (acc += A_val[st, m] * v_curr[col])
+                end
+                q_vec[m] = acc
+                acc_a += v_curr[m] * acc
+                m += bs
+            end
+            @inbounds sh1[tid] = acc_a
+            @synchronize()
+            s = bs ÷ 2
+            while s > 0
+                if tid <= s
+                    @inbounds sh1[tid] += sh1[tid + s]
+                end
+                @synchronize()
+                s ÷= 2
+            end
+            alpha = @inbounds sh1[1]
+            @synchronize()
+
+            acc_b = 0.0
+            m = tid
+            @inbounds while m <= n
+                qi = q_vec[m] - alpha * v_curr[m] - beta_prev * v_prev[m]
+                q_vec[m] = qi
+                acc_b += qi * qi
+                m += bs
+            end
+            @inbounds sh1[tid] = acc_b
+            @synchronize()
+            s = bs ÷ 2
+            while s > 0
+                if tid <= s
+                    @inbounds sh1[tid] += sh1[tid + s]
+                end
+                @synchronize()
+                s ÷= 2
+            end
+            beta_next = sqrt(@inbounds sh1[1])
+            @synchronize()
+
+            eps_k = s0 * beta_prev
+            delta_bar = c0 * beta_prev
+            delta_k = c1 * delta_bar + s1 * alpha
+            gamma_bar = -s1 * delta_bar + c1 * alpha
+            gamma_k = hypot(gamma_bar, beta_next)
+            gamma_k <= 1.0e-300 && break
+
+            c2 = gamma_bar / gamma_k
+            s2 = beta_next / gamma_k
+            tau = c2 * phi_bar
+            phi_bar = -s2 * phi_bar
+            inv_gamma = 1.0 / gamma_k
+            inv_bn = beta_next > 1.0e-300 ? (1.0 / beta_next) : 0.0
+
+            m = tid
+            @inbounds while m <= n
+                vc = v_curr[m]
+                w0m = w0[m]
+                w1m = w1[m]
+                wn = (vc - delta_k * w1m - eps_k * w0m) * inv_gamma
+                x[m] += tau * wn
+                w0[m] = w1m
+                w1[m] = wn
+                v_prev[m] = vc
+                v_curr[m] = q_vec[m] * inv_bn
+                m += bs
+            end
+            @synchronize()
+
+            c0 = c1
+            s0 = s1
+            c1 = c2
+            s1 = s2
+            beta_prev = beta_next
+            (abs(phi_bar) <= tol_abs || beta_next <= 1.0e-15 * beta1) && break
+        end
+    end
+end
+
+@kernel function _mb_minres_init_kernel!(
+        x, v0, v1, w0, w1, part, @Const(b), @Const(n::Int),
+    )
+    tid = @index(Local, Linear)
+    gid = @index(Group, Linear)
+    bs = @uniform @groupsize()[1]
+    nb = @uniform @ndrange()[1] ÷ bs
+    sh = @localmem Float64 256
+    acc = 0.0
+    i = (gid - 1) * bs + tid
+    stride = nb * bs
+    @inbounds while i <= n
+        bi = b[i]
+        x[i] = 0.0
+        v0[i] = 0.0
+        w0[i] = 0.0
+        w1[i] = 0.0
+        v1[i] = bi
+        acc += bi * bi
+        i += stride
+    end
+    @inbounds sh[tid] = acc
+    @synchronize()
+    s = bs ÷ 2
+    while s > 0
+        if tid <= s
+            @inbounds sh[tid] += sh[tid + s]
+        end
+        @synchronize()
+        s ÷= 2
+    end
+    if tid == 1
+        @inbounds part[gid] = sh[1]
+    end
+end
+
+@kernel function _mb_minres_init_sc_kernel!(sc, @Const(part), @Const(nb::Int))
+    tid = @index(Local, Linear)
+    sh = @localmem Float64 256
+    acc = 0.0
+    i = tid
+    @inbounds while i <= nb
+        acc += part[i]
+        i += 256
+    end
+    @inbounds sh[tid] = acc
+    @synchronize()
+    s = 128
+    while s > 0
+        if tid <= s
+            @inbounds sh[tid] += sh[tid + s]
+        end
+        @synchronize()
+        s ÷= 2
+    end
+    if tid == 1
+        b1 = sqrt(sh[1])
+        @inbounds begin
+            sc[1] = 0.0
+            sc[2] = 0.0
+            sc[3] = 0.0
+            sc[4] = 1.0
+            sc[5] = 0.0
+            sc[6] = 1.0
+            sc[7] = 0.0
+            sc[8] = b1
+            sc[9] = 0.0
+            sc[10] = 0.0
+            sc[11] = 0.0
+            sc[12] = 0.0
+            sc[13] = 0.0
+            sc[14] = b1
+            sc[15] = 0.0
+        end
+    end
+end
+
+@kernel function _mb_minres_scale_v1_kernel!(v1, @Const(sc), @Const(n::Int))
+    i = @index(Global, Linear)
+    @inbounds if i <= n
+        b1 = sc[14]
+        b1 > 1.0e-300 && (v1[i] /= b1)
+    end
+end
+
+@kernel function _mb_minres_spmv_alpha_s1_kernel!(
+        q, part, @Const(A_val), @Const(nbr), @Const(v1), @Const(nst::Int), @Const(n::Int),
+    )
+    tid = @index(Local, Linear)
+    gid = @index(Group, Linear)
+    bs = @uniform @groupsize()[1]
+    nb = @uniform @ndrange()[1] ÷ bs
+    sh = @localmem Float64 256
+    acc_a = 0.0
+    m = (gid - 1) * bs + tid
+    stride = nb * bs
+    @inbounds while m <= n
+        acc = 0.0
+        for st in 1:nst
+            col = Int(nbr[st, m])
+            col > 0 && (acc += A_val[st, m] * v1[col])
+        end
+        q[m] = acc
+        acc_a += v1[m] * acc
+        m += stride
+    end
+    @inbounds sh[tid] = acc_a
+    @synchronize()
+    s = bs ÷ 2
+    while s > 0
+        if tid <= s
+            @inbounds sh[tid] += sh[tid + s]
+        end
+        @synchronize()
+        s ÷= 2
+    end
+    if tid == 1
+        @inbounds part[gid] = sh[1]
+    end
+end
+
+@kernel function _mb_minres_red_slot_kernel!(sc, @Const(slot::Int), @Const(part), @Const(nb::Int))
+    tid = @index(Local, Linear)
+    sh = @localmem Float64 256
+    acc = 0.0
+    i = tid
+    @inbounds while i <= nb
+        acc += part[i]
+        i += 256
+    end
+    @inbounds sh[tid] = acc
+    @synchronize()
+    s = 128
+    while s > 0
+        if tid <= s
+            @inbounds sh[tid] += sh[tid + s]
+        end
+        @synchronize()
+        s ÷= 2
+    end
+    if tid == 1
+        @inbounds sc[slot] = sh[1]
+    end
+end
+
+@kernel function _mb_minres_orth_beta_s1_kernel!(
+        q, part, @Const(v0), @Const(v1), @Const(sc), @Const(n::Int),
+    )
+    tid = @index(Local, Linear)
+    gid = @index(Group, Linear)
+    bs = @uniform @groupsize()[1]
+    nb = @uniform @ndrange()[1] ÷ bs
+    sh = @localmem Float64 256
+    @inbounds begin
+        bp = sc[1]
+        al = sc[2]
+    end
+    acc_b = 0.0
+    m = (gid - 1) * bs + tid
+    stride = nb * bs
+    @inbounds while m <= n
+        qi = q[m] - al * v1[m] - bp * v0[m]
+        q[m] = qi
+        acc_b += qi * qi
+        m += stride
+    end
+    @inbounds sh[tid] = acc_b
+    @synchronize()
+    s = bs ÷ 2
+    while s > 0
+        if tid <= s
+            @inbounds sh[tid] += sh[tid + s]
+        end
+        @synchronize()
+        s ÷= 2
+    end
+    if tid == 1
+        @inbounds part[gid] = sh[1]
+    end
+end
+
+@kernel function _mb_minres_qr_step_kernel!(sc, @Const(part), @Const(nb::Int), @Const(tol_abs::Float64))
+    tid = @index(Local, Linear)
+    sh = @localmem Float64 256
+    acc = 0.0
+    i = tid
+    @inbounds while i <= nb
+        acc += part[i]
+        i += 256
+    end
+    @inbounds sh[tid] = acc
+    @synchronize()
+    s = 128
+    while s > 0
+        if tid <= s
+            @inbounds sh[tid] += sh[tid + s]
+        end
+        @synchronize()
+        s ÷= 2
+    end
+    if tid == 1
+        @inbounds if sc[13] > 0.5
+            sc[15] = 0.0
+        else
+            bn = sqrt(sh[1])
+            bp = sc[1]
+            al = sc[2]
+            c0 = sc[4]
+            s0 = sc[5]
+            c1 = sc[6]
+            s1 = sc[7]
+            pb = sc[8]
+            eps_k = s0 * bp
+            dbar = c0 * bp
+            dk = c1 * dbar + s1 * al
+            gbar = -s1 * dbar + c1 * al
+            gk = hypot(gbar, bn)
+            if gk <= 1.0e-300
+                sc[13] = 1.0
+                sc[15] = 0.0
+            else
+                c2 = gbar / gk
+                s2 = bn / gk
+                tau = c2 * pb
+                pb_new = -s2 * pb
+                inv_g = 1.0 / gk
+                sc[1] = bn
+                sc[3] = bn > 1.0e-300 ? (1.0 / bn) : 0.0
+                sc[4] = c1
+                sc[5] = s1
+                sc[6] = c2
+                sc[7] = s2
+                sc[8] = pb_new
+                sc[9] = dk
+                sc[10] = eps_k
+                sc[11] = inv_g
+                sc[12] = tau
+                sc[15] = 1.0
+                if abs(pb_new) <= tol_abs || bn <= 1.0e-15 * sc[14]
+                    sc[13] = 1.0
+                end
+            end
+        end
+    end
+end
+
+@kernel function _mb_minres_update_xw_kernel!(x, v0, v1, w0, w1, @Const(q), @Const(sc), @Const(n::Int))
+    m = @index(Global, Linear)
+    @inbounds if m <= n && sc[15] > 0.5
+        dk = sc[9]
+        ek = sc[10]
+        inv_g = sc[11]
+        tau = sc[12]
+        inv_bn = sc[3]
+        vc = v1[m]
+        w0m = w0[m]
+        w1m = w1[m]
+        wn = (vc - dk * w1m - ek * w0m) * inv_g
+        x[m] += tau * wn
+        w0[m] = w1m
+        w1[m] = wn
+        v0[m] = vc
+        v1[m] = q[m] * inv_bn
+    end
+end
+
+function _solve_divE_ell_minres!(
+        ell::_GpuDivEEllCache, b_vec, grid::LP.PICGrid,
+        cell_map::_GpuCellDofCache, d_chi, bc::LP.FieldBCConfig,
+        chi_floor::Float64, tol::Float64, itmax::Int, backend,
+    )
+    n = ell.n
+    lm = cell_map.levels[1]
+    inv_dx = LP.inv_cell_size(grid, 0)
+    rx_d, ry_d, rz_d = grid.domain_bounds[1]
+    is_per = grid.config.is_periodic
+    pec_xlo = !is_per[1] && bc.lo[1] == LP.BC_CONDUCTING
+    pec_xhi = !is_per[1] && bc.hi[1] == LP.BC_CONDUCTING
+    pec_ylo = !is_per[2] && bc.lo[2] == LP.BC_CONDUCTING
+    pec_yhi = !is_per[2] && bc.hi[2] == LP.BC_CONDUCTING
+    pec_zlo = !is_per[3] && bc.lo[3] == LP.BC_CONDUCTING
+    pec_zhi = !is_per[3] && bc.hi[3] == LP.BC_CONDUCTING
+
+    if grid.is_fake_2d
+        _assemble_divE_ell_2d_kernel!(backend, 256)(
+            ell.A_val, d_chi.entries, lm.d_fab, lm.d_i, lm.d_j,
+            n, inv_dx[1], inv_dx[2], chi_floor,
+            first(rx_d), last(rx_d) + 1, first(ry_d), last(ry_d) + 1,
+            pec_xlo, pec_xhi, pec_ylo, pec_yhi; ndrange = n,
+        )
+    else
+        _assemble_divE_ell_3d_kernel!(backend, 256)(
+            ell.A_val, d_chi.entries, lm.d_fab, lm.d_i, lm.d_j, lm.d_k,
+            n, inv_dx[1], inv_dx[2], inv_dx[3], chi_floor,
+            first(rx_d), last(rx_d) + 1, first(ry_d), last(ry_d) + 1,
+            first(rz_d), last(rz_d) + 1,
+            pec_xlo, pec_xhi, pec_ylo, pec_yhi, pec_zlo, pec_zhi; ndrange = n,
+        )
+    end
+
+    if n <= 8192
+        _ell_minres_singleblock_kernel!(backend, 256)(
+            ell.x, ell.v0, ell.v1, ell.q, ell.w0, ell.w1,
+            b_vec, ell.A_val, ell.nbr, ell.nst, n, tol, itmax; ndrange = 256,
+        )
+        return ell.x
+    end
+
+    nb = length(ell.part)
+    _mb_minres_init_kernel!(backend, 256)(
+        ell.x, ell.v0, ell.v1, ell.w0, ell.w1, ell.part, b_vec, n; ndrange = nb * 256,
+    )
+    _mb_minres_init_sc_kernel!(backend, 256)(ell.sc, ell.part, nb; ndrange = 256)
+    copyto!(ell.hsc, ell.sc)
+    b1 = ell.hsc[14]
+    tol_abs = tol + tol * b1
+    if b1 <= 1.0e-300 || b1 <= tol_abs
+        return ell.x
+    end
+    _mb_minres_scale_v1_kernel!(backend, 256)(ell.v1, ell.sc, n; ndrange = n)
+
+    check_every = 8
+    for k in 1:itmax
+        _mb_minres_spmv_alpha_s1_kernel!(backend, 256)(
+            ell.q, ell.part, ell.A_val, ell.nbr, ell.v1, ell.nst, n; ndrange = nb * 256,
+        )
+        _mb_minres_red_slot_kernel!(backend, 256)(ell.sc, 2, ell.part, nb; ndrange = 256)
+        _mb_minres_orth_beta_s1_kernel!(backend, 256)(
+            ell.q, ell.part, ell.v0, ell.v1, ell.sc, n; ndrange = nb * 256,
+        )
+        _mb_minres_qr_step_kernel!(backend, 256)(ell.sc, ell.part, nb, tol_abs; ndrange = 256)
+        _mb_minres_update_xw_kernel!(backend, 256)(
+            ell.x, ell.v0, ell.v1, ell.w0, ell.w1, ell.q, ell.sc, n; ndrange = n,
+        )
+        if (k % check_every == 0) || (k == itmax)
+            copyto!(ell.hsc, ell.sc)
+            ell.hsc[13] > 0.5 && break
+        end
+    end
+    return ell.x
+end
+
 struct _GpuDivELinearOp{CM <: _GpuCellDofCache, B}
     sim::LP.ImplicitPICSimulation
     cell_map::CM
@@ -2273,10 +3063,10 @@ function LinearAlgebra.mul!(y::AbstractVector{Float64}, op::_GpuDivELinearOp, x:
     ydata = _vec_data(y)
     cell_map = op.cell_map
     backend = op.backend
+    use_fused = !do_smooth && !grid.config.use_body && all(grid.config.is_periodic)
 
     for lev in 0:(nlev - 1)
         phi_mf = sim.center_divE_in[lev + 1]
-        AMReX.set_val!(phi_mf, 0.0)
         lm = cell_map.levels[lev + 1]
         if lm.count > 0
             d_phi = _get_desc(phi_mf)
@@ -2287,32 +3077,51 @@ function LinearAlgebra.mul!(y::AbstractVector{Float64}, op::_GpuDivELinearOp, x:
         end
         LP.apply_pe_zero_gradient_bc!(grid, lev, phi_mf)
         inv_dx = LP.inv_cell_size(grid, lev)
-        gphi_mf = sim.node_grad_phi[lev + 1]
         chi_mf = sim.node_chi[lev + 1]
-        LP.grad_center_to_node!(phi_mf, gphi_mf, inv_dx; is_fake_2d = is_fake_2d)
-        LP.apply_node_E_bc!(grid, lev, gphi_mf, sim.field_bc; clamp_lev_boundary = (lev == 0))
 
-        d_g, fdims = _get_desc_and_fabdims(gphi_mf)
-        d_chi = _get_desc(chi_mf)
-        mx = Int(fdims[1]); my = Int(fdims[2]); mz = Int(fdims[3])
-        _launch_3d!(
-            _weight_grad_phi_kernel!, backend, mx, my, mz, d_g.n_fabs,
-            d_g, d_chi, chi_floor, mx, my, mz, d_g.n_fabs,
-        )
-
-        if do_smooth
-            LP.apply_ec_smooth!(gphi_mf, sim.smooth_scratch3[lev + 1], grid, lev, cfg.n_smooth_E, cfg.coef_smooth_E)
+        if use_fused
+            if lm.count > 0
+                d_phi = _get_desc(phi_mf)
+                d_chi = _get_desc(chi_mf)
+                _fused_divE_matvec_kernel!(backend, 256)(
+                    ydata, d_phi.entries, d_chi.entries,
+                    lm.d_fab, lm.d_i, lm.d_j, lm.d_k,
+                    lm.offset, lm.count, inv_dx[1], inv_dx[2], inv_dx[3],
+                    chi_floor, is_fake_2d; ndrange = lm.count,
+                )
+            end
+        else
+            gphi_mf = sim.node_grad_phi[lev + 1]
+            LP.grad_center_to_node!(phi_mf, gphi_mf, inv_dx; is_fake_2d = is_fake_2d)
             LP.apply_node_E_bc!(grid, lev, gphi_mf, sim.field_bc; clamp_lev_boundary = (lev == 0))
-        end
 
-        LP.div_node_to_center!(gphi_mf, sim.center_divE_out[lev + 1], inv_dx; is_fake_2d = is_fake_2d)
-
-        if lm.count > 0
-            d_out = _get_desc(sim.center_divE_out[lev + 1])
-            _pack_cell_mf_kernel!(backend, 256)(
-                ydata, d_out.entries, lm.d_fab, lm.d_i, lm.d_j, lm.d_k,
-                lm.offset, lm.count, -1.0; ndrange = lm.count,
+            d_g, fdims = _get_desc_and_fabdims(gphi_mf)
+            d_chi = _get_desc(chi_mf)
+            mx = Int(fdims[1])
+            my = Int(fdims[2])
+            mz = Int(fdims[3])
+            _launch_3d!(
+                _weight_grad_phi_kernel!, backend, mx, my, mz, d_g.n_fabs,
+                d_g, d_chi, chi_floor, mx, my, mz, d_g.n_fabs,
             )
+
+            if do_smooth
+                LP.apply_ec_smooth!(
+                    gphi_mf, sim.smooth_scratch3[lev + 1],
+                    grid, lev, cfg.n_smooth_E, cfg.coef_smooth_E,
+                )
+                LP.apply_node_E_bc!(grid, lev, gphi_mf, sim.field_bc; clamp_lev_boundary = (lev == 0))
+            end
+
+            LP.div_node_to_center!(gphi_mf, sim.center_divE_out[lev + 1], inv_dx; is_fake_2d = is_fake_2d)
+
+            if lm.count > 0
+                d_out = _get_desc(sim.center_divE_out[lev + 1])
+                _pack_cell_mf_kernel!(backend, 256)(
+                    ydata, d_out.entries, lm.d_fab, lm.d_i, lm.d_j, lm.d_k,
+                    lm.offset, lm.count, -1.0; ndrange = lm.count,
+                )
+            end
         end
     end
     return y
@@ -2344,12 +3153,9 @@ function LP._gpu_divE_cleaning!(sim::LP.ImplicitPICSimulation, dt::Float64, acti
         b_vec = cache.divE_b_vec
         MDV = AMReX.GenericMPIDistVector{Float64, typeof(b_vec)}
 
-        A_div = _GpuDivELinearOp(sim, cell_map, backend, ncells)
-        ws_div = cache.divE_gmres_ws
-        if ws_div === nothing || length(ws_div.x) != ncells
-            ws_div = Krylov.GmresWorkspace(ncells, ncells, MDV)
-            cache.divE_gmres_ws = ws_div
-        end
+        use_mlmg = (cfg.divE_solver === :mlmg && !active_only)
+        use_ell = !use_mlmg && _divE_ell_eligible(grid, sim.field_bc, do_smooth)
+        is_sym = !use_mlmg && !use_ell && LP._divE_is_symmetric(grid, sim.field_bc, do_smooth)
 
         did_shift = false
         for _ in 1:cfg.n_divE_iter
@@ -2370,8 +3176,11 @@ function LP._gpu_divE_cleaning!(sim::LP.ImplicitPICSimulation, dt::Float64, acti
                     LP.average_node_to_center!(sim.node_net_charge[lev + 1], cRhs; is_fake_2d = is_fake_2d)
                 end
 
-                d_r = _get_desc(cRhs); d_de = _get_desc(cDivE)
-                mx = Int(d_r.max_valid_dims[1]); my = Int(d_r.max_valid_dims[2]); mz = Int(d_r.max_valid_dims[3])
+                d_r = _get_desc(cRhs)
+                d_de = _get_desc(cDivE)
+                mx = Int(d_r.max_valid_dims[1])
+                my = Int(d_r.max_valid_dims[2])
+                mz = Int(d_r.max_valid_dims[3])
                 _launch_3d!(
                     _divE_rhs_kernel!, backend, mx, my, mz, d_r.n_fabs,
                     d_r, d_de, mx, my, mz, d_r.n_fabs,
@@ -2385,14 +3194,15 @@ function LP._gpu_divE_cleaning!(sim::LP.ImplicitPICSimulation, dt::Float64, acti
                 end
             end
 
-            use_mlmg = (cfg.divE_solver === :mlmg && !active_only)
             if (all(grid.config.is_periodic) && !active_only) || use_mlmg
                 b_mean = LP._mpi_sum(sum(b_vec)) / total_ncells
                 b_vec .-= b_mean
                 if use_mlmg
                     for lev in 0:(nlev - 1)
                         d_r = _get_desc(sim.center_divE_rhs[lev + 1])
-                        mx = Int(d_r.max_valid_dims[1]); my = Int(d_r.max_valid_dims[2]); mz = Int(d_r.max_valid_dims[3])
+                        mx = Int(d_r.max_valid_dims[1])
+                        my = Int(d_r.max_valid_dims[2])
+                        mz = Int(d_r.max_valid_dims[3])
                         _launch_3d!(
                             _sub_scalar_kernel!, backend, mx, my, mz, d_r.n_fabs,
                             d_r, b_mean, mx, my, mz, d_r.n_fabs,
@@ -2417,8 +3227,44 @@ function LP._gpu_divE_cleaning!(sim::LP.ImplicitPICSimulation, dt::Float64, acti
                     LP.apply_node_E_bc!(grid, lev, sim.node_grad_phi[lev + 1], sim.field_bc; clamp_lev_boundary = (lev == 0))
                 end
             else
-                Krylov.gmres!(ws_div, A_div, MDV(b_vec); atol = cfg.divE_tol, rtol = cfg.divE_tol, itmax = cfg.divE_max_iter)
-                phi_sol = ws_div.x.data
+                if use_ell
+                    ell = _get_divE_ell_cache(cache, grid, cell_map, backend, active_only)
+                    d_chi = _get_desc(sim.node_chi[1])
+                    phi_sol = _solve_divE_ell_minres!(
+                        ell, b_vec, grid, cell_map, d_chi, sim.field_bc,
+                        sim.chi_floor_ref[], cfg.divE_tol, cfg.divE_max_iter, backend,
+                    )
+                else
+                    for lev in 0:(nlev - 1)
+                        AMReX.set_val!(sim.center_divE_in[lev + 1], 0.0)
+                    end
+                    A_div = _GpuDivELinearOp(sim, cell_map, backend, ncells)
+                    if is_sym
+                        ws_min = cache.divE_minres_ws
+                        if ws_min === nothing || length(ws_min.x) != ncells
+                            ws_min = Krylov.MinresWorkspace(ncells, ncells, MDV)
+                            cache.divE_minres_ws = ws_min
+                        end
+                        Krylov.minres!(
+                            ws_min, A_div, MDV(b_vec);
+                            atol = cfg.divE_tol, rtol = cfg.divE_tol, itmax = cfg.divE_max_iter,
+                        )
+                        phi_sol = ws_min.x.data
+                    else
+                        mem = cfg.divE_max_iter > 25 ? min(20, cfg.divE_max_iter) : max(1, cfg.divE_max_iter)
+                        ws_div = cache.divE_gmres_ws
+                        if ws_div === nothing || length(ws_div.x) != ncells || length(ws_div.V) != mem
+                            ws_div = Krylov.GmresWorkspace(ncells, ncells, MDV; memory = mem)
+                            cache.divE_gmres_ws = ws_div
+                        end
+                        Krylov.gmres!(
+                            ws_div, A_div, MDV(b_vec);
+                            restart = (cfg.divE_max_iter > 25),
+                            atol = cfg.divE_tol, rtol = cfg.divE_tol, itmax = cfg.divE_max_iter,
+                        )
+                        phi_sol = ws_div.x.data
+                    end
+                end
                 for lev in 0:(nlev - 1)
                     phi_mf = sim.center_phi[lev + 1]
                     AMReX.set_val!(phi_mf, 0.0)
