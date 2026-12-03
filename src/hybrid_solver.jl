@@ -59,6 +59,12 @@ mutable struct HybridSimulation <: AbstractTimedObject
     time::Float64
     step::Int
     ionosphere::Any
+    inflow_cfg::Union{Nothing, InflowBCConfig}
+    disc_bc::Union{Nothing, DiscontinuityBC}
+    wave_bc::Union{Nothing, WaveBoundaryManager}
+    const has_inflow_injection::Bool
+    const bc_rng::MersenneTwister
+    const bc_rng_backup::MersenneTwister
     const timer::TimerOutput
 end
 
@@ -106,6 +112,16 @@ function _populate_regional_dissipation!(
     return nothing
 end
 
+function _make_bc_rng(bc_rng::Union{Nothing, AbstractRNG})::MersenneTwister
+    if bc_rng === nothing
+        return MersenneTwister(0x005f_bc10 + UInt64(AMReX.mpi_rank()))
+    elseif bc_rng isa MersenneTwister
+        return bc_rng
+    else
+        return MersenneTwister(rand(bc_rng, UInt64))
+    end
+end
+
 function HybridSimulation(
         grid::PICGrid,
         species_cfgs::Vector{SpeciesConfig};
@@ -115,6 +131,10 @@ function HybridSimulation(
         units::AbstractUnitSystem = NormalizedUnits(),
         intrinsic_field::Union{Nothing, AbstractMagneticField} = nothing,
         ionosphere = nothing,
+        inflow_cfg::Union{Nothing, InflowBCConfig} = nothing,
+        disc_bc = nothing,
+        wave_bc::Union{Nothing, WaveBoundaryManager} = nothing,
+        bc_rng::Union{Nothing, AbstractRNG} = nothing,
     )
     (1 <= solver_cfg.shape_order <= 3) || throw(
         ArgumentError("HybridSolverConfig: shape_order must be 1, 2, or 3 (got $(solver_cfg.shape_order))")
@@ -122,6 +142,14 @@ function HybridSimulation(
     grid.config.n_ghost >= solver_cfg.shape_order || throw(
         ArgumentError("GridConfig: n_ghost ($(grid.config.n_ghost)) must be >= shape_order ($(solver_cfg.shape_order))")
     )
+    disc_resolved = _resolve_disc_bc(units, disc_bc, grid, species_cfgs, solver_cfg, field_bc)
+    if disc_resolved !== nothing && !_has_inflow_field_bc(field_bc, grid.is_fake_2d) && !_has_inflow_pbc(part_bc, grid.is_fake_2d)
+        @warn "HybridSimulation: `disc_bc` was provided without any `BC_INFLOW` or `PBC_INFLOW` boundary face."
+    end
+    has_inflow_inj = (disc_resolved !== nothing || inflow_cfg !== nothing) && _has_inflow_pbc(part_bc, grid.is_fake_2d)
+    rng_main = _make_bc_rng(bc_rng)
+    rng_bak = copy(rng_main)
+
     nlev = n_levels(grid)
     nspec = length(species_cfgs)
     species = [PicParticles(grid, species_cfgs[s], s) for s in 1:nspec]
@@ -177,18 +205,24 @@ function HybridSimulation(
         node_plasma, node_plasma_prev,
         zeros(Float64, nspec), 0.0, 0.0, 0,
         ionosphere,
+        inflow_cfg, disc_resolved, wave_bc, has_inflow_inj, rng_main, rng_bak,
         TimerOutput("LingXiaoPIC Hybrid-PIC")
     )
 end
 
 @inline function _apply_sim_node_E_bc!(
-        sim::HybridSimulation, lev::Int, node_E::AMReX.JlMultiFab; clamp_lev_boundary::Bool = true,
+        sim::HybridSimulation, lev::Int, node_E::AMReX.JlMultiFab;
+        time::Float64 = sim.time, clamp_lev_boundary::Bool = true,
     )
     if sim.ionosphere === nothing
-        apply_node_E_bc!(sim.grid, lev, node_E, sim.field_bc; clamp_lev_boundary = clamp_lev_boundary)
+        _apply_node_E_bc_no_iono!(
+            sim.grid, lev, node_E, sim.field_bc, time, sim.wave_bc, sim.disc_bc,
+            clamp_lev_boundary, false,
+        )
     else
         apply_node_E_bc!(
             sim.grid, lev, node_E, sim.field_bc;
+            time = time, wave_bc = sim.wave_bc, disc_bc = sim.disc_bc,
             clamp_lev_boundary = clamp_lev_boundary, ionosphere = sim.ionosphere, b0 = sim.b0,
         )
     end
@@ -277,10 +311,18 @@ moments, seed `node_plasma_prev`, and assemble initial Ohm's law electric field 
 """
 function init_hybrid_fields!(
         sim::HybridSimulation;
-        B_fn::FB,
-        E_fn::FE = nothing
+        B_fn::FB = nothing,
+        E_fn::FE = nothing,
     ) where {FB, FE}
-    sim.grid.is_gpu && return _gpu_init_hybrid_fields!(sim, B_fn, E_fn)
+    b_init = if B_fn !== nothing
+        B_fn
+    elseif sim.disc_bc !== nothing
+        b1 = sim.disc_bc.b1
+        (x, y, z) -> b1
+    else
+        throw(ArgumentError("init_hybrid_fields!: provide `B_fn` or configure `disc_bc` on HybridSimulation"))
+    end
+    sim.grid.is_gpu && return _gpu_init_hybrid_fields!(sim, b_init, E_fn)
     grid = sim.grid
     nlev = n_levels(grid)
 
@@ -295,15 +337,15 @@ function init_hybrid_fields!(
                 xc = plo[1] + (i + 0.5) * dx[1]
                 yc = plo[2] + (j + 0.5) * dx[2]
                 zc = grid.is_fake_2d ? 0.0 : (plo[3] + (k + 0.5) * dx[3])
-                bx, by, bz = B_fn(xc, yc, zc)
+                bx, by, bz = b_init(xc, yc, zc)
                 arr[i, j, k, 1] = bx
                 arr[i, j, k, 2] = by
                 arr[i, j, k, 3] = bz
             end
         end
-        apply_center_B_bc!(grid, lev, cB, sim.field_bc)
+        _apply_sim_center_B_bc!(sim, lev, cB; time = sim.time)
         average_center_to_node!(cB, sim.node_B[lev + 1]; is_fake_2d = grid.is_fake_2d)
-        _apply_sim_node_B_bc!(sim, lev, sim.node_B[lev + 1])
+        _apply_sim_node_B_bc!(sim, lev, sim.node_B[lev + 1]; time = sim.time)
     end
 
     # Deposit initial particle moments and seed previous-step moments
@@ -333,9 +375,9 @@ function init_hybrid_fields!(
                     arr[i, j, k, 3] = ez
                 end
             end
-            _apply_sim_node_E_bc!(sim, lev, nE)
+            _apply_sim_node_E_bc!(sim, lev, nE; time = sim.time)
         else
-            assemble_ohm_E!(sim, sim.center_B[lev + 1], sim.node_E[lev + 1], lev, 0.0, true)
+            assemble_ohm_E!(sim, sim.center_B[lev + 1], sim.node_E[lev + 1], lev, 0.0, true; time = sim.time)
         end
     end
     return nothing
@@ -509,14 +551,14 @@ function compute_ambipolar_E!(sim::HybridSimulation)
             end
         end
 
-        apply_node_E_bc!(grid, lev, nE_ambi, sim.field_bc)
+        _apply_ambipolar_E_bc!(grid, lev, nE_ambi, sim.field_bc)
     end
     return nothing
 end
 
 """
     assemble_ohm_E!(sim::HybridSimulation, B_in::AMReX.JlMultiFab, E_out::AMReX.JlMultiFab,
-                    lev::Int, hstep::Float64, include_ambi::Bool=true)
+                    lev::Int, hstep::Float64, include_ambi::Bool=true; time=sim.time)
 
 Evaluate the Generalized Ohm's Law at node centers:
 `E = -u_i × B + (J × B) / rho_eff - grad(Pe) / rho_eff + eta * J + E_upwind - (eta_h / 4π) * curl(∇²B)`
@@ -524,9 +566,10 @@ matching `Pic::assemble_ohm_E` in `PicHybrid.cpp`.
 """
 function assemble_ohm_E!(
         sim::HybridSimulation, B_in::AMReX.JlMultiFab, E_out::AMReX.JlMultiFab,
-        lev::Int, hstep::Float64, include_ambi::Bool = true
+        lev::Int, hstep::Float64, include_ambi::Bool = true;
+        time::Float64 = sim.time,
     )
-    sim.grid.is_gpu && return _gpu_assemble_ohm_E!(sim, B_in, E_out, lev, hstep, include_ambi)
+    sim.grid.is_gpu && return _gpu_assemble_ohm_E!(sim, B_in, E_out, lev, hstep, include_ambi, time)
     grid = sim.grid
     cfg = sim.solver_cfg
     geom = geometry(grid, lev)
@@ -543,7 +586,7 @@ function assemble_ohm_E!(
     # 2. Node-centered B = average_center_to_node(B_in)
     nB = sim.node_B_stage[lev + 1]
     average_center_to_node!(B_in, nB; is_fake_2d = is_fake_2d)
-    _apply_sim_node_B_bc!(sim, lev, nB)
+    _apply_sim_node_B_bc!(sim, lev, nB; time = time)
     # Lorentz-force terms (u x B, J x B) use the total field B1 + B0
     if sim.b0 !== nothing
         AMReX.plus!(nB, sim.b0.node_B0[lev + 1], 0, 0, 3, Int(AMReX.n_grow(nB)))
@@ -768,7 +811,7 @@ function assemble_ohm_E!(
         end
     end
 
-    _apply_sim_node_E_bc!(sim, lev, E_out)
+    _apply_sim_node_E_bc!(sim, lev, E_out; time = time)
     return nothing
 end
 
@@ -786,7 +829,10 @@ function faraday_stage_rhs!(
     grid = sim.grid
     nlev = n_levels(grid)
     for lev in 0:(nlev - 1)
-        assemble_ohm_E!(sim, B_in[lev + 1], sim.node_E_stage[lev + 1], lev, hstep, include_ambi)
+        assemble_ohm_E!(
+            sim, B_in[lev + 1], sim.node_E_stage[lev + 1], lev, hstep, include_ambi;
+            time = t_abs,
+        )
         if boundary_pin_cb !== nothing
             boundary_pin_cb(sim, sim.node_E_stage[lev + 1], lev, t_abs, :E)
         end
@@ -832,7 +878,7 @@ function update_B_hybrid!(sim::HybridSimulation, dt::Float64; boundary_pin_cb::F
     ambi_in_stages = cfg.electron_temperature > 0.0 || cfg.use_electron_pressure_eq
 
     for lev in 0:(nlev - 1)
-        apply_center_B_bc!(grid, lev, sim.center_B[lev + 1], sim.field_bc; time = sim.time)
+        _apply_sim_center_B_bc!(sim, lev, sim.center_B[lev + 1]; time = sim.time)
         if boundary_pin_cb !== nothing
             boundary_pin_cb(sim, sim.center_B[lev + 1], lev, sim.time, :B)
         end
@@ -866,7 +912,7 @@ function update_B_hybrid!(sim::HybridSimulation, dt::Float64; boundary_pin_cb::F
                         -c_stage[s] * sub_dt, sim.k_stages[lev + 1][s], 0,
                         0, 3, 0
                     )
-                    apply_center_B_bc!(grid, lev, sim.center_B_stage[lev + 1], sim.field_bc; time = t_st)
+                    _apply_sim_center_B_bc!(sim, lev, sim.center_B_stage[lev + 1]; time = t_st)
                     if boundary_pin_cb !== nothing
                         boundary_pin_cb(sim, sim.center_B_stage[lev + 1], lev, t_st, :B)
                     end
@@ -888,7 +934,7 @@ function update_B_hybrid!(sim::HybridSimulation, dt::Float64; boundary_pin_cb::F
                 AMReX.saxpy!(cB, dt_third, ks[2], 0, 0, 3, 0)
                 AMReX.saxpy!(cB, dt_third, ks[3], 0, 0, 3, 0)
                 AMReX.saxpy!(cB, dt_sixth, ks[4], 0, 0, 3, 0)
-                apply_center_B_bc!(grid, lev, cB, sim.field_bc; time = t_end)
+                _apply_sim_center_B_bc!(sim, lev, cB; time = t_end)
                 if boundary_pin_cb !== nothing
                     boundary_pin_cb(sim, cB, lev, t_end, :B)
                 end
@@ -911,7 +957,7 @@ function update_B_hybrid!(sim::HybridSimulation, dt::Float64; boundary_pin_cb::F
                     -sub_dt, sim.k_stages[lev + 1][1], 0,
                     0, 3, 0
                 )
-                apply_center_B_bc!(grid, lev, sim.center_B_stage[lev + 1], sim.field_bc; time = (t_sub + sub_dt))
+                _apply_sim_center_B_bc!(sim, lev, sim.center_B_stage[lev + 1]; time = (t_sub + sub_dt))
                 if boundary_pin_cb !== nothing
                     boundary_pin_cb(sim, sim.center_B_stage[lev + 1], lev, t_sub + sub_dt, :B)
                 end
@@ -930,7 +976,7 @@ function update_B_hybrid!(sim::HybridSimulation, dt::Float64; boundary_pin_cb::F
                     0, 3, 0
                 )
                 AMReX.saxpy!(sim.center_B_stage[lev + 1], -0.25 * sub_dt, sim.k_stages[lev + 1][2], 0, 0, 3, 0)
-                apply_center_B_bc!(grid, lev, sim.center_B_stage[lev + 1], sim.field_bc; time = (t_sub + 0.5 * sub_dt))
+                _apply_sim_center_B_bc!(sim, lev, sim.center_B_stage[lev + 1]; time = (t_sub + 0.5 * sub_dt))
                 if boundary_pin_cb !== nothing
                     boundary_pin_cb(sim, sim.center_B_stage[lev + 1], lev, t_sub + 0.5 * sub_dt, :B)
                 end
@@ -949,7 +995,7 @@ function update_B_hybrid!(sim::HybridSimulation, dt::Float64; boundary_pin_cb::F
                     0, 3, 0
                 )
                 AMReX.saxpy!(sim.center_B[lev + 1], (-2.0 / 3.0) * sub_dt, sim.k_stages[lev + 1][3], 0, 0, 3, 0)
-                apply_center_B_bc!(grid, lev, sim.center_B[lev + 1], sim.field_bc; time = (t_sub + sub_dt))
+                _apply_sim_center_B_bc!(sim, lev, sim.center_B[lev + 1]; time = (t_sub + sub_dt))
                 if boundary_pin_cb !== nothing
                     boundary_pin_cb(sim, sim.center_B[lev + 1], lev, t_sub + sub_dt, :B)
                 end
@@ -957,12 +1003,13 @@ function update_B_hybrid!(sim::HybridSimulation, dt::Float64; boundary_pin_cb::F
         end
     end
 
+    t_final = sim.time + dt
     # Optional hyperbolic div(B) cleaning (Dedner auxiliary scalar phi_B)
     if cfg.use_hyperbolic_divB_cleaning
-        solve_hyp_divB!(sim, dt)
+        solve_hyp_divB!(sim, dt; time = t_final)
         if boundary_pin_cb !== nothing
             for lev in 0:(nlev - 1)
-                boundary_pin_cb(sim, sim.center_B[lev + 1], lev, sim.time + dt, :B)
+                boundary_pin_cb(sim, sim.center_B[lev + 1], lev, t_final, :B)
             end
         end
     end
@@ -970,10 +1017,10 @@ function update_B_hybrid!(sim::HybridSimulation, dt::Float64; boundary_pin_cb::F
     # Sync node_B and assemble E^{n+1}
     for lev in 0:(nlev - 1)
         average_center_to_node!(sim.center_B[lev + 1], sim.node_B[lev + 1]; is_fake_2d = grid.is_fake_2d)
-        _apply_sim_node_B_bc!(sim, lev, sim.node_B[lev + 1])
-        assemble_ohm_E!(sim, sim.center_B[lev + 1], sim.node_E[lev + 1], lev, 1.0, true)
+        _apply_sim_node_B_bc!(sim, lev, sim.node_B[lev + 1]; time = t_final)
+        assemble_ohm_E!(sim, sim.center_B[lev + 1], sim.node_E[lev + 1], lev, 1.0, true; time = t_final)
         if boundary_pin_cb !== nothing
-            boundary_pin_cb(sim, sim.node_E[lev + 1], lev, sim.time + dt, :E)
+            boundary_pin_cb(sim, sim.node_E[lev + 1], lev, t_final, :E)
         end
 
         if cfg.smooth_E && cfg.n_smooth_E > 0
@@ -984,9 +1031,9 @@ function update_B_hybrid!(sim::HybridSimulation, dt::Float64; boundary_pin_cb::F
                     di = (ic % 2 + 1), coef = 0.5, is_fake_2d = grid.is_fake_2d, ndim = grid.ndim
                 )
             end
-            _apply_sim_node_E_bc!(sim, lev, sim.node_E[lev + 1])
+            _apply_sim_node_E_bc!(sim, lev, sim.node_E[lev + 1]; time = t_final)
             if boundary_pin_cb !== nothing
-                boundary_pin_cb(sim, sim.node_E[lev + 1], lev, sim.time + dt, :E)
+                boundary_pin_cb(sim, sim.node_E[lev + 1], lev, t_final, :E)
             end
         end
     end
@@ -1009,6 +1056,7 @@ function step_hybrid!(sim::HybridSimulation, dt::Float64; boundary_pin_cb::F = n
         grid = sim.grid
         cfg = sim.solver_cfg
         nlev = n_levels(grid)
+        t_mid = sim.time + 0.5 * dt
         if sim.ionosphere !== nothing
             update_ionosphere!(sim.ionosphere, sim)
         end
@@ -1022,6 +1070,9 @@ function step_hybrid!(sim::HybridSimulation, dt::Float64; boundary_pin_cb::F = n
                         sp, grid, sim.node_E, lorentz_node_B(sim), dt;
                         push_stage = 0, pbc = sim.part_bc, shape_order = cfg.shape_order
                     )
+                end
+                if sim.has_inflow_injection
+                    _inject_sim_inflow_particles!(sim, dt, t_mid)
                 end
             end
 
@@ -1044,6 +1095,9 @@ function step_hybrid!(sim::HybridSimulation, dt::Float64; boundary_pin_cb::F = n
         else
             # Predictor-Corrector Hybrid-PIC step:
             # 1. Save particle state at t^n and B^n
+            if sim.has_inflow_injection
+                Base.copy!(sim.bc_rng_backup, sim.bc_rng)
+            end
             for sp in sim.species
                 save_particles_for_pc!(sp, grid)
             end
@@ -1060,6 +1114,9 @@ function step_hybrid!(sim::HybridSimulation, dt::Float64; boundary_pin_cb::F = n
                         sp, grid, sim.node_E, lorentz_node_B(sim), dt;
                         push_stage = 1, pbc = sim.part_bc, shape_order = cfg.shape_order
                     )
+                end
+                if sim.has_inflow_injection
+                    _inject_sim_inflow_particles!(sim, dt, t_mid)
                 end
             end
             @timeit sim.timer "sum_all_species_moments!" begin
@@ -1088,7 +1145,7 @@ function step_hybrid!(sim::HybridSimulation, dt::Float64; boundary_pin_cb::F = n
                     0, 3, Int(AMReX.n_grow(sim.center_B[lev + 1]))
                 )
                 average_center_to_node!(sim.center_B[lev + 1], sim.node_B[lev + 1]; is_fake_2d = grid.is_fake_2d)
-                _apply_sim_node_B_bc!(sim, lev, sim.node_B[lev + 1])
+                _apply_sim_node_B_bc!(sim, lev, sim.node_B[lev + 1]; time = t_mid)
                 ng_e = Int(AMReX.n_grow(sim.node_E[lev + 1]))
                 AMReX.copy!(sim.node_E_stage[lev + 1], sim.node_E[lev + 1], 0, 0, 3, ng_e)
                 AMReX.lincomb!(
@@ -1097,21 +1154,27 @@ function step_hybrid!(sim::HybridSimulation, dt::Float64; boundary_pin_cb::F = n
                     0.5, sim.node_E_stage[lev + 1], 0,
                     0, 3, ng_e
                 )
-                _apply_sim_node_E_bc!(sim, lev, sim.node_E[lev + 1])
+                _apply_sim_node_E_bc!(sim, lev, sim.node_E[lev + 1]; time = t_mid)
                 if boundary_pin_cb !== nothing
-                    boundary_pin_cb(sim, sim.center_B[lev + 1], lev, sim.time + 0.5 * dt, :B)
-                    boundary_pin_cb(sim, sim.node_E[lev + 1], lev, sim.time + 0.5 * dt, :E)
+                    boundary_pin_cb(sim, sim.center_B[lev + 1], lev, t_mid, :B)
+                    boundary_pin_cb(sim, sim.node_E[lev + 1], lev, t_mid, :E)
                 end
             end
 
             # 5. Restore particles to t^n and execute corrector push with midpoint fields
             @timeit sim.timer "push_particles!" begin
+                if sim.has_inflow_injection
+                    Base.copy!(sim.bc_rng, sim.bc_rng_backup)
+                end
                 for sp in sim.species
                     restore_particles_from_pc!(sp, grid)
                     push_particles!(
                         sp, grid, sim.node_E, lorentz_node_B(sim), dt;
                         push_stage = 1, pbc = sim.part_bc, shape_order = cfg.shape_order
                     )
+                end
+                if sim.has_inflow_injection
+                    _inject_sim_inflow_particles!(sim, dt, t_mid)
                 end
             end
             @timeit sim.timer "sum_all_species_moments!" begin
@@ -1134,7 +1197,10 @@ function step_hybrid!(sim::HybridSimulation, dt::Float64; boundary_pin_cb::F = n
         end
 
         if nlev > 1
-            sync_amr_fields!(grid, sim.center_B, sim.node_B, sim.node_E, sim.field_bc)
+            sync_amr_fields!(
+                grid, sim.center_B, sim.node_B, sim.node_E, sim.field_bc;
+                time = sim.time + dt, disc_bc = sim.disc_bc, wave_bc = sim.wave_bc, b0 = sim.b0,
+            )
         end
 
         # Optional electron pressure fluid evolution (advection, conduction, e-i heating)
@@ -1424,8 +1490,8 @@ Dedner-style hyperbolic `∇⋅B` cleaning matching `Pic::solve_hyp_phi` & `Pic:
 advances `φ^{n+1} = (φ^n - Δt c_h^2 ∇⋅B)(1 - hyp_decay)` with `c_h = 0.8 Δx / Δt` and
 applies `B ← B - Δt ∇φ`.
 """
-function solve_hyp_divB!(sim::HybridSimulation, dt::Float64)
-    sim.grid.is_gpu && return _gpu_solve_hyp_divB!(sim, dt)
+function solve_hyp_divB!(sim::HybridSimulation, dt::Float64; time::Float64 = sim.time + dt)
+    sim.grid.is_gpu && return _gpu_solve_hyp_divB!(sim, dt, time)
     dt <= 0.0 && return nothing
     grid = sim.grid
     decay = 1.0 - clamp(sim.solver_cfg.hyp_decay, 0.0, 1.0)
@@ -1464,7 +1530,7 @@ function solve_hyp_divB!(sim::HybridSimulation, dt::Float64)
                 end
             end
         end
-        apply_center_B_bc!(grid, lev, cB, sim.field_bc; time = sim.time)
+        _apply_sim_center_B_bc!(sim, lev, cB; time = time)
     end
     return nothing
 end

@@ -270,18 +270,24 @@
 
     @testset "DiscontinuityBC (TD & RD)" begin
         s1 = [DiscontinuitySpeciesState(density = 1.0, u_bulk = (2.0, 0.0, 0.0), vth = 0.1)]
-        s2 = [DiscontinuitySpeciesState(density = 1.5, u_bulk = (2.0, 0.5, 0.0), vth = 0.1)]
+        vth2 = LingXiaoPIC.td_balanced_vth(s1, (0.0, 0.0, 1.0), (0.0, 0.0, -1.0), 1.5)
+        s2 = [DiscontinuitySpeciesState(density = 1.5, u_bulk = (2.0, 0.5, 0.0), vth = vth2)]
         td = DiscontinuityBC(type = DISC_TD, normal = (1.0, 0.0, 0.0), width = 0.2, t_start = 0.0, d_min = 0.0, b1 = (0.0, 0.0, 1.0), b2 = (0.0, 0.0, -1.0), state1 = s1, state2 = s2)
         @test td.vn ≈ 2.0
-        @test eval_disc_B(td, (5.0, 0.0, 0.0), 0.0)[3] ≈ 1.0 atol = 1.0e-4
-        @test eval_disc_B(td, (0.0, 0.0, 0.0), 2.0)[3] ≈ -1.0 atol = 1.0e-4
+        @test eval_disc_B(td, (5.0, 0.0, 0.0), 0.0)[3] ≈ 1.0 atol = 1.0e-12
+        @test eval_disc_B(td, (0.0, 0.0, 0.0), 2.0)[3] ≈ -1.0 atol = 1.0e-12
 
         # Rotational discontinuity: constant |B_t| and Walén velocity jump
-        rd = DiscontinuityBC(type = DISC_RD, normal = (1.0, 0.0, 0.0), width = 0.5, t_start = 0.0, d_min = 0.0, b1 = (0.5, 1.0, 0.0), b2 = (0.5, 0.0, 1.0), state1 = s1, state2 = s1, walen_sign = 1.0)
-        b_mid = eval_disc_B(rd, (rd.vn * 1.0, 0.0, 0.0), 1.0)
+        b1_rd = (0.5, 1.0, 0.0)
+        b2_rd = (0.5, 0.0, 1.0)
+        u2_rd = LingXiaoPIC.rd_walen_velocity(s1[1].u_bulk, b1_rd, b2_rd, 1.0; walen_sign = 1.0)
+        s2_rd = [DiscontinuitySpeciesState(density = 1.0, u_bulk = u2_rd, vth = 0.1)]
+        rd = DiscontinuityBC(type = DISC_RD, normal = (1.0, 0.0, 0.0), width = 0.5, t_start = 0.0, d_min = 0.0, b1 = b1_rd, b2 = b2_rd, state1 = s1, state2 = s2_rd, walen_sign = 1.0)
+        x_center = 3.0 * rd.width + rd.vn * 1.0
+        b_mid = eval_disc_B(rd, (x_center, 0.0, 0.0), 1.0)
         @test b_mid[1] ≈ 0.5 atol = 1.0e-12
         @test sqrt(b_mid[2]^2 + b_mid[3]^2) ≈ 1.0 atol = 1.0e-12
-        u_mid = eval_disc_u_bulk(rd, (rd.vn * 1.0, 0.0, 0.0), 1.0)
+        u_mid = eval_disc_u_bulk(rd, (x_center, 0.0, 0.0), 1.0)
         fac = 1.0 / sqrt(4.0 * π * 1.0)
         @test u_mid[2] ≈ s1[1].u_bulk[2] + fac * (b_mid[2] - 1.0) atol = 1.0e-12
         @test u_mid[3] ≈ s1[1].u_bulk[3] + fac * (b_mid[3] - 0.0) atol = 1.0e-12

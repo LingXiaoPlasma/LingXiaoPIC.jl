@@ -81,6 +81,8 @@ mutable struct PicParticles
     const tile_energies::Vector{Float64}
     const energy_ref::Base.RefValue{Float64}
     const sm_scratch::SplitMergeScratch
+    const inject_flux_acc::Dict{Int64, Float64}
+    const inject_flux_acc_backup::Dict{Int64, Float64}
 end
 
 function PicParticles(grid::PICGrid, cfg::SpeciesConfig, species_id::Int = 1)
@@ -90,7 +92,8 @@ function PicParticles(grid::PICGrid, cfg::SpeciesConfig, species_id::Int = 1)
     return PicParticles(
         cfg, species_id, cfg.charge, cfg.mass, qom, qom_sign,
         pc, Int64(1), Dict{Tuple{Int, Int, Int}, ParticleTileBackup}(),
-        Tuple{Int, Int, Int}[], Float64[], Ref(0.0), SplitMergeScratch()
+        Tuple{Int, Int, Int}[], Float64[], Ref(0.0), SplitMergeScratch(),
+        Dict{Int64, Float64}(), Dict{Int64, Float64}(),
     )
 end
 
@@ -498,6 +501,9 @@ function save_particles_for_pc!(sp::PicParticles, grid::PICGrid)
             push!(sp.active_backup_keys, key)
         end
     end
+    if !isempty(sp.inject_flux_acc) || !isempty(sp.inject_flux_acc_backup)
+        Base.copy!(sp.inject_flux_acc_backup, sp.inject_flux_acc)
+    end
     return nothing
 end
 
@@ -522,6 +528,16 @@ function restore_particles_from_pc!(sp::PicParticles, grid::PICGrid)
         copyto!(sv.real[2], b.up)
         copyto!(sv.real[3], b.vp)
         copyto!(sv.real[4], b.wp)
+    end
+    if !isempty(sp.inject_flux_acc) || !isempty(sp.inject_flux_acc_backup)
+        Base.copy!(sp.inject_flux_acc, sp.inject_flux_acc_backup)
+        AMReX.each_particle_tile(sp.pc, 0) do pti
+            gidx = Int(AMReX.grid_index(pti))
+            tidx = Int(AMReX.local_tile_index(pti))
+            if !((0, gidx, tidx) in sp.active_backup_keys)
+                AMReX.resize_tile!(sp.pc, Int32(0), Int32(gidx), Int32(tidx), 0)
+            end
+        end
     end
     return nothing
 end

@@ -44,6 +44,7 @@ Species
 Domain
 HybridOptions
 ImplicitOptions
+Discontinuity
 to_config
 plasma_frequency
 ```
@@ -97,10 +98,15 @@ window_weight_and_grad
 TurbulentInflow
 eval_turbulent_inflow
 WaveBoundaryManager
+DiscontinuityType
 DiscontinuitySpeciesState
 DiscontinuityBC
 phase_distance
 alpha_at
+eval_disc_B
+eval_disc_u_bulk
+eval_disc_E
+eval_disc_species
 ```
 
 ## Kinetic Particles (`PicParticles`)

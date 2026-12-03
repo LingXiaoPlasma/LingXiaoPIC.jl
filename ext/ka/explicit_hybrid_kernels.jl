@@ -156,9 +156,9 @@ function LP._gpu_init_hybrid_fields!(sim::LP.HybridSimulation, B_fn::FB, E_fn::F
             dx = LP.cell_size(grid, lev)
             cB = sim.center_B[lev + 1]
             LP._fill_mf_fn!(cB, plo, dx, 0.5, grid.is_fake_2d, B_fn)
-            LP.apply_center_B_bc!(grid, lev, cB, sim.field_bc)
+            LP._apply_sim_center_B_bc!(sim, lev, cB; time = sim.time)
             LP.average_center_to_node!(cB, sim.node_B[lev + 1]; is_fake_2d = grid.is_fake_2d)
-            LP._apply_sim_node_B_bc!(sim, lev, sim.node_B[lev + 1])
+            LP._apply_sim_node_B_bc!(sim, lev, sim.node_B[lev + 1]; time = sim.time)
         end
 
         LP.sum_all_species_moments!(sim)
@@ -175,9 +175,9 @@ function LP._gpu_init_hybrid_fields!(sim::LP.HybridSimulation, B_fn::FB, E_fn::F
                 dx = LP.cell_size(grid, lev)
                 nE = sim.node_E[lev + 1]
                 LP._fill_mf_fn!(nE, plo, dx, 0.0, grid.is_fake_2d, E_fn)
-                LP._apply_sim_node_E_bc!(sim, lev, nE)
+                LP._apply_sim_node_E_bc!(sim, lev, nE; time = sim.time)
             else
-                LP.assemble_ohm_E!(sim, sim.center_B[lev + 1], sim.node_E[lev + 1], lev, 0.0, true)
+                LP.assemble_ohm_E!(sim, sim.center_B[lev + 1], sim.node_E[lev + 1], lev, 0.0, true; time = sim.time)
             end
         end
     end
@@ -302,7 +302,7 @@ function LP._gpu_compute_ambipolar_E!(sim::LP.HybridSimulation)::Nothing
                 _scale_ambipolar_E_kernel!, backend, mx, my, mz, d_e.n_fabs,
                 d_e, d_m, _FT(rho_min), mx, my, mz, d_e.n_fabs,
             )
-            LP.apply_node_E_bc!(grid, lev, nE_ambi, sim.field_bc)
+            LP._apply_ambipolar_E_bc!(grid, lev, nE_ambi, sim.field_bc)
         end
     end
     return nothing
@@ -490,7 +490,8 @@ end
 end
 
 function LP._gpu_assemble_ohm_E!(
-        sim::LP.HybridSimulation, B_in, E_out, lev::Int, hstep::Float64, include_ambi::Bool,
+        sim::LP.HybridSimulation, B_in, E_out, lev::Int, hstep::Float64,
+        include_ambi::Bool, time::Float64,
     )::Nothing
     grid = sim.grid
     cfg = sim.solver_cfg
@@ -507,7 +508,7 @@ function LP._gpu_assemble_ohm_E!(
 
         nB = sim.node_B_stage[lev + 1]
         LP.average_center_to_node!(B_in, nB; is_fake_2d = is_fake_2d)
-        LP._apply_sim_node_B_bc!(sim, lev, nB)
+        LP._apply_sim_node_B_bc!(sim, lev, nB; time = time)
         if sim.b0 !== nothing
             AMReX.plus!(nB, sim.b0.node_B0[lev + 1], 0, 0, 3, Int(AMReX.n_grow(nB)))
         end
@@ -566,7 +567,7 @@ function LP._gpu_assemble_ohm_E!(
             end
         end
 
-        LP._apply_sim_node_E_bc!(sim, lev, E_out)
+        LP._apply_sim_node_E_bc!(sim, lev, E_out; time = time)
     end
     return nothing
 end
@@ -962,7 +963,7 @@ end
     end
 end
 
-function LP._gpu_solve_hyp_divB!(sim::LP.HybridSimulation, dt::Float64)::Nothing
+function LP._gpu_solve_hyp_divB!(sim::LP.HybridSimulation, dt::Float64, time::Float64)::Nothing
     dt <= 0.0 && return nothing
     grid = sim.grid
     decay = 1.0 - clamp(sim.solver_cfg.hyp_decay, 0.0, 1.0)
@@ -991,7 +992,7 @@ function LP._gpu_solve_hyp_divB!(sim::LP.HybridSimulation, dt::Float64)::Nothing
                 d_b, d_phi, _FT(0.5 * dt * inv_dx[1]), _FT(0.5 * dt * inv_dx[2]), _FT(0.5 * dt * inv_dx[3]),
                 is_fake_2d, mx, my, mz, d_b.n_fabs,
             )
-            LP.apply_center_B_bc!(grid, lev, cB, sim.field_bc; time = sim.time)
+            LP._apply_sim_center_B_bc!(sim, lev, cB; time = time)
         end
     end
     return nothing

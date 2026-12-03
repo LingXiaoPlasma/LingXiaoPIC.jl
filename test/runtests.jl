@@ -32,6 +32,7 @@ const TEST_SUITES = [
     ("dissipation", "test_dissipation.jl", ["dissipation", "hybrid_upwind", "upwind", "hyper_resistivity"]),
     ("pcai_shock_recon", "test_pcai_shock_recon.jl", ["pcai", "shock", "reconnection"]),
     ("bc", "test_bc.jl", ["bc", "bc_reflecting", "bc_absorb", "bc_outflow", "bc_inflow", "bc_wave"]),
+    ("discontinuity", "test_discontinuity.jl", ["discontinuity", "bc_discontinuity", "td", "rd", "hfa"]),
     ("body", "test_body.jl", ["body", "body_rarefaction"]),
     ("amr_splitmerge", "test_amr_splitmerge.jl", ["amr", "constantppv", "amr_equilibrium", "wave_amr_3d", "splitmerge"]),
     ("particle_tracker", "test_particle_tracker.jl", ["tracker", "particle_tracker", "boris"]),

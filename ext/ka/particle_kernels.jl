@@ -587,6 +587,9 @@ function LP._gpu_save_particles_for_pc!(sp::LP.PicParticles, grid::LP.PICGrid)::
                 push!(cache.active_keys, key)
             end
         end
+        if !isempty(sp.inject_flux_acc) || !isempty(sp.inject_flux_acc_backup)
+            Base.copy!(sp.inject_flux_acc_backup, sp.inject_flux_acc)
+        end
     end
     return nothing
 end
@@ -606,6 +609,16 @@ function LP._gpu_restore_particles_from_pc!(sp::LP.PicParticles, grid::LP.PICGri
                     soa, b.idcpu, b.px, b.py, b.pz, b.qp, b.up, b.vp, b.wp, np;
                     ndrange = np,
                 )
+            end
+        end
+        if !isempty(sp.inject_flux_acc) || !isempty(sp.inject_flux_acc_backup)
+            Base.copy!(sp.inject_flux_acc, sp.inject_flux_acc_backup)
+            AMReX.each_particle_tile(sp.pc, 0) do pti
+                gidx = Int(AMReX.grid_index(pti))
+                tidx = Int(AMReX.local_tile_index(pti))
+                if !((0, gidx, tidx) in cache.active_keys)
+                    AMReX.resize_tile!(sp.pc, Int32(0), Int32(gidx), Int32(tidx), 0)
+                end
             end
         end
     end

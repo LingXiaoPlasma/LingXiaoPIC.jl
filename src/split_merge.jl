@@ -432,68 +432,81 @@ function sync_amr_fields!(
         center_B::AbstractVector{<:AMReX.JlMultiFab},
         node_B::AbstractVector{<:AMReX.JlMultiFab},
         node_E::AbstractVector{<:AMReX.JlMultiFab},
-        field_bc::FieldBCConfig
+        field_bc::FieldBCConfig;
+        time::Float64 = 0.0,
+        disc_bc::Union{Nothing, DiscontinuityBC} = nothing,
+        wave_bc::Union{Nothing, WaveBoundaryManager} = nothing,
+        b0::Union{Nothing, IntrinsicB0Fields} = nothing,
     )
     _with_gpu_stream(grid; sync_on_exit = true) do
-    nlev = n_levels(grid)
-    if nlev <= 1
-        apply_center_B_bc!(grid, 0, center_B[1], field_bc)
-        apply_node_B_bc!(grid, 0, node_B[1], field_bc)
-        apply_node_E_bc!(grid, 0, node_E[1], field_bc)
-        return nothing
-    end
+        nlev = n_levels(grid)
+        if nlev <= 1
+            apply_center_B_bc!(grid, 0, center_B[1], field_bc; time = time, wave_bc = wave_bc, disc_bc = disc_bc, b0 = b0)
+            apply_node_B_bc!(grid, 0, node_B[1], field_bc; time = time, wave_bc = wave_bc, disc_bc = disc_bc, b0 = b0)
+            apply_node_E_bc!(grid, 0, node_E[1], field_bc; time = time, wave_bc = wave_bc, disc_bc = disc_bc, b0 = b0)
+            return nothing
+        end
 
-    # 1. Fine-to-coarse average down from finest level to level 0
-    for flev in (nlev - 1):-1:1
-        clev = flev - 1
-        rx, ry, rz = Int32.(AMReX.ref_ratio_tuple(grid.amr, clev))
-        cgeom = AMReX.geometry(grid, clev)
-        fgeom = AMReX.geometry(grid, flev)
-        AMReX.average_down!(
-            center_B[flev + 1], center_B[clev + 1],
-            fgeom, cgeom,
-            Int32(0), Int32(3), rx, ry, rz
-        )
-        AMReX.average_down_nodal!(
-            node_B[flev + 1], node_B[clev + 1],
-            rx, ry, rz, Int32(0)
-        )
-        AMReX.average_down_nodal!(
-            node_E[flev + 1], node_E[clev + 1],
-            rx, ry, rz, Int32(0)
-        )
-    end
-
-    # 2. Coarse-to-fine ghost prolongation (preserving fine interiors) and boundary fill
-    for lev in 0:(nlev - 1)
-        if lev > 0
-            clev = lev - 1
-            rr = Int32.(AMReX.ref_ratio_tuple(grid.amr, clev))
+        # 1. Fine-to-coarse average down from finest level to level 0
+        for flev in (nlev - 1):-1:1
+            clev = flev - 1
+            rx, ry, rz = Int32.(AMReX.ref_ratio_tuple(grid.amr, clev))
             cgeom = AMReX.geometry(grid, clev)
-            fgeom = AMReX.geometry(grid, lev)
-            AMReX.fill_patch_two_levels!(
-                center_B[lev + 1], 0.0,
-                center_B[lev], center_B[lev + 1],
-                0, 0, 3,
-                cgeom, fgeom, rr, AMReX.CellConservativeLinear,
+            fgeom = AMReX.geometry(grid, flev)
+            AMReX.average_down!(
+                center_B[flev + 1], center_B[clev + 1],
+                fgeom, cgeom,
+                Int32(0), Int32(3), rx, ry, rz
             )
-            AMReX.fill_patch_two_levels!(
-                node_B[lev + 1], 0.0,
-                node_B[lev], node_B[lev + 1],
-                0, 0, 3,
-                cgeom, fgeom, rr, AMReX.NodeBilinear,
+            AMReX.average_down_nodal!(
+                node_B[flev + 1], node_B[clev + 1],
+                rx, ry, rz, Int32(0)
             )
-            AMReX.fill_patch_two_levels!(
-                node_E[lev + 1], 0.0,
-                node_E[lev], node_E[lev + 1],
-                0, 0, 3,
-                cgeom, fgeom, rr, AMReX.NodeBilinear,
+            AMReX.average_down_nodal!(
+                node_E[flev + 1], node_E[clev + 1],
+                rx, ry, rz, Int32(0)
             )
         end
-        apply_center_B_bc!(grid, lev, center_B[lev + 1], field_bc; clamp_lev_boundary = (lev == 0))
-        apply_node_B_bc!(grid, lev, node_B[lev + 1], field_bc; clamp_lev_boundary = (lev == 0))
-        apply_node_E_bc!(grid, lev, node_E[lev + 1], field_bc; clamp_lev_boundary = (lev == 0))
-    end
+
+        # 2. Coarse-to-fine ghost prolongation (preserving fine interiors) and boundary fill
+        for lev in 0:(nlev - 1)
+            if lev > 0
+                clev = lev - 1
+                rr = Int32.(AMReX.ref_ratio_tuple(grid.amr, clev))
+                cgeom = AMReX.geometry(grid, clev)
+                fgeom = AMReX.geometry(grid, lev)
+                AMReX.fill_patch_two_levels!(
+                    center_B[lev + 1], 0.0,
+                    center_B[lev], center_B[lev + 1],
+                    0, 0, 3,
+                    cgeom, fgeom, rr, AMReX.CellConservativeLinear,
+                )
+                AMReX.fill_patch_two_levels!(
+                    node_B[lev + 1], 0.0,
+                    node_B[lev], node_B[lev + 1],
+                    0, 0, 3,
+                    cgeom, fgeom, rr, AMReX.NodeBilinear,
+                )
+                AMReX.fill_patch_two_levels!(
+                    node_E[lev + 1], 0.0,
+                    node_E[lev], node_E[lev + 1],
+                    0, 0, 3,
+                    cgeom, fgeom, rr, AMReX.NodeBilinear,
+                )
+            end
+            apply_center_B_bc!(
+                grid, lev, center_B[lev + 1], field_bc;
+                time = time, wave_bc = wave_bc, disc_bc = disc_bc, b0 = b0, clamp_lev_boundary = (lev == 0),
+            )
+            apply_node_B_bc!(
+                grid, lev, node_B[lev + 1], field_bc;
+                time = time, wave_bc = wave_bc, disc_bc = disc_bc, b0 = b0, clamp_lev_boundary = (lev == 0),
+            )
+            apply_node_E_bc!(
+                grid, lev, node_E[lev + 1], field_bc;
+                time = time, wave_bc = wave_bc, disc_bc = disc_bc, b0 = b0, clamp_lev_boundary = (lev == 0),
+            )
+        end
     end
     return nothing
 end
@@ -594,52 +607,58 @@ function regrid_pic!(
     end
 
     _with_gpu_stream(grid; sync_on_exit = true) do
-    if n_levels(grid) > 1
-        sync_amr_fields!(grid, sim.center_B, sim.node_B, sim.node_E, sim.field_bc)
-    end
+        if n_levels(grid) > 1
+            sync_amr_fields!(
+                grid, sim.center_B, sim.node_B, sim.node_E, sim.field_bc;
+                time = sim.time, disc_bc = sim.disc_bc, wave_bc = sim.wave_bc, b0 = sim.b0,
+            )
+        end
 
-    old_cB = sim.center_B
-    old_nB = sim.node_B
-    old_nE = sim.node_E
-    old_cPe = sim isa HybridSimulation ? sim.center_Pe_state : nothing
-    old_cHyp = sim isa ExplicitPICSimulation ? nothing : sim.center_hyp_phi
+        old_cB = sim.center_B
+        old_nB = sim.node_B
+        old_nE = sim.node_E
+        old_cPe = sim isa HybridSimulation ? sim.center_Pe_state : nothing
+        old_cHyp = sim isa ExplicitPICSimulation ? nothing : sim.center_hyp_phi
 
-    if tag_cb !== nothing
-        AMReX.on_error_est!(tag_cb, grid.amr)
-    end
-    try
-        AMReX.regrid_levels!(grid.amr, base_lev, sim.time)
-    finally
         if tag_cb !== nothing
-            AMReX.on_error_est!(nothing, grid.amr)
+            AMReX.on_error_est!(tag_cb, grid.amr)
         end
-    end
-
-    new_geoms = AMReX.cache_level_geometries(grid.amr)
-    resize!(grid.geoms, length(new_geoms))
-    Base.copy!(grid.geoms, new_geoms)
-    rebuild_status_masks!(grid)
-    reallocate_fields!(sim)
-
-    _transfer_level_field!(sim.center_B, old_cB, grid, 3, AMReX.CellConservativeLinear)
-    _transfer_level_field!(sim.node_B, old_nB, grid, 3, AMReX.NodeBilinear)
-    _transfer_level_field!(sim.node_E, old_nE, grid, 3, AMReX.NodeBilinear)
-    if old_cPe !== nothing
-        _transfer_level_field!(sim.center_Pe_state, old_cPe, grid, 1, AMReX.CellConservativeLinear)
-    end
-    if old_cHyp !== nothing
-        _transfer_level_field!(sim.center_hyp_phi, old_cHyp, grid, 1, AMReX.CellConservativeLinear)
-    end
-
-    sync_amr_fields!(grid, sim.center_B, sim.node_B, sim.node_E, sim.field_bc)
-    if old_cPe !== nothing
-        for lev in 0:(n_levels(grid) - 1)
-            apply_pe_zero_gradient_bc!(grid, lev, sim.center_Pe_state[lev + 1])
+        try
+            AMReX.regrid_levels!(grid.amr, base_lev, sim.time)
+        finally
+            if tag_cb !== nothing
+                AMReX.on_error_est!(nothing, grid.amr)
+            end
         end
-    end
 
-    _redistribute_all_species!(sim)
-    _refresh_pic_moments!(sim)
+        new_geoms = AMReX.cache_level_geometries(grid.amr)
+        resize!(grid.geoms, length(new_geoms))
+        Base.copy!(grid.geoms, new_geoms)
+        rebuild_status_masks!(grid)
+        reallocate_fields!(sim)
+
+        _transfer_level_field!(sim.center_B, old_cB, grid, 3, AMReX.CellConservativeLinear)
+        _transfer_level_field!(sim.node_B, old_nB, grid, 3, AMReX.NodeBilinear)
+        _transfer_level_field!(sim.node_E, old_nE, grid, 3, AMReX.NodeBilinear)
+        if old_cPe !== nothing
+            _transfer_level_field!(sim.center_Pe_state, old_cPe, grid, 1, AMReX.CellConservativeLinear)
+        end
+        if old_cHyp !== nothing
+            _transfer_level_field!(sim.center_hyp_phi, old_cHyp, grid, 1, AMReX.CellConservativeLinear)
+        end
+
+        sync_amr_fields!(
+            grid, sim.center_B, sim.node_B, sim.node_E, sim.field_bc;
+            time = sim.time, disc_bc = sim.disc_bc, wave_bc = sim.wave_bc, b0 = sim.b0,
+        )
+        if old_cPe !== nothing
+            for lev in 0:(n_levels(grid) - 1)
+                apply_pe_zero_gradient_bc!(grid, lev, sim.center_Pe_state[lev + 1])
+            end
+        end
+
+        _redistribute_all_species!(sim)
+        _refresh_pic_moments!(sim)
     end
 
     if load_balance
@@ -671,62 +690,65 @@ function load_balance_pic!(
     grid = sim.grid
     nlev = n_levels(grid)
     _with_gpu_stream(grid; sync_on_exit = true) do
-    old_cB = sim.center_B
-    old_nB = sim.node_B
-    old_nE = sim.node_E
-    old_cPe = sim isa HybridSimulation ? sim.center_Pe_state : nothing
-    old_cHyp = sim isa ExplicitPICSimulation ? nothing : sim.center_hyp_phi
+        old_cB = sim.center_B
+        old_nB = sim.node_B
+        old_nE = sim.node_E
+        old_cPe = sim isa HybridSimulation ? sim.center_Pe_state : nothing
+        old_cHyp = sim isa ExplicitPICSimulation ? nothing : sim.center_hyp_phi
 
-    for lev in 0:(nlev - 1)
-        ba = AMReX.box_array(grid.amr, Int32(lev))
-        nboxes = Int(AMReX.size(ba))
-        part_counts = zeros(Float64, nboxes)
-        for sp in sim.species
-            AMReX.each_particle_tile(sp.pc, lev) do pti
-                bidx = Int(AMReX.grid_index(pti)) + 1
-                if 1 <= bidx <= nboxes
-                    part_counts[bidx] += Float64(AMReX.num_particles(pti))
+        for lev in 0:(nlev - 1)
+            ba = AMReX.box_array(grid.amr, Int32(lev))
+            nboxes = Int(AMReX.size(ba))
+            part_counts = zeros(Float64, nboxes)
+            for sp in sim.species
+                AMReX.each_particle_tile(sp.pc, lev) do pti
+                    bidx = Int(AMReX.grid_index(pti)) + 1
+                    if 1 <= bidx <= nboxes
+                        part_counts[bidx] += Float64(AMReX.num_particles(pti))
+                    end
                 end
             end
+            if AMReX.parallel_nprocs() > 1
+                AMReX.parallel_reduce_sum_real_vec!(part_counts)
+            end
+
+            costs = Vector{Float64}(undef, nboxes)
+            @inbounds for b in 1:nboxes
+                bx = AMReX.get_box(ba, Int32(b - 1))
+                rx, ry, rz = AMReX.bounds(bx)
+                ncells = length(rx) * length(ry) * length(rz)
+                costs[b] = max(1.0, Float64(ncells) + particle_weight * part_counts[b])
+            end
+
+            dm = strategy === :sfc ? AMReX.make_sfc_dmap(costs, ba) : AMReX.make_knapsack_dmap(costs)
+            AMReX.set_dmap!(grid.amr, Int32(lev), dm)
         end
-        if AMReX.parallel_nprocs() > 1
-            AMReX.parallel_reduce_sum_real_vec!(part_counts)
+
+        rebuild_status_masks!(grid)
+        reallocate_fields!(sim)
+
+        _copy_existing_level_field!(sim.center_B, old_cB, grid, 3)
+        _copy_existing_level_field!(sim.node_B, old_nB, grid, 3)
+        _copy_existing_level_field!(sim.node_E, old_nE, grid, 3)
+        if old_cPe !== nothing
+            _copy_existing_level_field!(sim.center_Pe_state, old_cPe, grid, 1)
+        end
+        if old_cHyp !== nothing
+            _copy_existing_level_field!(sim.center_hyp_phi, old_cHyp, grid, 1)
         end
 
-        costs = Vector{Float64}(undef, nboxes)
-        @inbounds for b in 1:nboxes
-            bx = AMReX.get_box(ba, Int32(b - 1))
-            rx, ry, rz = AMReX.bounds(bx)
-            ncells = length(rx) * length(ry) * length(rz)
-            costs[b] = max(1.0, Float64(ncells) + particle_weight * part_counts[b])
+        sync_amr_fields!(
+            grid, sim.center_B, sim.node_B, sim.node_E, sim.field_bc;
+            time = sim.time, disc_bc = sim.disc_bc, wave_bc = sim.wave_bc, b0 = sim.b0,
+        )
+        if old_cPe !== nothing
+            for lev in 0:(nlev - 1)
+                apply_pe_zero_gradient_bc!(grid, lev, sim.center_Pe_state[lev + 1])
+            end
         end
 
-        dm = strategy === :sfc ? AMReX.make_sfc_dmap(costs, ba) : AMReX.make_knapsack_dmap(costs)
-        AMReX.set_dmap!(grid.amr, Int32(lev), dm)
-    end
-
-    rebuild_status_masks!(grid)
-    reallocate_fields!(sim)
-
-    _copy_existing_level_field!(sim.center_B, old_cB, grid, 3)
-    _copy_existing_level_field!(sim.node_B, old_nB, grid, 3)
-    _copy_existing_level_field!(sim.node_E, old_nE, grid, 3)
-    if old_cPe !== nothing
-        _copy_existing_level_field!(sim.center_Pe_state, old_cPe, grid, 1)
-    end
-    if old_cHyp !== nothing
-        _copy_existing_level_field!(sim.center_hyp_phi, old_cHyp, grid, 1)
-    end
-
-    sync_amr_fields!(grid, sim.center_B, sim.node_B, sim.node_E, sim.field_bc)
-    if old_cPe !== nothing
-        for lev in 0:(nlev - 1)
-            apply_pe_zero_gradient_bc!(grid, lev, sim.center_Pe_state[lev + 1])
-        end
-    end
-
-    _redistribute_all_species!(sim)
-    _refresh_pic_moments!(sim)
+        _redistribute_all_species!(sim)
+        _refresh_pic_moments!(sim)
     end
     return sim
 end

@@ -449,6 +449,94 @@ function LP._gpu_mask_non_active_nodes!(
     return nothing
 end
 
+@kernel function _dirichlet_E_nodes_kernel!(
+        d_dst, d_src, d_ns, @Const(has_src::Bool),
+        @Const(check_dom::Bool), @Const(do_iono_body::Bool), @Const(max_d::Int),
+        @Const(dir_lo::NTuple{3, Bool}), @Const(dir_hi::NTuple{3, Bool}),
+        @Const(dlo::NTuple{3, Int}), @Const(dhi::NTuple{3, Int}),
+        @Const(mx::Int), @Const(my::Int), @Const(mz::Int), @Const(nf::Int),
+    )
+    lin = @index(Global, Linear)
+    if lin <= mx * my * mz * nf
+        tx0, ty0, tz0, fab_idx = _decode_4d(lin, mx, my, mz)
+        ed = @inbounds d_dst[fab_idx]
+        if tx0 < Int(ed.valid_dims[1]) && ty0 < Int(ed.valid_dims[2]) && tz0 < Int(ed.valid_dims[3])
+            i = Int(ed.valid_lo[1]) + tx0
+            j = Int(ed.valid_lo[2]) + ty0
+            k = Int(ed.valid_lo[3]) + tz0
+            is_dir = false
+            if check_dom
+                ((dir_lo[1] && i == dlo[1]) || (dir_hi[1] && i == dhi[1])) && (is_dir = true)
+                if !is_dir && max_d >= 2
+                    ((dir_lo[2] && j == dlo[2]) || (dir_hi[2] && j == dhi[2])) && (is_dir = true)
+                end
+                if !is_dir && max_d >= 3
+                    ((dir_lo[3] && k == dlo[3]) || (dir_hi[3] && k == dhi[3])) && (is_dir = true)
+                end
+            end
+            if !is_dir && do_iono_body
+                @inbounds Bit.is_body(d_ns[fab_idx].arr[i, j, k, 1]) && (is_dir = true)
+            end
+            if is_dir
+                d_arr = ed.arr
+                @inbounds if has_src
+                    s_arr = d_src[fab_idx].arr
+                    d_arr[i, j, k, 1] = s_arr[i, j, k, 1]
+                    d_arr[i, j, k, 2] = s_arr[i, j, k, 2]
+                    d_arr[i, j, k, 3] = s_arr[i, j, k, 3]
+                else
+                    z0 = zero(eltype(d_arr))
+                    d_arr[i, j, k, 1] = z0
+                    d_arr[i, j, k, 2] = z0
+                    d_arr[i, j, k, 3] = z0
+                end
+            end
+        end
+    end
+end
+
+function _launch_dirichlet_E_nodes!(
+        dst::AMReX.JlMultiFab, src, grid::LP.PICGrid, lev::Int, bc::LP.FieldBCConfig,
+    )::Nothing
+    max_d = grid.is_fake_2d ? 2 : 3
+    bmode = bc.body_mode != LP.BODY_NONE ? bc.body_mode : grid.config.body_field_bc
+    do_iono_body = grid.config.use_body && bmode == LP.BODY_IONOSPHERE
+    check_dom = lev == 0 && !all(grid.config.is_periodic)
+    (!check_dom && !do_iono_body) && return nothing
+    dir_lo = ntuple(d -> !grid.config.is_periodic[d] && LP._is_dirichlet_bc(bc.lo[d]), 3)
+    dir_hi = ntuple(d -> !grid.config.is_periodic[d] && LP._is_dirichlet_bc(bc.hi[d]), 3)
+    (!any(dir_lo) && !any(dir_hi) && !do_iono_body) && return nothing
+    rx_dom, ry_dom, rz_dom = grid.domain_bounds[1]
+    dlo = (first(rx_dom), first(ry_dom), first(rz_dom))
+    dhi = (last(rx_dom) + 1, last(ry_dom) + 1, last(rz_dom) + 1)
+    has_src = src !== nothing
+    _with_ext_stream(; sync_on_exit = true) do
+        d_dst = _get_desc(dst)
+        d_src = has_src ? _get_desc(src) : d_dst
+        d_ns = _get_desc(grid.node_status[lev + 1])
+        backend = KA.get_backend(d_dst.entries)
+        mx = Int(d_dst.max_valid_dims[1]); my = Int(d_dst.max_valid_dims[2]); mz = Int(d_dst.max_valid_dims[3])
+        _launch_3d!(
+            _dirichlet_E_nodes_kernel!, backend, mx, my, mz, d_dst.n_fabs,
+            d_dst, d_src, d_ns, has_src, check_dom, do_iono_body, max_d,
+            dir_lo, dir_hi, dlo, dhi, mx, my, mz, d_dst.n_fabs,
+        )
+    end
+    return nothing
+end
+
+function LP._gpu_zero_dirichlet_E_nodes!(
+        mf::AMReX.JlMultiFab, grid::LP.PICGrid, lev::Int, bc::LP.FieldBCConfig,
+    )::Nothing
+    return _launch_dirichlet_E_nodes!(mf, nothing, grid, lev, bc)
+end
+
+function LP._gpu_copy_dirichlet_E_nodes!(
+        dst::AMReX.JlMultiFab, src::AMReX.JlMultiFab, grid::LP.PICGrid, lev::Int, bc::LP.FieldBCConfig,
+    )::Nothing
+    return _launch_dirichlet_E_nodes!(dst, src, grid, lev, bc)
+end
+
 # ---------------------------------------------------------------------------
 # Mass Matrix Deposition (81 / 243 components) + J_hat
 # ---------------------------------------------------------------------------
@@ -696,6 +784,7 @@ function LP._gpu_assemble_implicit_rhs!(sim::LP.ImplicitPICSimulation, dt::Float
     grid = sim.grid
     nlev = LP.n_levels(grid)
     th_dt = sim.solver_cfg.theta * dt
+    t_theta = sim.time + th_dt
 
     _with_ext_stream(; sync_on_exit = true) do
         backend = _grid_backend(grid)
@@ -707,7 +796,7 @@ function LP._gpu_assemble_implicit_rhs!(sim::LP.ImplicitPICSimulation, dt::Float
             nJ = sim.node_J_hat[lev + 1]
             rhs = sim.node_rhs[lev + 1]
 
-            LP.apply_center_B_bc!(grid, lev, cB, sim.field_bc; clamp_lev_boundary = (lev == 0))
+            LP._apply_sim_center_B_bc!(sim, lev, cB; time = sim.time, clamp_lev_boundary = (lev == 0))
             LP.curl_center_to_node!(cB, nCurlB, inv_dx; is_fake_2d = grid.is_fake_2d)
 
             d_rhs = _get_desc(rhs)
@@ -720,7 +809,10 @@ function LP._gpu_assemble_implicit_rhs!(sim::LP.ImplicitPICSimulation, dt::Float
                 d_rhs, d_E, d_cb, d_J, _FT(th_dt), mx, my, mz, d_rhs.n_fabs,
             )
 
-            LP.apply_node_E_bc!(grid, lev, rhs, sim.field_bc; clamp_lev_boundary = (lev == 0))
+            LP._apply_sim_node_E_bc!(
+                sim, lev, rhs;
+                time = t_theta, clamp_lev_boundary = (lev == 0), homogeneous = sim.has_dirichlet_E_bc,
+            )
         end
     end
     return nothing
@@ -838,7 +930,11 @@ end
     end
 end
 
-function LP._gpu_apply_maxwell_matvec!(sim::LP.ImplicitPICSimulation, dt::Float64)::Nothing
+function LP._gpu_apply_maxwell_matvec!(
+        sim::LP.ImplicitPICSimulation, dt::Float64,
+        raw_input::Bool = false,
+        t_eval::Float64 = sim.time + sim.solver_cfg.theta * dt,
+    )::Nothing
     grid = sim.grid
     cfg = sim.solver_cfg
     nlev = LP.n_levels(grid)
@@ -847,6 +943,7 @@ function LP._gpu_apply_maxwell_matvec!(sim::LP.ImplicitPICSimulation, dt::Float6
     c_curl2 = th_dt * th_dt
     c_mm = LP.fourPI * th_dt
     do_smooth = cfg.smooth_E && cfg.n_smooth_E > 0
+    has_dir = sim.has_dirichlet_E_bc
 
     _with_ext_stream(; sync_on_exit = true) do
         backend = _grid_backend(grid)
@@ -859,7 +956,17 @@ function LP._gpu_apply_maxwell_matvec!(sim::LP.ImplicitPICSimulation, dt::Float6
             nCC_E = sim.node_curl_curl_E[lev + 1]
             M_mf = sim.node_mm[lev + 1]
 
-            LP.apply_node_E_bc!(grid, lev, E_in, sim.field_bc; clamp_lev_boundary = (lev == 0))
+            if !raw_input
+                if has_dir
+                    AMReX.copy!(sim.node_B_half[lev + 1], E_in, 0, 0, 3, 0)
+                    LP._apply_sim_node_E_bc!(
+                        sim, lev, E_in;
+                        time = t_eval, clamp_lev_boundary = (lev == 0), homogeneous = true,
+                    )
+                else
+                    LP.apply_node_E_bc!(grid, lev, E_in, sim.field_bc; clamp_lev_boundary = (lev == 0))
+                end
+            end
 
             LP.curl_node_to_center!(E_in, cCurlE, inv_dx; is_fake_2d = is_fake_2d)
             AMReX.fill_boundary!(cCurlE, geom)
@@ -876,7 +983,14 @@ function LP._gpu_apply_maxwell_matvec!(sim::LP.ImplicitPICSimulation, dt::Float6
                 E_sm = sim.node_smooth_E[lev + 1]
                 AMReX.copy!(E_sm, E_in, 0, 0, 3, Int(AMReX.n_grow(E_in)))
                 LP.apply_ec_smooth!(E_sm, sim.smooth_scratch3[lev + 1], grid, lev, cfg.n_smooth_E, cfg.coef_smooth_E)
-                LP.apply_node_E_bc!(grid, lev, E_sm, sim.field_bc; clamp_lev_boundary = (lev == 0))
+                if has_dir
+                    LP._apply_sim_node_E_bc!(
+                        sim, lev, E_sm;
+                        time = t_eval, clamp_lev_boundary = (lev == 0), homogeneous = !raw_input,
+                    )
+                else
+                    LP.apply_node_E_bc!(grid, lev, E_sm, sim.field_bc; clamp_lev_boundary = (lev == 0))
+                end
                 d_sm = _get_desc(E_sm)
                 _launch_3d!(
                     _mm_apply_only_kernel!, backend, mx, my, mz, d_out.n_fabs,
@@ -894,7 +1008,17 @@ function LP._gpu_apply_maxwell_matvec!(sim::LP.ImplicitPICSimulation, dt::Float6
                 )
             end
 
-            LP.apply_node_E_bc!(grid, lev, E_out, sim.field_bc; clamp_lev_boundary = (lev == 0))
+            if has_dir
+                LP._apply_sim_node_E_bc!(
+                    sim, lev, E_out;
+                    time = t_eval, clamp_lev_boundary = (lev == 0), homogeneous = true,
+                )
+                if !raw_input
+                    LP._gpu_copy_dirichlet_E_nodes!(E_out, sim.node_B_half[lev + 1], grid, lev, sim.field_bc)
+                end
+            else
+                LP.apply_node_E_bc!(grid, lev, E_out, sim.field_bc; clamp_lev_boundary = (lev == 0))
+            end
         end
     end
     return nothing
@@ -1418,6 +1542,7 @@ function LP._gpu_solve_implicit_E!(
     grid = sim.grid
     cfg = sim.solver_cfg
     nlev = LP.n_levels(grid)
+    t_theta = sim.time + cfg.theta * dt
 
     _with_ext_stream(; sync_on_exit = true) do
         backend = _grid_backend(grid)
@@ -1437,9 +1562,22 @@ function LP._gpu_solve_implicit_E!(
                     d_in, d_ns, mx, my, mz, d_in.n_fabs,
                 )
             end
-            LP._gpu_apply_maxwell_matvec!(sim, dt)
+            LP._gpu_apply_maxwell_matvec!(sim, dt, true, t_theta)
             for lev in 0:(nlev - 1)
                 AMReX.saxpy!(sim.node_rhs[lev + 1], -1.0, sim.node_matvec_out[lev + 1], 0, 0, 3, 0)
+            end
+        elseif sim.has_dirichlet_E_bc
+            for lev in 0:(nlev - 1)
+                AMReX.set_val!(sim.node_matvec_in[lev + 1], 0.0)
+                LP._apply_sim_node_E_bc!(
+                    sim, lev, sim.node_matvec_in[lev + 1];
+                    time = t_theta, clamp_lev_boundary = (lev == 0),
+                )
+            end
+            LP._gpu_apply_maxwell_matvec!(sim, dt, true, t_theta)
+            for lev in 0:(nlev - 1)
+                AMReX.saxpy!(sim.node_rhs[lev + 1], -1.0, sim.node_matvec_out[lev + 1], 0, 0, 3, 0)
+                LP._gpu_zero_dirichlet_E_nodes!(sim.node_rhs[lev + 1], grid, lev, sim.field_bc)
             end
         end
 
@@ -1467,7 +1605,15 @@ function LP._gpu_solve_implicit_E!(
         b_vec = cache.b_vec
         x0_vec = cache.x0_vec
         _gpu_pack_node_mf_to_vec!(b_vec, sim.node_rhs, node_map, backend)
-        _gpu_pack_node_mf_to_vec!(x0_vec, sim.node_E, node_map, backend)
+        if sim.has_dirichlet_E_bc && !(active_only && boundary_E_theta !== nothing)
+            for lev in 0:(nlev - 1)
+                AMReX.copy!(sim.node_matvec_in[lev + 1], sim.node_E[lev + 1], 0, 0, 3, 0)
+                LP._gpu_zero_dirichlet_E_nodes!(sim.node_matvec_in[lev + 1], grid, lev, sim.field_bc)
+            end
+            _gpu_pack_node_mf_to_vec!(x0_vec, sim.node_matvec_in, node_map, backend)
+        else
+            _gpu_pack_node_mf_to_vec!(x0_vec, sim.node_E, node_map, backend)
+        end
 
         _build_gpu_diag_invB!(cache, sim, node_map, dt, cfg.precond_type, backend)
         ilu_factors = _build_gpu_block_ilu(sim, dt, node_map, cfg.precond_type, backend; active_only = active_only)
@@ -1509,18 +1655,17 @@ function LP._gpu_solve_implicit_E!(
         sim.last_krylov_rnorm = isempty(stats.residuals) ? 0.0 : last(stats.residuals)
         _gpu_unpack_vec_to_node_mf!(
             sim.node_E_theta, sol, grid, sim.field_bc, node_map, backend;
-            apply_bc = !(active_only && boundary_E_theta !== nothing),
+            apply_bc = false,
         )
         if active_only && boundary_E_theta !== nothing
             for lev in 0:(nlev - 1)
                 nEth = sim.node_E_theta[lev + 1]
                 LP._gpu_mask_non_active_nodes!(nEth, boundary_E_theta[lev + 1], grid.node_status[lev + 1])
-                LP.apply_node_E_bc!(grid, lev, nEth, sim.field_bc; clamp_lev_boundary = (lev == 0))
+                LP._apply_sim_node_E_bc!(sim, lev, nEth; time = t_theta, clamp_lev_boundary = (lev == 0))
             end
-        end
-        if sim.ionosphere !== nothing
+        else
             for lev in 0:(nlev - 1)
-                LP._apply_sim_node_E_bc!(sim, lev, sim.node_E_theta[lev + 1]; clamp_lev_boundary = (lev == 0))
+                LP._apply_sim_node_E_bc!(sim, lev, sim.node_E_theta[lev + 1]; time = t_theta, clamp_lev_boundary = (lev == 0))
             end
         end
     end
@@ -1770,7 +1915,7 @@ function LP._gpu_add_curl_upwind_E!(
     return nothing
 end
 
-function LP._gpu_solve_hyp_divB!(sim::LP.ImplicitPICSimulation, dt::Float64)::Nothing
+function LP._gpu_solve_hyp_divB!(sim::LP.ImplicitPICSimulation, dt::Float64, time::Float64)::Nothing
     dt <= 0.0 && return nothing
     grid = sim.grid
     decay = 1.0 - clamp(sim.solver_cfg.hyp_decay, 0.0, 1.0)
@@ -1799,9 +1944,9 @@ function LP._gpu_solve_hyp_divB!(sim::LP.ImplicitPICSimulation, dt::Float64)::No
                 d_b, d_phi, _FT(0.5 * dt * inv_dx[1]), _FT(0.5 * dt * inv_dx[2]), _FT(0.5 * dt * inv_dx[3]),
                 is_fake_2d, mx, my, mz, d_b.n_fabs,
             )
-            LP.apply_center_B_bc!(grid, lev, cB, sim.field_bc)
+            LP._apply_sim_center_B_bc!(sim, lev, cB; time = time)
             LP.average_center_to_node!(cB, sim.node_B[lev + 1]; is_fake_2d = is_fake_2d)
-            LP._apply_sim_node_B_bc!(sim, lev, sim.node_B[lev + 1])
+            LP._apply_sim_node_B_bc!(sim, lev, sim.node_B[lev + 1]; time = time)
         end
     end
     return nothing
@@ -3770,11 +3915,19 @@ function _gpu_eval_cc_residual!(
     nlev = LP.n_levels(grid)
     is_fake_2d = grid.is_fake_2d
     th_dt = 0.5 * dt
+    t_theta = sim.time + th_dt
     c_curl2 = th_dt * th_dt
     c_j = LP.fourPI * th_dt
     do_smooth = cfg.smooth_E && cfg.n_smooth_E > 0
+    has_dir = sim.has_dirichlet_E_bc
 
-    _gpu_unpack_vec_to_node_mf!(sim.node_E_theta, x_vec, grid, sim.field_bc, node_map, backend)
+    _gpu_unpack_vec_to_node_mf!(sim.node_E_theta, x_vec, grid, sim.field_bc, node_map, backend; apply_bc = false)
+    for lev in 0:(nlev - 1)
+        if has_dir && !commit
+            AMReX.copy!(sim.node_matvec_in[lev + 1], sim.node_E_theta[lev + 1], 0, 0, 3, 0)
+        end
+        LP._apply_sim_node_E_bc!(sim, lev, sim.node_E_theta[lev + 1]; time = t_theta, clamp_lev_boundary = (lev == 0))
+    end
 
     for lev in 0:(nlev - 1)
         geom = LP.geometry(grid, lev)
@@ -3791,9 +3944,9 @@ function _gpu_eval_cc_residual!(
 
         AMReX.copy!(cBhalf, sim.center_B[lev + 1], 0, 0, 3, Int(AMReX.n_grow(cBhalf)))
         AMReX.saxpy!(cBhalf, -th_dt, cCurlE, 0, 0, 3, 0)
-        LP.apply_center_B_bc!(grid, lev, cBhalf, sim.field_bc)
+        LP._apply_sim_center_B_bc!(sim, lev, cBhalf; time = t_theta)
         LP.average_center_to_node!(cBhalf, nBhalf; is_fake_2d = is_fake_2d)
-        LP._apply_sim_node_B_bc!(sim, lev, nBhalf)
+        LP._apply_sim_node_B_bc!(sim, lev, nBhalf; time = t_theta)
         if sim.b0 !== nothing
             AMReX.plus!(nBhalf, sim.b0.node_B0[lev + 1], 0, 0, 3, Int(AMReX.n_grow(nBhalf)))
         end
@@ -3812,7 +3965,7 @@ function _gpu_eval_cc_residual!(
                 sim.node_smooth_E[lev + 1], sim.smooth_scratch3[lev + 1],
                 grid, lev, cfg.n_smooth_E, cfg.coef_smooth_E,
             )
-            LP.apply_node_E_bc!(grid, lev, sim.node_smooth_E[lev + 1], sim.field_bc)
+            LP._apply_sim_node_E_bc!(sim, lev, sim.node_smooth_E[lev + 1]; time = t_theta)
         end
         E_push = sim.node_smooth_E
     end
@@ -3850,6 +4003,9 @@ function _gpu_eval_cc_residual!(
             _cc_lincomb_3_kernel!, backend, mx, my, mz, d_out.n_fabs,
             d_out, d_e, d_cc, d_j, _FT(c_curl2), _FT(c_j), mx, my, mz, d_out.n_fabs,
         )
+        if has_dir
+            LP._gpu_copy_dirichlet_E_nodes!(sim.node_matvec_out[lev + 1], sim.node_matvec_in[lev + 1], grid, lev, sim.field_bc)
+        end
     end
 
     _gpu_pack_node_mf_to_vec!(res_vec, sim.node_matvec_out, node_map, backend)
@@ -3985,6 +4141,9 @@ function LP._gpu_step_implicit_pic_cc!(sim::LP.ImplicitPICSimulation, dt::Float6
                 _cc_bfield_kernel!, backend, mx, my, mz, d_out.n_fabs,
                 d_out, d_e, d_cb, _FT(th_dt), mx, my, mz, d_out.n_fabs,
             )
+            if sim.has_dirichlet_E_bc
+                LP._gpu_copy_dirichlet_E_nodes!(sim.node_matvec_out[lev + 1], sim.node_E_theta[lev + 1], grid, lev, sim.field_bc)
+            end
         end
 
         m_aa = max(cfg.anderson_m, 0)
@@ -4159,9 +4318,18 @@ function LP._gpu_step_implicit_pic_cc!(sim::LP.ImplicitPICSimulation, dt::Float6
         sim.last_nl_rnorm = rnorm
 
         _gpu_eval_cc_residual!(res, x_best, sim, b_field, dt, node_map, backend; commit = true, picard_tol = picard_tol_eff)
+        if sim.has_inflow_injection
+            LP._inject_sim_inflow_particles!(sim, dt, sim.time + th_dt)
+        end
 
         @LP.timeit sim.timer "update_fields_from_E_theta!" begin
             LP.update_fields_from_E_theta!(sim, dt)
+        end
+        if nlev > 1
+            LP.sync_amr_fields!(
+                grid, sim.center_B, sim.node_B, sim.node_E, sim.field_bc;
+                time = sim.time + dt, disc_bc = sim.disc_bc, wave_bc = sim.wave_bc, b0 = sim.b0,
+            )
         end
         @LP.timeit sim.timer "sum_implicit_species_moments!" begin
             LP.sum_implicit_species_moments!(sim)

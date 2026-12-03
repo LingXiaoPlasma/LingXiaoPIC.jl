@@ -1012,12 +1012,21 @@ end
     end
 end
 
+const _DUMMY_DISC_PARAMS = LP._DiscFieldParams(
+    LP.DISC_TD, (1.0, 0.0, 0.0), 0.0, 0.0, 1.0, 0.0,
+    (0.0, 0.0, 0.0), (0.0, 0.0, 0.0), (0.0, 0.0, 0.0), (0.0, 0.0, 0.0),
+    0.0, (0.0, 1.0, 0.0), (0.0, 0.0, 1.0), 0.0, 0.0, 0.0, 0.0, 1.0, 0.0,
+)
+
 @kernel function _center_B_outer_axis_kernel!(
-        d_mf, @Const(d::Int), @Const(dlo_d::Int), @Const(dhi_d::Int),
+        d_mf, d_b0, @Const(has_b0::Bool), @Const(pass::Int),
+        @Const(d::Int), @Const(dlo_d::Int), @Const(dhi_d::Int),
         @Const(btype_lo::LP.FieldBCType), @Const(btype_hi::LP.FieldBCType),
         @Const(fixed_lo::NTuple{3, FT}), @Const(fixed_hi::NTuple{3, FT}),
         @Const(wave_amp::NTuple{3, FT}), @Const(wave_freq::FT), @Const(wave_pol::Int),
-        @Const(time::FT),
+        @Const(plo::NTuple{3, Float64}), @Const(dx::NTuple{3, Float64}),
+        @Const(is_fake_2d::Bool), @Const(has_disc::Bool),
+        @Const(disc_p::LP._DiscFieldParams), @Const(time_f64::Float64),
         @Const(fx::Int), @Const(fy::Int), @Const(fz::Int), @Const(nf::Int),
     ) where {FT <: AbstractFloat}
     lin = @index(Global, Linear)
@@ -1032,56 +1041,110 @@ end
             k = Int(arr.lo[3]) + tz0
             coord_d = d == 1 ? i : (d == 2 ? j : k)
             @inbounds if btype_lo != LP.BC_PERIODIC && coord_d < dlo_d
-                i_mir = d == 1 ? (2 * dlo_d - 1 - i) : i
-                j_mir = d == 2 ? (2 * dlo_d - 1 - j) : j
-                k_mir = d == 3 ? (2 * dlo_d - 1 - k) : k
-                i_edge = d == 1 ? dlo_d : i
-                j_edge = d == 2 ? dlo_d : j
-                k_edge = d == 3 ? dlo_d : k
-                if btype_lo == LP.BC_OUTFLOW || btype_lo == LP.BC_ABSORB || btype_lo == LP.BC_VACUUM || btype_lo == LP.BC_SILVER_MULLER
-                    for c in 1:3
-                        arr[i, j, k, c] = arr[i_edge, j_edge, k_edge, c]
+                if pass == 1
+                    if btype_lo == LP.BC_CONDUCTING
+                        i_mir = d == 1 ? (2 * dlo_d - 1 - i) : i
+                        j_mir = d == 2 ? (2 * dlo_d - 1 - j) : j
+                        k_mir = d == 3 ? (2 * dlo_d - 1 - k) : k
+                        for c in 1:3
+                            sgn = (c == d) ? -one(FT) : one(FT)
+                            arr[i, j, k, c] = sgn * arr[i_mir, j_mir, k_mir, c]
+                        end
+                    elseif btype_lo == LP.BC_FIXED
+                        arr[i, j, k, 1] = fixed_lo[1]
+                        arr[i, j, k, 2] = fixed_lo[2]
+                        arr[i, j, k, 3] = fixed_lo[3]
+                    elseif btype_lo == LP.BC_INFLOW
+                        b0x = has_b0 ? d_b0[fab_idx].arr[i, j, k, 1] : zero(FT)
+                        b0y = has_b0 ? d_b0[fab_idx].arr[i, j, k, 2] : zero(FT)
+                        b0z = has_b0 ? d_b0[fab_idx].arr[i, j, k, 3] : zero(FT)
+                        if has_disc
+                            pos = (plo[1] + (i + 0.5) * dx[1], plo[2] + (j + 0.5) * dx[2], is_fake_2d ? 0.0 : plo[3] + (k + 0.5) * dx[3])
+                            bd = LP._eval_disc_B_params(disc_p, pos, time_f64)
+                            arr[i, j, k, 1] = FT(bd[1]) - b0x
+                            arr[i, j, k, 2] = FT(bd[2]) - b0y
+                            arr[i, j, k, 3] = FT(bd[3]) - b0z
+                        else
+                            arr[i, j, k, 1] = fixed_lo[1] - b0x
+                            arr[i, j, k, 2] = fixed_lo[2] - b0y
+                            arr[i, j, k, 3] = fixed_lo[3] - b0z
+                        end
+                    elseif btype_lo == LP.BC_WAVE
+                        b0x = has_b0 ? d_b0[fab_idx].arr[i, j, k, 1] : zero(FT)
+                        b0y = has_b0 ? d_b0[fab_idx].arr[i, j, k, 2] : zero(FT)
+                        b0z = has_b0 ? d_b0[fab_idx].arr[i, j, k, 3] : zero(FT)
+                        ph = wave_freq * FT(time_f64)
+                        arr[i, j, k, 1] = fixed_lo[1] + wave_amp[1] * cos(ph) - b0x
+                        arr[i, j, k, 2] = fixed_lo[2] + wave_amp[2] * cos(ph) - b0y
+                        arr[i, j, k, 3] = fixed_lo[3] + wave_amp[3] * wave_pol * sin(ph) - b0z
                     end
-                elseif btype_lo == LP.BC_CONDUCTING
-                    for c in 1:3
-                        sgn = (c == d) ? -one(FT) : one(FT)
-                        arr[i, j, k, c] = sgn * arr[i_mir, j_mir, k_mir, c]
+                elseif pass == 2
+                    if LP._is_extrap_bc(btype_lo)
+                        i_edge = d == 1 ? dlo_d : i
+                        j_edge = d == 2 ? dlo_d : j
+                        k_edge = d == 3 ? dlo_d : k
+                        for c in 1:3
+                            arr[i, j, k, c] = arr[i_edge, j_edge, k_edge, c]
+                        end
                     end
-                elseif btype_lo == LP.BC_FIXED || btype_lo == LP.BC_INFLOW
-                    arr[i, j, k, 1] = fixed_lo[1]
-                    arr[i, j, k, 2] = fixed_lo[2]
-                    arr[i, j, k, 3] = fixed_lo[3]
-                elseif btype_lo == LP.BC_WAVE
-                    ph = wave_freq * time
-                    arr[i, j, k, 1] = fixed_lo[1] + wave_amp[1] * cos(ph)
-                    arr[i, j, k, 2] = fixed_lo[2] + wave_amp[2] * cos(ph)
-                    arr[i, j, k, 3] = fixed_lo[3] + wave_amp[3] * wave_pol * sin(ph)
+                elseif pass == 3 && has_b0 && (btype_lo == LP.BC_INFLOW || btype_lo == LP.BC_WAVE)
+                    a0 = d_b0[fab_idx].arr
+                    arr[i, j, k, 1] -= a0[i, j, k, 1]
+                    arr[i, j, k, 2] -= a0[i, j, k, 2]
+                    arr[i, j, k, 3] -= a0[i, j, k, 3]
                 end
             elseif btype_hi != LP.BC_PERIODIC && coord_d > dhi_d
-                i_mir = d == 1 ? (2 * dhi_d + 1 - i) : i
-                j_mir = d == 2 ? (2 * dhi_d + 1 - j) : j
-                k_mir = d == 3 ? (2 * dhi_d + 1 - k) : k
-                i_edge = d == 1 ? dhi_d : i
-                j_edge = d == 2 ? dhi_d : j
-                k_edge = d == 3 ? dhi_d : k
-                if btype_hi == LP.BC_OUTFLOW || btype_hi == LP.BC_ABSORB || btype_hi == LP.BC_VACUUM || btype_hi == LP.BC_SILVER_MULLER
-                    for c in 1:3
-                        arr[i, j, k, c] = arr[i_edge, j_edge, k_edge, c]
+                if pass == 1
+                    if btype_hi == LP.BC_CONDUCTING
+                        i_mir = d == 1 ? (2 * dhi_d + 1 - i) : i
+                        j_mir = d == 2 ? (2 * dhi_d + 1 - j) : j
+                        k_mir = d == 3 ? (2 * dhi_d + 1 - k) : k
+                        for c in 1:3
+                            sgn = (c == d) ? -one(FT) : one(FT)
+                            arr[i, j, k, c] = sgn * arr[i_mir, j_mir, k_mir, c]
+                        end
+                    elseif btype_hi == LP.BC_FIXED
+                        arr[i, j, k, 1] = fixed_hi[1]
+                        arr[i, j, k, 2] = fixed_hi[2]
+                        arr[i, j, k, 3] = fixed_hi[3]
+                    elseif btype_hi == LP.BC_INFLOW
+                        b0x = has_b0 ? d_b0[fab_idx].arr[i, j, k, 1] : zero(FT)
+                        b0y = has_b0 ? d_b0[fab_idx].arr[i, j, k, 2] : zero(FT)
+                        b0z = has_b0 ? d_b0[fab_idx].arr[i, j, k, 3] : zero(FT)
+                        if has_disc
+                            pos = (plo[1] + (i + 0.5) * dx[1], plo[2] + (j + 0.5) * dx[2], is_fake_2d ? 0.0 : plo[3] + (k + 0.5) * dx[3])
+                            bd = LP._eval_disc_B_params(disc_p, pos, time_f64)
+                            arr[i, j, k, 1] = FT(bd[1]) - b0x
+                            arr[i, j, k, 2] = FT(bd[2]) - b0y
+                            arr[i, j, k, 3] = FT(bd[3]) - b0z
+                        else
+                            arr[i, j, k, 1] = fixed_hi[1] - b0x
+                            arr[i, j, k, 2] = fixed_hi[2] - b0y
+                            arr[i, j, k, 3] = fixed_hi[3] - b0z
+                        end
+                    elseif btype_hi == LP.BC_WAVE
+                        b0x = has_b0 ? d_b0[fab_idx].arr[i, j, k, 1] : zero(FT)
+                        b0y = has_b0 ? d_b0[fab_idx].arr[i, j, k, 2] : zero(FT)
+                        b0z = has_b0 ? d_b0[fab_idx].arr[i, j, k, 3] : zero(FT)
+                        ph = wave_freq * FT(time_f64)
+                        arr[i, j, k, 1] = fixed_hi[1] + wave_amp[1] * cos(ph) - b0x
+                        arr[i, j, k, 2] = fixed_hi[2] + wave_amp[2] * cos(ph) - b0y
+                        arr[i, j, k, 3] = fixed_hi[3] + wave_amp[3] * wave_pol * sin(ph) - b0z
                     end
-                elseif btype_hi == LP.BC_CONDUCTING
-                    for c in 1:3
-                        sgn = (c == d) ? -one(FT) : one(FT)
-                        arr[i, j, k, c] = sgn * arr[i_mir, j_mir, k_mir, c]
+                elseif pass == 2
+                    if LP._is_extrap_bc(btype_hi)
+                        i_edge = d == 1 ? dhi_d : i
+                        j_edge = d == 2 ? dhi_d : j
+                        k_edge = d == 3 ? dhi_d : k
+                        for c in 1:3
+                            arr[i, j, k, c] = arr[i_edge, j_edge, k_edge, c]
+                        end
                     end
-                elseif btype_hi == LP.BC_FIXED || btype_hi == LP.BC_INFLOW
-                    arr[i, j, k, 1] = fixed_hi[1]
-                    arr[i, j, k, 2] = fixed_hi[2]
-                    arr[i, j, k, 3] = fixed_hi[3]
-                elseif btype_hi == LP.BC_WAVE
-                    ph = wave_freq * time
-                    arr[i, j, k, 1] = fixed_hi[1] + wave_amp[1] * cos(ph)
-                    arr[i, j, k, 2] = fixed_hi[2] + wave_amp[2] * cos(ph)
-                    arr[i, j, k, 3] = fixed_hi[3] + wave_amp[3] * wave_pol * sin(ph)
+                elseif pass == 3 && has_b0 && (btype_hi == LP.BC_INFLOW || btype_hi == LP.BC_WAVE)
+                    a0 = d_b0[fab_idx].arr
+                    arr[i, j, k, 1] -= a0[i, j, k, 1]
+                    arr[i, j, k, 2] -= a0[i, j, k, 2]
+                    arr[i, j, k, 3] -= a0[i, j, k, 3]
                 end
             end
         end
@@ -1112,7 +1175,7 @@ end
 
 function LP._gpu_apply_center_B_bc!(
         grid::LP.PICGrid, lev::Int, center_B, bc::LP.FieldBCConfig,
-        time::Float64, wave_bc, disc_bc, clamp_lev_boundary::Bool,
+        time::Float64, wave_bc, disc_bc, center_B0, clamp_lev_boundary::Bool,
     )::Nothing
     geom = LP.geometry(grid, lev)
     _with_ext_stream(; sync_on_exit = true) do
@@ -1122,27 +1185,66 @@ function LP._gpu_apply_center_B_bc!(
         fx = Int(fdims[1]); fy = Int(fdims[2]); fz = Int(fdims[3])
 
         if lev == 0 && !all(grid.config.is_periodic)
-            if wave_bc === nothing && disc_bc === nothing
-                rx_dom, ry_dom, rz_dom = grid.domain_bounds[1]
-                dlo = (first(rx_dom), first(ry_dom), first(rz_dom))
-                dhi = (last(rx_dom), last(ry_dom), last(rz_dom))
-                max_d = grid.is_fake_2d ? 2 : 3
-                for d in 1:max_d
-                    grid.config.is_periodic[d] && continue
-                    (bc.lo[d] == LP.BC_PERIODIC && bc.hi[d] == LP.BC_PERIODIC) && continue
-                    _launch_3d!(
-                        _center_B_outer_axis_kernel!, backend, fx, fy, fz, d_mf.n_fabs,
-                        d_mf, d, dlo[d], dhi[d], bc.lo[d], bc.hi[d],
-                        _FT.(bc.fixed_B_lo[d]), _FT.(bc.fixed_B_hi[d]),
-                        _FT.(bc.wave_amp), _FT(bc.wave_freq), bc.wave_pol, _FT(time),
-                        fx, fy, fz, d_mf.n_fabs,
-                    )
+            rx_dom, ry_dom, rz_dom = grid.domain_bounds[1]
+            dlo = (first(rx_dom), first(ry_dom), first(rz_dom))
+            dhi = (last(rx_dom), last(ry_dom), last(rz_dom))
+            max_d = grid.is_fake_2d ? 2 : 3
+            has_b0 = center_B0 !== nothing
+            d_b0 = has_b0 ? _get_desc(center_B0) : d_mf
+            plo = AMReX.prob_lo_tuple(geom)
+            dx = AMReX.cell_sizes(geom)
+            has_disc = disc_bc !== nothing
+            disc_p = has_disc ? LP._disc_field_params(disc_bc) : _DUMMY_DISC_PARAMS
+
+            if wave_bc === nothing
+                has_extrap, has_dir_cond = LP._outer_bc_passes(grid, bc)
+                if has_extrap
+                    for d in 1:max_d
+                        grid.config.is_periodic[d] && continue
+                        (LP._is_extrap_bc(bc.lo[d]) || LP._is_extrap_bc(bc.hi[d])) || continue
+                        _launch_3d!(
+                            _center_B_outer_axis_kernel!, backend, fx, fy, fz, d_mf.n_fabs,
+                            d_mf, d_b0, false, 2, d, dlo[d], dhi[d], bc.lo[d], bc.hi[d],
+                            _FT.(bc.fixed_B_lo[d]), _FT.(bc.fixed_B_hi[d]),
+                            _FT.(bc.wave_amp), _FT(bc.wave_freq), bc.wave_pol,
+                            plo, dx, grid.is_fake_2d, false, _DUMMY_DISC_PARAMS, time,
+                            fx, fy, fz, d_mf.n_fabs,
+                        )
+                    end
+                end
+                if has_dir_cond
+                    for d in 1:max_d
+                        grid.config.is_periodic[d] && continue
+                        (LP._is_dirichlet_or_cond_bc(bc.lo[d]) || LP._is_dirichlet_or_cond_bc(bc.hi[d])) || continue
+                        _launch_3d!(
+                            _center_B_outer_axis_kernel!, backend, fx, fy, fz, d_mf.n_fabs,
+                            d_mf, d_b0, has_b0, 1, d, dlo[d], dhi[d], bc.lo[d], bc.hi[d],
+                            _FT.(bc.fixed_B_lo[d]), _FT.(bc.fixed_B_hi[d]),
+                            _FT.(bc.wave_amp), _FT(bc.wave_freq), bc.wave_pol,
+                            plo, dx, grid.is_fake_2d, has_disc, disc_p, time,
+                            fx, fy, fz, d_mf.n_fabs,
+                        )
+                    end
                 end
             else
                 pinned = AMReX.pinned_multifab(center_B)
                 AMReX.copy_mf_to_host!(pinned, center_B; nghost = -1, sync = true)
-                LP._apply_center_B_outer_bc!(grid, geom, pinned, bc, time, wave_bc, disc_bc)
+                LP._apply_center_B_outer_bc!(grid, geom, pinned, bc, time, wave_bc, disc_bc, nothing)
                 AMReX.copy_mf_to_device!(center_B, pinned; nghost = -1, sync = true)
+                if has_b0
+                    for d in 1:max_d
+                        grid.config.is_periodic[d] && continue
+                        (bc.lo[d] == LP.BC_INFLOW || bc.lo[d] == LP.BC_WAVE || bc.hi[d] == LP.BC_INFLOW || bc.hi[d] == LP.BC_WAVE) || continue
+                        _launch_3d!(
+                            _center_B_outer_axis_kernel!, backend, fx, fy, fz, d_mf.n_fabs,
+                            d_mf, d_b0, true, 3, d, dlo[d], dhi[d], bc.lo[d], bc.hi[d],
+                            _FT.(bc.fixed_B_lo[d]), _FT.(bc.fixed_B_hi[d]),
+                            _FT.(bc.wave_amp), _FT(bc.wave_freq), bc.wave_pol,
+                            plo, dx, grid.is_fake_2d, false, _DUMMY_DISC_PARAMS, time,
+                            fx, fy, fz, d_mf.n_fabs,
+                        )
+                    end
+                end
             end
         elseif lev > 0 && clamp_lev_boundary
             d_cs = _get_desc(grid.cell_status[lev + 1])
@@ -1169,9 +1271,14 @@ function LP._gpu_apply_center_B_bc!(
 end
 
 @kernel function _node_B_outer_axis_kernel!(
-        d_mf, @Const(d::Int), @Const(dlo_d::Int), @Const(dhi_d::Int),
+        d_mf, d_b0, @Const(has_b0::Bool), @Const(pass::Int),
+        @Const(d::Int), @Const(dlo_d::Int), @Const(dhi_d::Int),
         @Const(btype_lo::LP.FieldBCType), @Const(btype_hi::LP.FieldBCType),
         @Const(fixed_lo::NTuple{3, FT}), @Const(fixed_hi::NTuple{3, FT}),
+        @Const(wave_amp::NTuple{3, FT}), @Const(wave_freq::FT), @Const(wave_pol::Int),
+        @Const(plo::NTuple{3, Float64}), @Const(dx::NTuple{3, Float64}),
+        @Const(is_fake_2d::Bool), @Const(has_disc::Bool),
+        @Const(disc_p::LP._DiscFieldParams), @Const(time_f64::Float64),
         @Const(fx::Int), @Const(fy::Int), @Const(fz::Int), @Const(nf::Int),
     ) where {FT <: AbstractFloat}
     lin = @index(Global, Linear)
@@ -1186,48 +1293,108 @@ end
             k = Int(arr.lo[3]) + tz0
             coord_d = d == 1 ? i : (d == 2 ? j : k)
             @inbounds if btype_lo != LP.BC_PERIODIC && coord_d <= dlo_d
-                i_edge = d == 1 ? dlo_d : i; j_edge = d == 2 ? dlo_d : j; k_edge = d == 3 ? dlo_d : k
-                i_in = d == 1 ? (dlo_d + 1) : i; j_in = d == 2 ? (dlo_d + 1) : j; k_in = d == 3 ? (dlo_d + 1) : k
-                if btype_lo == LP.BC_OUTFLOW || btype_lo == LP.BC_SILVER_MULLER || btype_lo == LP.BC_ABSORB || btype_lo == LP.BC_VACUUM
-                    if coord_d < dlo_d
+                if pass == 1
+                    if btype_lo == LP.BC_CONDUCTING
+                        i_in = d == 1 ? (dlo_d + 1) : i; j_in = d == 2 ? (dlo_d + 1) : j; k_in = d == 3 ? (dlo_d + 1) : k
+                        if coord_d == dlo_d
+                            arr[i, j, k, d] = zero(FT)
+                        else
+                            for c in 1:3
+                                arr[i, j, k, c] = (c == d) ? zero(FT) : arr[i_in, j_in, k_in, c]
+                            end
+                        end
+                    elseif btype_lo == LP.BC_FIXED
+                        arr[i, j, k, 1] = fixed_lo[1]
+                        arr[i, j, k, 2] = fixed_lo[2]
+                        arr[i, j, k, 3] = fixed_lo[3]
+                    elseif btype_lo == LP.BC_INFLOW
+                        b0x = has_b0 ? d_b0[fab_idx].arr[i, j, k, 1] : zero(FT)
+                        b0y = has_b0 ? d_b0[fab_idx].arr[i, j, k, 2] : zero(FT)
+                        b0z = has_b0 ? d_b0[fab_idx].arr[i, j, k, 3] : zero(FT)
+                        if has_disc
+                            pos = (plo[1] + i * dx[1], plo[2] + j * dx[2], is_fake_2d ? 0.0 : plo[3] + k * dx[3])
+                            bd = LP._eval_disc_B_params(disc_p, pos, time_f64)
+                            arr[i, j, k, 1] = FT(bd[1]) - b0x
+                            arr[i, j, k, 2] = FT(bd[2]) - b0y
+                            arr[i, j, k, 3] = FT(bd[3]) - b0z
+                        else
+                            arr[i, j, k, 1] = fixed_lo[1] - b0x
+                            arr[i, j, k, 2] = fixed_lo[2] - b0y
+                            arr[i, j, k, 3] = fixed_lo[3] - b0z
+                        end
+                    elseif btype_lo == LP.BC_WAVE
+                        b0x = has_b0 ? d_b0[fab_idx].arr[i, j, k, 1] : zero(FT)
+                        b0y = has_b0 ? d_b0[fab_idx].arr[i, j, k, 2] : zero(FT)
+                        b0z = has_b0 ? d_b0[fab_idx].arr[i, j, k, 3] : zero(FT)
+                        ph = wave_freq * FT(time_f64)
+                        arr[i, j, k, 1] = fixed_lo[1] + wave_amp[1] * cos(ph) - b0x
+                        arr[i, j, k, 2] = fixed_lo[2] + wave_amp[2] * cos(ph) - b0y
+                        arr[i, j, k, 3] = fixed_lo[3] + wave_amp[3] * wave_pol * sin(ph) - b0z
+                    end
+                elseif pass == 2
+                    if LP._is_extrap_bc(btype_lo) && coord_d < dlo_d
+                        i_edge = d == 1 ? dlo_d : i; j_edge = d == 2 ? dlo_d : j; k_edge = d == 3 ? dlo_d : k
                         for c in 1:3
                             arr[i, j, k, c] = arr[i_edge, j_edge, k_edge, c]
                         end
                     end
-                elseif btype_lo == LP.BC_CONDUCTING
-                    if coord_d == dlo_d
-                        arr[i, j, k, d] = zero(FT)
-                    else
-                        for c in 1:3
-                            arr[i, j, k, c] = (c == d) ? zero(FT) : arr[i_in, j_in, k_in, c]
-                        end
-                    end
-                elseif btype_lo == LP.BC_FIXED || btype_lo == LP.BC_INFLOW
-                    arr[i, j, k, 1] = fixed_lo[1]
-                    arr[i, j, k, 2] = fixed_lo[2]
-                    arr[i, j, k, 3] = fixed_lo[3]
+                elseif pass == 3 && has_b0 && (btype_lo == LP.BC_INFLOW || btype_lo == LP.BC_WAVE)
+                    a0 = d_b0[fab_idx].arr
+                    arr[i, j, k, 1] -= a0[i, j, k, 1]
+                    arr[i, j, k, 2] -= a0[i, j, k, 2]
+                    arr[i, j, k, 3] -= a0[i, j, k, 3]
                 end
             elseif btype_hi != LP.BC_PERIODIC && coord_d >= dhi_d
-                i_edge = d == 1 ? dhi_d : i; j_edge = d == 2 ? dhi_d : j; k_edge = d == 3 ? dhi_d : k
-                i_in = d == 1 ? (dhi_d - 1) : i; j_in = d == 2 ? (dhi_d - 1) : j; k_in = d == 3 ? (dhi_d - 1) : k
-                if btype_hi == LP.BC_OUTFLOW || btype_hi == LP.BC_SILVER_MULLER || btype_hi == LP.BC_ABSORB || btype_hi == LP.BC_VACUUM
-                    if coord_d > dhi_d
+                if pass == 1
+                    if btype_hi == LP.BC_CONDUCTING
+                        i_in = d == 1 ? (dhi_d - 1) : i; j_in = d == 2 ? (dhi_d - 1) : j; k_in = d == 3 ? (dhi_d - 1) : k
+                        if coord_d == dhi_d
+                            arr[i, j, k, d] = zero(FT)
+                        else
+                            for c in 1:3
+                                arr[i, j, k, c] = (c == d) ? zero(FT) : arr[i_in, j_in, k_in, c]
+                            end
+                        end
+                    elseif btype_hi == LP.BC_FIXED
+                        arr[i, j, k, 1] = fixed_hi[1]
+                        arr[i, j, k, 2] = fixed_hi[2]
+                        arr[i, j, k, 3] = fixed_hi[3]
+                    elseif btype_hi == LP.BC_INFLOW
+                        b0x = has_b0 ? d_b0[fab_idx].arr[i, j, k, 1] : zero(FT)
+                        b0y = has_b0 ? d_b0[fab_idx].arr[i, j, k, 2] : zero(FT)
+                        b0z = has_b0 ? d_b0[fab_idx].arr[i, j, k, 3] : zero(FT)
+                        if has_disc
+                            pos = (plo[1] + i * dx[1], plo[2] + j * dx[2], is_fake_2d ? 0.0 : plo[3] + k * dx[3])
+                            bd = LP._eval_disc_B_params(disc_p, pos, time_f64)
+                            arr[i, j, k, 1] = FT(bd[1]) - b0x
+                            arr[i, j, k, 2] = FT(bd[2]) - b0y
+                            arr[i, j, k, 3] = FT(bd[3]) - b0z
+                        else
+                            arr[i, j, k, 1] = fixed_hi[1] - b0x
+                            arr[i, j, k, 2] = fixed_hi[2] - b0y
+                            arr[i, j, k, 3] = fixed_hi[3] - b0z
+                        end
+                    elseif btype_hi == LP.BC_WAVE
+                        b0x = has_b0 ? d_b0[fab_idx].arr[i, j, k, 1] : zero(FT)
+                        b0y = has_b0 ? d_b0[fab_idx].arr[i, j, k, 2] : zero(FT)
+                        b0z = has_b0 ? d_b0[fab_idx].arr[i, j, k, 3] : zero(FT)
+                        ph = wave_freq * FT(time_f64)
+                        arr[i, j, k, 1] = fixed_hi[1] + wave_amp[1] * cos(ph) - b0x
+                        arr[i, j, k, 2] = fixed_hi[2] + wave_amp[2] * cos(ph) - b0y
+                        arr[i, j, k, 3] = fixed_hi[3] + wave_amp[3] * wave_pol * sin(ph) - b0z
+                    end
+                elseif pass == 2
+                    if LP._is_extrap_bc(btype_hi) && coord_d > dhi_d
+                        i_edge = d == 1 ? dhi_d : i; j_edge = d == 2 ? dhi_d : j; k_edge = d == 3 ? dhi_d : k
                         for c in 1:3
                             arr[i, j, k, c] = arr[i_edge, j_edge, k_edge, c]
                         end
                     end
-                elseif btype_hi == LP.BC_CONDUCTING
-                    if coord_d == dhi_d
-                        arr[i, j, k, d] = zero(FT)
-                    else
-                        for c in 1:3
-                            arr[i, j, k, c] = (c == d) ? zero(FT) : arr[i_in, j_in, k_in, c]
-                        end
-                    end
-                elseif btype_hi == LP.BC_FIXED || btype_hi == LP.BC_INFLOW
-                    arr[i, j, k, 1] = fixed_hi[1]
-                    arr[i, j, k, 2] = fixed_hi[2]
-                    arr[i, j, k, 3] = fixed_hi[3]
+                elseif pass == 3 && has_b0 && (btype_hi == LP.BC_INFLOW || btype_hi == LP.BC_WAVE)
+                    a0 = d_b0[fab_idx].arr
+                    arr[i, j, k, 1] -= a0[i, j, k, 1]
+                    arr[i, j, k, 2] -= a0[i, j, k, 2]
+                    arr[i, j, k, 3] -= a0[i, j, k, 3]
                 end
             end
         end
@@ -1300,7 +1467,7 @@ end
 
 function LP._gpu_apply_node_B_bc_core!(
         grid::LP.PICGrid, lev::Int, node_B, bc::LP.FieldBCConfig,
-        node_B0, clamp_lev_boundary::Bool,
+        node_B0, time::Float64, wave_bc, disc_bc, clamp_lev_boundary::Bool,
     )::Nothing
     geom = LP.geometry(grid, lev)
     _with_ext_stream(; sync_on_exit = true) do
@@ -1314,14 +1481,62 @@ function LP._gpu_apply_node_B_bc_core!(
             dlo = (first(rx_dom), first(ry_dom), first(rz_dom))
             dhi = (last(rx_dom) + 1, last(ry_dom) + 1, last(rz_dom) + 1)
             max_d = grid.is_fake_2d ? 2 : 3
-            for d in 1:max_d
-                grid.config.is_periodic[d] && continue
-                (bc.lo[d] == LP.BC_PERIODIC && bc.hi[d] == LP.BC_PERIODIC) && continue
-                _launch_3d!(
-                    _node_B_outer_axis_kernel!, backend, fx, fy, fz, d_mf.n_fabs,
-                    d_mf, d, dlo[d], dhi[d], bc.lo[d], bc.hi[d],
-                    _FT.(bc.fixed_B_lo[d]), _FT.(bc.fixed_B_hi[d]), fx, fy, fz, d_mf.n_fabs,
-                )
+            has_b0 = node_B0 !== nothing
+            d_b0 = has_b0 ? _get_desc(node_B0) : d_mf
+            plo = AMReX.prob_lo_tuple(geom)
+            dx = AMReX.cell_sizes(geom)
+            has_disc = disc_bc !== nothing
+            disc_p = has_disc ? LP._disc_field_params(disc_bc) : _DUMMY_DISC_PARAMS
+
+            if wave_bc === nothing
+                has_extrap, has_dir_cond = LP._outer_bc_passes(grid, bc)
+                if has_extrap
+                    for d in 1:max_d
+                        grid.config.is_periodic[d] && continue
+                        (LP._is_extrap_bc(bc.lo[d]) || LP._is_extrap_bc(bc.hi[d])) || continue
+                        _launch_3d!(
+                            _node_B_outer_axis_kernel!, backend, fx, fy, fz, d_mf.n_fabs,
+                            d_mf, d_b0, false, 2, d, dlo[d], dhi[d], bc.lo[d], bc.hi[d],
+                            _FT.(bc.fixed_B_lo[d]), _FT.(bc.fixed_B_hi[d]),
+                            _FT.(bc.wave_amp), _FT(bc.wave_freq), bc.wave_pol,
+                            plo, dx, grid.is_fake_2d, false, _DUMMY_DISC_PARAMS, time,
+                            fx, fy, fz, d_mf.n_fabs,
+                        )
+                    end
+                end
+                if has_dir_cond
+                    for d in 1:max_d
+                        grid.config.is_periodic[d] && continue
+                        (LP._is_dirichlet_or_cond_bc(bc.lo[d]) || LP._is_dirichlet_or_cond_bc(bc.hi[d])) || continue
+                        _launch_3d!(
+                            _node_B_outer_axis_kernel!, backend, fx, fy, fz, d_mf.n_fabs,
+                            d_mf, d_b0, has_b0, 1, d, dlo[d], dhi[d], bc.lo[d], bc.hi[d],
+                            _FT.(bc.fixed_B_lo[d]), _FT.(bc.fixed_B_hi[d]),
+                            _FT.(bc.wave_amp), _FT(bc.wave_freq), bc.wave_pol,
+                            plo, dx, grid.is_fake_2d, has_disc, disc_p, time,
+                            fx, fy, fz, d_mf.n_fabs,
+                        )
+                    end
+                end
+            else
+                pinned = AMReX.pinned_multifab(node_B)
+                AMReX.copy_mf_to_host!(pinned, node_B; nghost = -1, sync = true)
+                LP._apply_node_B_outer_bc!(grid, geom, pinned, bc, time, wave_bc, disc_bc, nothing)
+                AMReX.copy_mf_to_device!(node_B, pinned; nghost = -1, sync = true)
+                if has_b0
+                    for d in 1:max_d
+                        grid.config.is_periodic[d] && continue
+                        (bc.lo[d] == LP.BC_INFLOW || bc.lo[d] == LP.BC_WAVE || bc.hi[d] == LP.BC_INFLOW || bc.hi[d] == LP.BC_WAVE) || continue
+                        _launch_3d!(
+                            _node_B_outer_axis_kernel!, backend, fx, fy, fz, d_mf.n_fabs,
+                            d_mf, d_b0, true, 3, d, dlo[d], dhi[d], bc.lo[d], bc.hi[d],
+                            _FT.(bc.fixed_B_lo[d]), _FT.(bc.fixed_B_hi[d]),
+                            _FT.(bc.wave_amp), _FT(bc.wave_freq), bc.wave_pol,
+                            plo, dx, grid.is_fake_2d, false, _DUMMY_DISC_PARAMS, time,
+                            fx, fy, fz, d_mf.n_fabs,
+                        )
+                    end
+                end
             end
         elseif lev > 0 && clamp_lev_boundary
             d_ns = _get_desc(grid.node_status[lev + 1])
@@ -1342,9 +1557,14 @@ function LP._gpu_apply_node_B_bc_core!(
 end
 
 @kernel function _node_E_outer_axis_kernel!(
-        d_mf, @Const(d::Int), @Const(dlo_d::Int), @Const(dhi_d::Int),
+        d_mf, @Const(pass::Int),
+        @Const(d::Int), @Const(dlo_d::Int), @Const(dhi_d::Int),
         @Const(btype_lo::LP.FieldBCType), @Const(btype_hi::LP.FieldBCType),
         @Const(fixed_lo::NTuple{3, FT}), @Const(fixed_hi::NTuple{3, FT}),
+        @Const(plo::NTuple{3, Float64}), @Const(dx::NTuple{3, Float64}),
+        @Const(is_fake_2d::Bool), @Const(has_disc::Bool),
+        @Const(disc_p::LP._DiscFieldParams), @Const(time_f64::Float64),
+        @Const(homogeneous::Bool),
         @Const(fx::Int), @Const(fy::Int), @Const(fz::Int), @Const(nf::Int),
     ) where {FT <: AbstractFloat}
     lin = @index(Global, Linear)
@@ -1359,46 +1579,76 @@ end
             k = Int(arr.lo[3]) + tz0
             coord_d = d == 1 ? i : (d == 2 ? j : k)
             @inbounds if btype_lo != LP.BC_PERIODIC && coord_d <= dlo_d
-                i_edge = d == 1 ? dlo_d : i; j_edge = d == 2 ? dlo_d : j; k_edge = d == 3 ? dlo_d : k
-                if btype_lo == LP.BC_OUTFLOW || btype_lo == LP.BC_ABSORB || btype_lo == LP.BC_VACUUM || btype_lo == LP.BC_SILVER_MULLER
-                    if coord_d < dlo_d
+                if pass == 1
+                    if btype_lo == LP.BC_CONDUCTING
+                        i_edge = d == 1 ? dlo_d : i; j_edge = d == 2 ? dlo_d : j; k_edge = d == 3 ? dlo_d : k
+                        for c in 1:3
+                            if c != d
+                                arr[i, j, k, c] = zero(FT)
+                            elseif coord_d < dlo_d
+                                arr[i, j, k, c] = arr[i_edge, j_edge, k_edge, c]
+                            end
+                        end
+                    elseif LP._is_dirichlet_bc(btype_lo)
+                        if homogeneous
+                            arr[i, j, k, 1] = zero(FT)
+                            arr[i, j, k, 2] = zero(FT)
+                            arr[i, j, k, 3] = zero(FT)
+                        elseif btype_lo == LP.BC_INFLOW && has_disc
+                            pos = (plo[1] + i * dx[1], plo[2] + j * dx[2], is_fake_2d ? 0.0 : plo[3] + k * dx[3])
+                            ed = LP._eval_disc_E_params(disc_p, pos, time_f64)
+                            arr[i, j, k, 1] = FT(ed[1])
+                            arr[i, j, k, 2] = FT(ed[2])
+                            arr[i, j, k, 3] = FT(ed[3])
+                        else
+                            arr[i, j, k, 1] = fixed_lo[1]
+                            arr[i, j, k, 2] = fixed_lo[2]
+                            arr[i, j, k, 3] = fixed_lo[3]
+                        end
+                    end
+                elseif pass == 2
+                    if LP._is_extrap_bc(btype_lo) && coord_d < dlo_d
+                        i_edge = d == 1 ? dlo_d : i; j_edge = d == 2 ? dlo_d : j; k_edge = d == 3 ? dlo_d : k
                         for c in 1:3
                             arr[i, j, k, c] = arr[i_edge, j_edge, k_edge, c]
                         end
                     end
-                elseif btype_lo == LP.BC_CONDUCTING
-                    for c in 1:3
-                        if c != d
-                            arr[i, j, k, c] = zero(FT)
-                        elseif coord_d < dlo_d
-                            arr[i, j, k, c] = arr[i_edge, j_edge, k_edge, c]
-                        end
-                    end
-                elseif btype_lo == LP.BC_FIXED || btype_lo == LP.BC_INFLOW || btype_lo == LP.BC_WAVE
-                    arr[i, j, k, 1] = fixed_lo[1]
-                    arr[i, j, k, 2] = fixed_lo[2]
-                    arr[i, j, k, 3] = fixed_lo[3]
                 end
             elseif btype_hi != LP.BC_PERIODIC && coord_d >= dhi_d
-                i_edge = d == 1 ? dhi_d : i; j_edge = d == 2 ? dhi_d : j; k_edge = d == 3 ? dhi_d : k
-                if btype_hi == LP.BC_OUTFLOW || btype_hi == LP.BC_ABSORB || btype_hi == LP.BC_VACUUM || btype_hi == LP.BC_SILVER_MULLER
-                    if coord_d > dhi_d
+                if pass == 1
+                    if btype_hi == LP.BC_CONDUCTING
+                        i_edge = d == 1 ? dhi_d : i; j_edge = d == 2 ? dhi_d : j; k_edge = d == 3 ? dhi_d : k
+                        for c in 1:3
+                            if c != d
+                                arr[i, j, k, c] = zero(FT)
+                            elseif coord_d > dhi_d
+                                arr[i, j, k, c] = arr[i_edge, j_edge, k_edge, c]
+                            end
+                        end
+                    elseif LP._is_dirichlet_bc(btype_hi)
+                        if homogeneous
+                            arr[i, j, k, 1] = zero(FT)
+                            arr[i, j, k, 2] = zero(FT)
+                            arr[i, j, k, 3] = zero(FT)
+                        elseif btype_hi == LP.BC_INFLOW && has_disc
+                            pos = (plo[1] + i * dx[1], plo[2] + j * dx[2], is_fake_2d ? 0.0 : plo[3] + k * dx[3])
+                            ed = LP._eval_disc_E_params(disc_p, pos, time_f64)
+                            arr[i, j, k, 1] = FT(ed[1])
+                            arr[i, j, k, 2] = FT(ed[2])
+                            arr[i, j, k, 3] = FT(ed[3])
+                        else
+                            arr[i, j, k, 1] = fixed_hi[1]
+                            arr[i, j, k, 2] = fixed_hi[2]
+                            arr[i, j, k, 3] = fixed_hi[3]
+                        end
+                    end
+                elseif pass == 2
+                    if LP._is_extrap_bc(btype_hi) && coord_d > dhi_d
+                        i_edge = d == 1 ? dhi_d : i; j_edge = d == 2 ? dhi_d : j; k_edge = d == 3 ? dhi_d : k
                         for c in 1:3
                             arr[i, j, k, c] = arr[i_edge, j_edge, k_edge, c]
                         end
                     end
-                elseif btype_hi == LP.BC_CONDUCTING
-                    for c in 1:3
-                        if c != d
-                            arr[i, j, k, c] = zero(FT)
-                        elseif coord_d > dhi_d
-                            arr[i, j, k, c] = arr[i_edge, j_edge, k_edge, c]
-                        end
-                    end
-                elseif btype_hi == LP.BC_FIXED || btype_hi == LP.BC_INFLOW || btype_hi == LP.BC_WAVE
-                    arr[i, j, k, 1] = fixed_hi[1]
-                    arr[i, j, k, 2] = fixed_hi[2]
-                    arr[i, j, k, 3] = fixed_hi[3]
                 end
             end
         end
@@ -1429,7 +1679,8 @@ end
 
 function LP._gpu_apply_node_E_bc!(
         grid::LP.PICGrid, lev::Int, node_E, bc::LP.FieldBCConfig,
-        time::Float64, wave_bc, disc_bc, clamp_lev_boundary::Bool, ionosphere, b0,
+        time::Float64, wave_bc, disc_bc, clamp_lev_boundary::Bool,
+        ionosphere, b0, homogeneous::Bool,
     )::Nothing
     geom = LP.geometry(grid, lev)
     _with_ext_stream(; sync_on_exit = true) do
@@ -1439,24 +1690,46 @@ function LP._gpu_apply_node_E_bc!(
         fx = Int(fdims[1]); fy = Int(fdims[2]); fz = Int(fdims[3])
 
         if lev == 0 && !all(grid.config.is_periodic)
-            if wave_bc === nothing && disc_bc === nothing
+            if wave_bc === nothing || homogeneous
                 rx_dom, ry_dom, rz_dom = grid.domain_bounds[1]
                 dlo = (first(rx_dom), first(ry_dom), first(rz_dom))
                 dhi = (last(rx_dom) + 1, last(ry_dom) + 1, last(rz_dom) + 1)
                 max_d = grid.is_fake_2d ? 2 : 3
-                for d in 1:max_d
-                    grid.config.is_periodic[d] && continue
-                    (bc.lo[d] == LP.BC_PERIODIC && bc.hi[d] == LP.BC_PERIODIC) && continue
-                    _launch_3d!(
-                        _node_E_outer_axis_kernel!, backend, fx, fy, fz, d_mf.n_fabs,
-                        d_mf, d, dlo[d], dhi[d], bc.lo[d], bc.hi[d],
-                        _FT.(bc.fixed_E_lo[d]), _FT.(bc.fixed_E_hi[d]), fx, fy, fz, d_mf.n_fabs,
-                    )
+                plo = AMReX.prob_lo_tuple(geom)
+                dx = AMReX.cell_sizes(geom)
+                has_disc = !homogeneous && disc_bc !== nothing
+                disc_p = has_disc ? LP._disc_field_params(disc_bc) : _DUMMY_DISC_PARAMS
+                has_extrap, has_dir_cond = LP._outer_bc_passes(grid, bc)
+                if has_extrap
+                    for d in 1:max_d
+                        grid.config.is_periodic[d] && continue
+                        (LP._is_extrap_bc(bc.lo[d]) || LP._is_extrap_bc(bc.hi[d])) || continue
+                        _launch_3d!(
+                            _node_E_outer_axis_kernel!, backend, fx, fy, fz, d_mf.n_fabs,
+                            d_mf, 2, d, dlo[d], dhi[d], bc.lo[d], bc.hi[d],
+                            _FT.(bc.fixed_E_lo[d]), _FT.(bc.fixed_E_hi[d]),
+                            plo, dx, grid.is_fake_2d, false, _DUMMY_DISC_PARAMS, time, homogeneous,
+                            fx, fy, fz, d_mf.n_fabs,
+                        )
+                    end
+                end
+                if has_dir_cond
+                    for d in 1:max_d
+                        grid.config.is_periodic[d] && continue
+                        (LP._is_dirichlet_or_cond_bc(bc.lo[d]) || LP._is_dirichlet_or_cond_bc(bc.hi[d])) || continue
+                        _launch_3d!(
+                            _node_E_outer_axis_kernel!, backend, fx, fy, fz, d_mf.n_fabs,
+                            d_mf, 1, d, dlo[d], dhi[d], bc.lo[d], bc.hi[d],
+                            _FT.(bc.fixed_E_lo[d]), _FT.(bc.fixed_E_hi[d]),
+                            plo, dx, grid.is_fake_2d, has_disc, disc_p, time, homogeneous,
+                            fx, fy, fz, d_mf.n_fabs,
+                        )
+                    end
                 end
             else
                 pinned = AMReX.pinned_multifab(node_E)
                 AMReX.copy_mf_to_host!(pinned, node_E; nghost = -1, sync = true)
-                LP._apply_node_E_outer_bc!(grid, geom, pinned, bc, time, wave_bc, disc_bc)
+                LP._apply_node_E_outer_bc!(grid, geom, pinned, bc, time, wave_bc, disc_bc, homogeneous)
                 AMReX.copy_mf_to_device!(node_E, pinned; nghost = -1, sync = true)
             end
         elseif lev > 0 && clamp_lev_boundary
@@ -1478,7 +1751,7 @@ function LP._gpu_apply_node_E_bc!(
                 )
                 AMReX.fill_boundary!(node_E, geom)
             elseif bmode == LP.BODY_IONOSPHERE
-                if ionosphere !== nothing
+                if !homogeneous && ionosphere !== nothing
                     pinned = AMReX.pinned_multifab(node_E)
                     AMReX.copy_mf_to_host!(pinned, node_E; nghost = -1, sync = true)
                     LP.apply_ionosphere_E_bc!(pinned, grid, lev, ionosphere; b0 = b0)
@@ -1496,6 +1769,69 @@ function LP._gpu_apply_node_E_bc!(
         end
 
         LP.apply_fake2d_k_clamp!(node_E, grid.is_fake_2d)
+    end
+    return nothing
+end
+
+@kernel function _ambipolar_E_cond_axis_kernel!(
+        d_mf, @Const(d::Int), @Const(dlo_d::Int), @Const(dhi_d::Int),
+        @Const(cond_lo::Bool), @Const(cond_hi::Bool),
+        @Const(mx::Int), @Const(my::Int), @Const(mz::Int), @Const(nf::Int),
+    )
+    lin = @index(Global, Linear)
+    if lin <= mx * my * mz * nf
+        tx0, ty0, tz0, fab_idx = _decode_4d(lin, mx, my, mz)
+        em = @inbounds d_mf[fab_idx]
+        if tx0 < Int(em.valid_dims[1]) && ty0 < Int(em.valid_dims[2]) && tz0 < Int(em.valid_dims[3])
+            i = Int(em.valid_lo[1]) + tx0
+            j = Int(em.valid_lo[2]) + ty0
+            k = Int(em.valid_lo[3]) + tz0
+            coord_d = d == 1 ? i : (d == 2 ? j : k)
+            z0 = zero(eltype(em.arr))
+            @inbounds if (cond_lo && coord_d == dlo_d) || (cond_hi && coord_d == dhi_d)
+                em.arr[i, j, k, d] = z0
+            end
+        end
+    end
+end
+
+function LP._gpu_apply_ambipolar_E_bc!(
+        grid::LP.PICGrid, lev::Int, nE_ambi, bc::LP.FieldBCConfig,
+    )::Nothing
+    geom = LP.geometry(grid, lev)
+    _with_ext_stream(; sync_on_exit = true) do
+        AMReX.fill_boundary!(nE_ambi, geom)
+        d_mf = _get_desc(nE_ambi)
+        backend = KA.get_backend(d_mf.entries)
+        mx = Int(d_mf.max_valid_dims[1]); my = Int(d_mf.max_valid_dims[2]); mz = Int(d_mf.max_valid_dims[3])
+
+        if lev == 0 && !all(grid.config.is_periodic)
+            rx_dom, ry_dom, rz_dom = grid.domain_bounds[1]
+            dlo = (first(rx_dom), first(ry_dom), first(rz_dom))
+            dhi = (last(rx_dom) + 1, last(ry_dom) + 1, last(rz_dom) + 1)
+            max_d = grid.is_fake_2d ? 2 : 3
+            for d in 1:max_d
+                grid.config.is_periodic[d] && continue
+                cond_lo = bc.lo[d] == LP.BC_CONDUCTING
+                cond_hi = bc.hi[d] == LP.BC_CONDUCTING
+                (cond_lo || cond_hi) || continue
+                _launch_3d!(
+                    _ambipolar_E_cond_axis_kernel!, backend, mx, my, mz, d_mf.n_fabs,
+                    d_mf, d, dlo[d], dhi[d], cond_lo, cond_hi, mx, my, mz, d_mf.n_fabs,
+                )
+            end
+        end
+
+        if grid.config.use_body && (bc.body_mode != LP.BODY_NONE || grid.config.body_field_bc != LP.BODY_NONE)
+            d_ns = _get_desc(grid.node_status[lev + 1])
+            _launch_3d!(
+                _apply_body_E_bc_kernel!, backend, mx, my, mz, d_mf.n_fabs,
+                d_mf, d_ns, mx, my, mz, d_mf.n_fabs,
+            )
+            AMReX.fill_boundary!(nE_ambi, geom)
+        end
+
+        LP.apply_fake2d_k_clamp!(nE_ambi, grid.is_fake_2d)
     end
     return nothing
 end
@@ -1886,10 +2222,14 @@ end
                 ikz, bz, cz_m = LP._cpml_axis_coeffs(zc, plo[3], phi[3], dx_lev[3], cfg.n_cells_lo[3], cfg.n_cells_hi[3], cfg, dt)
                 cx = qtr * idx; cy = qtr * idy; cz = qtr * idz
                 if bx != one_t || ikx != one_t
-                    dEy_dx = cx * ((n_arr[i + 1, j, k, 2] + n_arr[i + 1, j + 1, k, 2] + n_arr[i + 1, j, k + 1, 2] + n_arr[i + 1, j + 1, k + 1, 2]) -
-                                   (n_arr[i, j, k, 2] + n_arr[i, j + 1, k, 2] + n_arr[i, j, k + 1, 2] + n_arr[i, j + 1, k + 1, 2]))
-                    dEz_dx = cx * ((n_arr[i + 1, j, k, 3] + n_arr[i + 1, j + 1, k, 3] + n_arr[i + 1, j, k + 1, 3] + n_arr[i + 1, j + 1, k + 1, 3]) -
-                                   (n_arr[i, j, k, 3] + n_arr[i, j + 1, k, 3] + n_arr[i, j, k + 1, 3] + n_arr[i, j + 1, k + 1, 3]))
+                    dEy_dx = cx * (
+                        (n_arr[i + 1, j, k, 2] + n_arr[i + 1, j + 1, k, 2] + n_arr[i + 1, j, k + 1, 2] + n_arr[i + 1, j + 1, k + 1, 2]) -
+                            (n_arr[i, j, k, 2] + n_arr[i, j + 1, k, 2] + n_arr[i, j, k + 1, 2] + n_arr[i, j + 1, k + 1, 2])
+                    )
+                    dEz_dx = cx * (
+                        (n_arr[i + 1, j, k, 3] + n_arr[i + 1, j + 1, k, 3] + n_arr[i + 1, j, k + 1, 3] + n_arr[i + 1, j + 1, k + 1, 3]) -
+                            (n_arr[i, j, k, 3] + n_arr[i, j + 1, k, 3] + n_arr[i, j, k + 1, 3] + n_arr[i, j + 1, k + 1, 3])
+                    )
                     p3 = bx * p_arr[i, j, k, 3] + cx_m * dEy_dx
                     p5 = bx * p_arr[i, j, k, 5] + cx_m * dEz_dx
                     p_arr[i, j, k, 3] = p3; p_arr[i, j, k, 5] = p5
@@ -1897,10 +2237,14 @@ end
                     c_arr[i, j, k, 3] += (ikx - one_t) * dEy_dx + p3
                 end
                 if by != one_t || iky != one_t
-                    dEx_dy = cy * ((n_arr[i, j + 1, k, 1] + n_arr[i + 1, j + 1, k, 1] + n_arr[i, j + 1, k + 1, 1] + n_arr[i + 1, j + 1, k + 1, 1]) -
-                                   (n_arr[i, j, k, 1] + n_arr[i + 1, j, k, 1] + n_arr[i, j, k + 1, 1] + n_arr[i + 1, j, k + 1, 1]))
-                    dEz_dy = cy * ((n_arr[i, j + 1, k, 3] + n_arr[i + 1, j + 1, k, 3] + n_arr[i, j + 1, k + 1, 3] + n_arr[i + 1, j + 1, k + 1, 3]) -
-                                   (n_arr[i, j, k, 3] + n_arr[i + 1, j, k, 3] + n_arr[i, j, k + 1, 3] + n_arr[i + 1, j, k + 1, 3]))
+                    dEx_dy = cy * (
+                        (n_arr[i, j + 1, k, 1] + n_arr[i + 1, j + 1, k, 1] + n_arr[i, j + 1, k + 1, 1] + n_arr[i + 1, j + 1, k + 1, 1]) -
+                            (n_arr[i, j, k, 1] + n_arr[i + 1, j, k, 1] + n_arr[i, j, k + 1, 1] + n_arr[i + 1, j, k + 1, 1])
+                    )
+                    dEz_dy = cy * (
+                        (n_arr[i, j + 1, k, 3] + n_arr[i + 1, j + 1, k, 3] + n_arr[i, j + 1, k + 1, 3] + n_arr[i + 1, j + 1, k + 1, 3]) -
+                            (n_arr[i, j, k, 3] + n_arr[i + 1, j, k, 3] + n_arr[i, j, k + 1, 3] + n_arr[i + 1, j, k + 1, 3])
+                    )
                     p1 = by * p_arr[i, j, k, 1] + cy_m * dEx_dy
                     p6 = by * p_arr[i, j, k, 6] + cy_m * dEz_dy
                     p_arr[i, j, k, 1] = p1; p_arr[i, j, k, 6] = p6
@@ -1908,10 +2252,14 @@ end
                     c_arr[i, j, k, 3] -= (iky - one_t) * dEx_dy + p1
                 end
                 if bz != one_t || ikz != one_t
-                    dEx_dz = cz * ((n_arr[i, j, k + 1, 1] + n_arr[i + 1, j, k + 1, 1] + n_arr[i, j + 1, k + 1, 1] + n_arr[i + 1, j + 1, k + 1, 1]) -
-                                   (n_arr[i, j, k, 1] + n_arr[i + 1, j, k, 1] + n_arr[i, j + 1, k, 1] + n_arr[i + 1, j + 1, k, 1]))
-                    dEy_dz = cz * ((n_arr[i, j, k + 1, 2] + n_arr[i + 1, j, k + 1, 2] + n_arr[i, j + 1, k + 1, 2] + n_arr[i + 1, j + 1, k + 1, 2]) -
-                                   (n_arr[i, j, k, 2] + n_arr[i + 1, j, k, 2] + n_arr[i, j + 1, k, 2] + n_arr[i + 1, j + 1, k, 2]))
+                    dEx_dz = cz * (
+                        (n_arr[i, j, k + 1, 1] + n_arr[i + 1, j, k + 1, 1] + n_arr[i, j + 1, k + 1, 1] + n_arr[i + 1, j + 1, k + 1, 1]) -
+                            (n_arr[i, j, k, 1] + n_arr[i + 1, j, k, 1] + n_arr[i, j + 1, k, 1] + n_arr[i + 1, j + 1, k, 1])
+                    )
+                    dEy_dz = cz * (
+                        (n_arr[i, j, k + 1, 2] + n_arr[i + 1, j, k + 1, 2] + n_arr[i, j + 1, k + 1, 2] + n_arr[i + 1, j + 1, k + 1, 2]) -
+                            (n_arr[i, j, k, 2] + n_arr[i + 1, j, k, 2] + n_arr[i, j + 1, k, 2] + n_arr[i + 1, j + 1, k, 2])
+                    )
                     p2 = bz * p_arr[i, j, k, 2] + cz_m * dEx_dz
                     p4 = bz * p_arr[i, j, k, 4] + cz_m * dEy_dz
                     p_arr[i, j, k, 2] = p2; p_arr[i, j, k, 4] = p4
@@ -1998,10 +2346,14 @@ end
                 ikz, bz, cz_m = LP._cpml_axis_coeffs(zn, plo[3], phi[3], dx_lev[3], cfg.n_cells_lo[3], cfg.n_cells_hi[3], cfg, dt)
                 cx = qtr * idx; cy = qtr * idy; cz = qtr * idz
                 if bx != one_t || ikx != one_t
-                    dBy_dx = cx * ((b_arr[i, j, k, 2] + b_arr[i, j - 1, k, 2] + b_arr[i, j, k - 1, 2] + b_arr[i, j - 1, k - 1, 2]) -
-                                   (b_arr[i - 1, j, k, 2] + b_arr[i - 1, j - 1, k, 2] + b_arr[i - 1, j, k - 1, 2] + b_arr[i - 1, j - 1, k - 1, 2]))
-                    dBz_dx = cx * ((b_arr[i, j, k, 3] + b_arr[i, j - 1, k, 3] + b_arr[i, j, k - 1, 3] + b_arr[i, j - 1, k - 1, 3]) -
-                                   (b_arr[i - 1, j, k, 3] + b_arr[i - 1, j - 1, k, 3] + b_arr[i - 1, j, k - 1, 3] + b_arr[i - 1, j - 1, k - 1, 3]))
+                    dBy_dx = cx * (
+                        (b_arr[i, j, k, 2] + b_arr[i, j - 1, k, 2] + b_arr[i, j, k - 1, 2] + b_arr[i, j - 1, k - 1, 2]) -
+                            (b_arr[i - 1, j, k, 2] + b_arr[i - 1, j - 1, k, 2] + b_arr[i - 1, j, k - 1, 2] + b_arr[i - 1, j - 1, k - 1, 2])
+                    )
+                    dBz_dx = cx * (
+                        (b_arr[i, j, k, 3] + b_arr[i, j - 1, k, 3] + b_arr[i, j, k - 1, 3] + b_arr[i, j - 1, k - 1, 3]) -
+                            (b_arr[i - 1, j, k, 3] + b_arr[i - 1, j - 1, k, 3] + b_arr[i - 1, j, k - 1, 3] + b_arr[i - 1, j - 1, k - 1, 3])
+                    )
                     p3 = bx * p_arr[i, j, k, 3] + cx_m * dBy_dx
                     p5 = bx * p_arr[i, j, k, 5] + cx_m * dBz_dx
                     p_arr[i, j, k, 3] = p3; p_arr[i, j, k, 5] = p5
@@ -2009,10 +2361,14 @@ end
                     n_arr[i, j, k, 3] += (ikx - one_t) * dBy_dx + p3
                 end
                 if by != one_t || iky != one_t
-                    dBx_dy = cy * ((b_arr[i, j, k, 1] + b_arr[i - 1, j, k, 1] + b_arr[i, j, k - 1, 1] + b_arr[i - 1, j, k - 1, 1]) -
-                                   (b_arr[i, j - 1, k, 1] + b_arr[i - 1, j - 1, k, 1] + b_arr[i, j - 1, k - 1, 1] + b_arr[i - 1, j - 1, k - 1, 1]))
-                    dBz_dy = cy * ((b_arr[i, j, k, 3] + b_arr[i - 1, j, k, 3] + b_arr[i, j, k - 1, 3] + b_arr[i - 1, j, k - 1, 3]) -
-                                   (b_arr[i, j - 1, k, 3] + b_arr[i - 1, j - 1, k, 3] + b_arr[i, j - 1, k - 1, 3] + b_arr[i - 1, j - 1, k - 1, 3]))
+                    dBx_dy = cy * (
+                        (b_arr[i, j, k, 1] + b_arr[i - 1, j, k, 1] + b_arr[i, j, k - 1, 1] + b_arr[i - 1, j, k - 1, 1]) -
+                            (b_arr[i, j - 1, k, 1] + b_arr[i - 1, j - 1, k, 1] + b_arr[i, j - 1, k - 1, 1] + b_arr[i - 1, j - 1, k - 1, 1])
+                    )
+                    dBz_dy = cy * (
+                        (b_arr[i, j, k, 3] + b_arr[i - 1, j, k, 3] + b_arr[i, j, k - 1, 3] + b_arr[i - 1, j, k - 1, 3]) -
+                            (b_arr[i, j - 1, k, 3] + b_arr[i - 1, j - 1, k, 3] + b_arr[i, j - 1, k - 1, 3] + b_arr[i - 1, j - 1, k - 1, 3])
+                    )
                     p1 = by * p_arr[i, j, k, 1] + cy_m * dBx_dy
                     p6 = by * p_arr[i, j, k, 6] + cy_m * dBz_dy
                     p_arr[i, j, k, 1] = p1; p_arr[i, j, k, 6] = p6
@@ -2020,10 +2376,14 @@ end
                     n_arr[i, j, k, 3] -= (iky - one_t) * dBx_dy + p1
                 end
                 if bz != one_t || ikz != one_t
-                    dBx_dz = cz * ((b_arr[i, j, k, 1] + b_arr[i - 1, j, k, 1] + b_arr[i, j - 1, k, 1] + b_arr[i - 1, j - 1, k, 1]) -
-                                   (b_arr[i, j, k - 1, 1] + b_arr[i - 1, j, k - 1, 1] + b_arr[i, j - 1, k - 1, 1] + b_arr[i - 1, j - 1, k - 1, 1]))
-                    dBy_dz = cz * ((b_arr[i, j, k, 2] + b_arr[i - 1, j, k, 2] + b_arr[i, j - 1, k, 2] + b_arr[i - 1, j - 1, k, 2]) -
-                                   (b_arr[i, j, k - 1, 2] + b_arr[i - 1, j, k - 1, 2] + b_arr[i, j - 1, k - 1, 2] + b_arr[i - 1, j - 1, k - 1, 2]))
+                    dBx_dz = cz * (
+                        (b_arr[i, j, k, 1] + b_arr[i - 1, j, k, 1] + b_arr[i, j - 1, k, 1] + b_arr[i - 1, j - 1, k, 1]) -
+                            (b_arr[i, j, k - 1, 1] + b_arr[i - 1, j, k - 1, 1] + b_arr[i, j - 1, k - 1, 1] + b_arr[i - 1, j - 1, k - 1, 1])
+                    )
+                    dBy_dz = cz * (
+                        (b_arr[i, j, k, 2] + b_arr[i - 1, j, k, 2] + b_arr[i, j - 1, k, 2] + b_arr[i - 1, j - 1, k, 2]) -
+                            (b_arr[i, j, k - 1, 2] + b_arr[i - 1, j, k - 1, 2] + b_arr[i, j - 1, k - 1, 2] + b_arr[i - 1, j - 1, k - 1, 2])
+                    )
                     p2 = bz * p_arr[i, j, k, 2] + cz_m * dBx_dz
                     p4 = bz * p_arr[i, j, k, 4] + cz_m * dBy_dz
                     p_arr[i, j, k, 2] = p2; p_arr[i, j, k, 4] = p4
@@ -2065,10 +2425,11 @@ end
 
 function LP._gpu_inject_inflow_particles!(
         sp, grid::LP.PICGrid, pbc::LP.ParticleBCConfig,
-        inflow_cfg::LP.InflowBCConfig, dt::Float64,
+        inflow_cfg::Union{Nothing, LP.InflowBCConfig}, dt::Float64,
         time::Float64, disc_bc, wave_bc, rng,
     )::Int
     dt <= 0.0 && return 0
+    LP._has_inflow_pbc(pbc, grid.is_fake_2d) || return 0
     lev = 0
     rx_dom, ry_dom, rz_dom = grid.domain_bounds[lev + 1]
     dlo = (first(rx_dom), first(ry_dom), first(rz_dom))
@@ -2085,6 +2446,8 @@ function LP._gpu_inject_inflow_particles!(
     q_abs = abs(sp.config.charge == 0.0 ? 1.0 : sp.config.charge)
     sp_idx = sp.species_id
     sc = sp.sm_scratch
+    acc_dict = sp.inject_flux_acc
+    n_default = sp.mass > 0.0 ? (sp.config.density / sp.mass) : 0.0
     n_added_total = 0
 
     _with_ext_stream(; sync_on_exit = true) do
@@ -2101,9 +2464,15 @@ function LP._gpu_inject_inflow_particles!(
             for d in 1:max_d, side in 1:2
                 btype = side == 1 ? pbc.lo[d] : pbc.hi[d]
                 btype == LP.PBC_INFLOW || continue
-                states = side == 1 ? inflow_cfg.lo[d] : inflow_cfg.hi[d]
-                (states === nothing || sp_idx > length(states)) && continue
-                st = states[sp_idx]
+
+                has_disc_sp = disc_bc !== nothing && sp_idx <= length(disc_bc.state1)
+                st = nothing
+                if !has_disc_sp && inflow_cfg !== nothing
+                    states = side == 1 ? inflow_cfg.lo[d] : inflow_cfg.hi[d]
+                    (states === nothing || sp_idx > length(states)) && continue
+                    st = states[sp_idx]
+                end
+
                 face_idx = side == 1 ? dlo[d] : dhi[d]
                 r_d = d == 1 ? rx : (d == 2 ? ry : rz)
                 (face_idx in r_d) || continue
@@ -2118,10 +2487,13 @@ function LP._gpu_inject_inflow_particles!(
                     yc = d == 2 ? face_coord : plo[2] + (j + 0.5) * dx[2]
                     zc = is_fake_2d ? 0.0 : (d == 3 ? face_coord : plo[3] + (k + 0.5) * dx[3])
                     pos = (xc, yc, zc)
-                    n_loc = st.density; u_loc = st.u_bulk; vth_loc = st.u_th
-                    if disc_bc !== nothing && sp_idx <= length(disc_bc.state1)
+                    if has_disc_sp
                         n_d, u_d, vt_d = LP.eval_disc_species(disc_bc, sp_idx, pos, time)
                         n_loc = n_d; u_loc = u_d; vth_loc = (vt_d, vt_d, vt_d)
+                    elseif st !== nothing
+                        n_loc = st.density; u_loc = st.u_bulk; vth_loc = st.u_th
+                    else
+                        n_loc = n_default; u_loc = sp.config.u_bulk; vth_loc = sp.config.u_th
                     end
                     if wave_bc !== nothing
                         dv = LP.eval_wave_velocity_kick(wave_bc, d, side, sp_idx, pos, time)
@@ -2133,11 +2505,23 @@ function LP._gpu_inject_inflow_particles!(
                     w_macro = (n_loc * vol_cell) / ppc_tot
                     w_macro <= 0.0 && continue
                     expected_np = (flux * area_face * dt) / w_macro
-                    np_inject = floor(Int, expected_np) + (rand(rng) < (expected_np - floor(expected_np)) ? 1 : 0)
+
+                    ckey = LP._inflow_cell_key(d, side, i, j, k, dlo, is_fake_2d)
+                    acc = get(acc_dict, ckey, NaN)
+                    if isnan(acc)
+                        acc = rand(rng)
+                    end
+                    acc += expected_np
+                    np_inject = floor(Int, acc)
+                    if np_inject <= 0
+                        acc_dict[ckey] = max(0.0, acc)
+                        continue
+                    end
+                    acc_dict[ckey] = acc - np_inject
                     qp_val = q_sign * q_abs * w_macro
                     for _ in 1:np_inject
                         vn = LP.sample_drifting_maxwellian_flux(u_in, vth_loc[d], rng)
-                        dist = min(vn * rand(rng) * dt, 0.999 * dx[d])
+                        dist = vn > 0.0 ? min(1.0e-3 * dx[d] + vn * rand(rng) * dt, 0.999 * dx[d]) : 1.0e-3 * dx[d]
                         px = d == 1 ? clamp(face_coord + sgn_in * dist, plo[1], prevfloat(phi[1])) : (plo[1] + (i + rand(rng)) * dx[1])
                         py = d == 2 ? clamp(face_coord + sgn_in * dist, plo[2], prevfloat(phi[2])) : (plo[2] + (j + rand(rng)) * dx[2])
                         pz = is_fake_2d ? 0.0 : (d == 3 ? clamp(face_coord + sgn_in * dist, plo[3], prevfloat(phi[3])) : (plo[3] + (k + rand(rng)) * dx[3]))

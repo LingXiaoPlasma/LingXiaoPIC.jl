@@ -48,6 +48,11 @@ mutable struct ExplicitPICSimulation <: AbstractTimedObject
     total_plasma_energy::Float64
 
     cpml::Union{Nothing, CPMLState}
+    inflow_cfg::Union{Nothing, InflowBCConfig}
+    disc_bc::Union{Nothing, DiscontinuityBC}
+    wave_bc::Union{Nothing, WaveBoundaryManager}
+    const has_inflow_injection::Bool
+    const bc_rng::MersenneTwister
     time::Float64
     step::Int
     const timer::TimerOutput
@@ -62,6 +67,10 @@ function ExplicitPICSimulation(
         units::AbstractUnitSystem = NormalizedUnits(),
         intrinsic_field::Union{Nothing, AbstractMagneticField} = nothing,
         cpml_cfg::Union{Nothing, CPMLConfig} = nothing,
+        inflow_cfg::Union{Nothing, InflowBCConfig} = nothing,
+        disc_bc = nothing,
+        wave_bc::Union{Nothing, WaveBoundaryManager} = nothing,
+        bc_rng::Union{Nothing, AbstractRNG} = nothing,
     )
     solver_cfg.n_subcycle >= 1 || throw(ArgumentError("ExplicitSolverConfig: n_subcycle must be >= 1"))
     (1 <= solver_cfg.shape_order <= 3) || throw(
@@ -70,6 +79,13 @@ function ExplicitPICSimulation(
     grid.config.n_ghost >= solver_cfg.shape_order || throw(
         ArgumentError("GridConfig: n_ghost ($(grid.config.n_ghost)) must be >= shape_order ($(solver_cfg.shape_order))")
     )
+    disc_resolved = _resolve_disc_bc(units, disc_bc, grid, species_cfgs, solver_cfg, field_bc)
+    if disc_resolved !== nothing && !_has_inflow_field_bc(field_bc, grid.is_fake_2d) && !_has_inflow_pbc(part_bc, grid.is_fake_2d)
+        @warn "ExplicitPICSimulation: `disc_bc` was provided without any `BC_INFLOW` or `PBC_INFLOW` boundary face."
+    end
+    has_inflow_inj = (disc_resolved !== nothing || inflow_cfg !== nothing) && _has_inflow_pbc(part_bc, grid.is_fake_2d)
+    rng_main = _make_bc_rng(bc_rng)
+
     nlev = n_levels(grid)
     nspec = length(species_cfgs)
     species = [PicParticles(grid, species_cfgs[s], s) for s in 1:nspec]
@@ -84,35 +100,62 @@ function ExplicitPICSimulation(
         cmf(3), nmf(3), nmf(3),
         cmf(3), nmf(3), nmf(3), nmf(1),
         node_plasma, zeros(Float64, nspec), 0.0,
-        cpml, 0.0, 0, TimerOutput("LingXiaoPIC Explicit-PIC")
+        cpml, inflow_cfg, disc_resolved, wave_bc, has_inflow_inj, rng_main,
+        0.0, 0, TimerOutput("LingXiaoPIC Explicit-PIC")
+    )
+end
+
+@inline function _apply_sim_node_E_bc!(
+        sim::ExplicitPICSimulation, lev::Int, node_E::AMReX.JlMultiFab;
+        time::Float64 = sim.time, clamp_lev_boundary::Bool = true,
+    )
+    return _apply_node_E_bc_no_iono!(
+        sim.grid, lev, node_E, sim.field_bc, time, sim.wave_bc, sim.disc_bc,
+        clamp_lev_boundary, false,
     )
 end
 
 """
-    init_explicit_fields!(sim::ExplicitPICSimulation; B_fn, E_fn)
+    init_explicit_fields!(sim::ExplicitPICSimulation; B_fn=nothing, E_fn=nothing)
 
 Initialize `center_B` (cell centers), `node_B` (averaged), `node_E` (nodes) from analytic
 functions `(x, y, z) -> (fx, fy, fz)` in code units, then deposit the initial moments.
 """
 function init_explicit_fields!(
         sim::ExplicitPICSimulation;
-        B_fn::FB = (x, y, z) -> (0.0, 0.0, 0.0),
-        E_fn::FE = (x, y, z) -> (0.0, 0.0, 0.0)
+        B_fn::FB = nothing,
+        E_fn::FE = nothing,
     ) where {FB, FE}
+    b_init = if B_fn !== nothing
+        B_fn
+    elseif sim.disc_bc !== nothing
+        b1 = sim.disc_bc.b1
+        (x, y, z) -> b1
+    else
+        (x, y, z) -> (0.0, 0.0, 0.0)
+    end
+    e_init = if E_fn !== nothing
+        E_fn
+    elseif sim.disc_bc !== nothing
+        e1 = _cross3(sim.disc_bc.b1, sim.disc_bc.u_bulk1)
+        (x, y, z) -> e1
+    else
+        (x, y, z) -> (0.0, 0.0, 0.0)
+    end
     if sim.grid.is_gpu && !_IN_GPU_STREAM[]
         return _with_gpu_stream(sim.grid; sync_on_exit = true) do
-            init_explicit_fields!(sim; B_fn = B_fn, E_fn = E_fn)
+            init_explicit_fields!(sim; B_fn = b_init, E_fn = e_init)
         end
     end
     grid = sim.grid
     for lev in 0:(n_levels(grid) - 1)
         plo = prob_lo(grid, lev)
         dx = cell_size(grid, lev)
-        _fill_mf_fn!(sim.center_B[lev + 1], plo, dx, 0.5, grid.is_fake_2d, B_fn)
-        apply_center_B_bc!(grid, lev, sim.center_B[lev + 1], sim.field_bc)
-        _sync_node_B!(sim, lev)
-        _fill_mf_fn!(sim.node_E[lev + 1], plo, dx, 0.0, grid.is_fake_2d, E_fn)
-        apply_node_E_bc!(grid, lev, sim.node_E[lev + 1], sim.field_bc)
+        _fill_mf_fn!(sim.center_B[lev + 1], plo, dx, 0.5, grid.is_fake_2d, b_init)
+        _apply_sim_center_B_bc!(sim, lev, sim.center_B[lev + 1]; time = sim.time)
+        _sync_node_B!(sim, lev; time = sim.time)
+        _fill_mf_fn!(sim.node_E[lev + 1], plo, dx, 0.0, grid.is_fake_2d, e_init)
+        _apply_sim_node_E_bc!(sim, lev, sim.node_E[lev + 1]; time = sim.time)
     end
     sum_explicit_species_moments!(sim)
     return nothing
@@ -135,10 +178,10 @@ function _fill_mf_fn!(mf, plo, dx, off::Float64, is_fake_2d::Bool, fn::F) where 
     return nothing
 end
 
-@inline function _sync_node_B!(sim, lev::Int)
+@inline function _sync_node_B!(sim, lev::Int; time::Float64 = sim.time)
     grid = sim.grid
     average_center_to_node!(sim.center_B[lev + 1], sim.node_B[lev + 1]; is_fake_2d = grid.is_fake_2d)
-    _apply_sim_node_B_bc!(sim, lev, sim.node_B[lev + 1]; clamp_lev_boundary = (lev == 0))
+    _apply_sim_node_B_bc!(sim, lev, sim.node_B[lev + 1]; time = time, clamp_lev_boundary = (lev == 0))
     return nothing
 end
 
@@ -311,12 +354,14 @@ function update_EB_explicit_leapfrog!(
         J = sim.node_J[lev + 1]
         clamp_dom = (lev == 0)
         for sub in 1:nsub
+            t_half = t0 + (sub - 0.5) * dts
+            t_full = t0 + sub * dts
             curl_node_to_center!(nE, cCurlE, inv_dx; is_fake_2d = grid.is_fake_2d)
             cpml !== nothing && apply_cpml_curl_E!(cpml, grid, lev, nE, cCurlE, 0.5 * dts)
             AMReX.saxpy!(cB, -0.5 * dts, cCurlE, 0, 0, 3, 0)
-            apply_center_B_bc!(grid, lev, cB, sim.field_bc; clamp_lev_boundary = clamp_dom)
+            _apply_sim_center_B_bc!(sim, lev, cB; time = t_half, clamp_lev_boundary = clamp_dom)
             if boundary_pin_cb !== nothing
-                boundary_pin_cb(sim, cB, lev, t0 + (sub - 0.5) * dts, :B)
+                boundary_pin_cb(sim, cB, lev, t_half, :B)
             end
 
             curl_center_to_node!(cB, nCurlB, inv_dx; is_fake_2d = grid.is_fake_2d)
@@ -326,21 +371,21 @@ function update_EB_explicit_leapfrog!(
             if has_sm && lev == 0
                 apply_silver_muller_bc!(grid, lev, cB, nE, nCurlB, J, sim.field_bc, dts)
             else
-                apply_node_E_bc!(grid, lev, nE, sim.field_bc; clamp_lev_boundary = clamp_dom)
+                _apply_sim_node_E_bc!(sim, lev, nE; time = t_full, clamp_lev_boundary = clamp_dom)
             end
             if boundary_pin_cb !== nothing
-                boundary_pin_cb(sim, nE, lev, t0 + sub * dts, :E)
+                boundary_pin_cb(sim, nE, lev, t_full, :E)
             end
 
             curl_node_to_center!(nE, cCurlE, inv_dx; is_fake_2d = grid.is_fake_2d)
             cpml !== nothing && apply_cpml_curl_E!(cpml, grid, lev, nE, cCurlE, 0.5 * dts)
             AMReX.saxpy!(cB, -0.5 * dts, cCurlE, 0, 0, 3, 0)
-            apply_center_B_bc!(grid, lev, cB, sim.field_bc; clamp_lev_boundary = clamp_dom)
+            _apply_sim_center_B_bc!(sim, lev, cB; time = t_full, clamp_lev_boundary = clamp_dom)
             if boundary_pin_cb !== nothing
-                boundary_pin_cb(sim, cB, lev, t0 + sub * dts, :B)
+                boundary_pin_cb(sim, cB, lev, t_full, :B)
             end
         end
-        _sync_node_B!(sim, lev)
+        _sync_node_B!(sim, lev; time = t0 + dt)
         AMReX.fill_boundary!(nE, geometry(grid, lev))
     end
     return nothing
@@ -399,17 +444,28 @@ function step_explicit_pic!(
             end
             @timeit sim.timer "corrector" begin
                 push_and_deposit_explicit!(sim, dt; node_E = sim.node_E, node_B = sim.node_B)
+                if sim.has_inflow_injection
+                    _inject_sim_inflow_particles!(sim, dt, sim.time + 0.5 * dt)
+                end
                 _copy_fields!(sim.center_B, sim.center_B_n)
                 _copy_fields!(sim.node_B, sim.node_B_n)
                 _copy_fields!(sim.node_E, sim.node_E_n)
                 update_EB_explicit_leapfrog!(sim, dt; boundary_pin_cb = boundary_pin_cb)
             end
         else
-            @timeit sim.timer "push_and_deposit" push_and_deposit_explicit!(sim, dt)
+            @timeit sim.timer "push_and_deposit" begin
+                push_and_deposit_explicit!(sim, dt)
+                if sim.has_inflow_injection
+                    _inject_sim_inflow_particles!(sim, dt, sim.time + 0.5 * dt)
+                end
+            end
             @timeit sim.timer "update_EB" update_EB_explicit_leapfrog!(sim, dt; boundary_pin_cb = boundary_pin_cb)
         end
         if n_levels(sim.grid) > 1
-            sync_amr_fields!(sim.grid, sim.center_B, sim.node_B, sim.node_E, sim.field_bc)
+            sync_amr_fields!(
+                sim.grid, sim.center_B, sim.node_B, sim.node_E, sim.field_bc;
+                time = sim.time + dt, disc_bc = sim.disc_bc, wave_bc = sim.wave_bc, b0 = sim.b0,
+            )
         end
         @timeit sim.timer "moments" sum_explicit_species_moments!(sim)
         sim.time += dt

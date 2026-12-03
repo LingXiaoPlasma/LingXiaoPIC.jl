@@ -93,13 +93,13 @@ end
 end
 
 @noinline function _gpu_apply_center_B_bc!(
-        ::Any, ::Int, ::Any, ::FieldBCConfig, ::Float64, ::Any, ::Any, ::Bool,
+        ::Any, ::Int, ::Any, ::FieldBCConfig, ::Float64, ::Any, ::Any, ::Any, ::Bool,
     )::Nothing
     return _ka_ext_missing("_gpu_apply_center_B_bc!")
 end
 
 @noinline function _gpu_apply_node_B_bc_core!(
-        ::Any, ::Int, ::Any, ::FieldBCConfig, ::Any, ::Bool,
+        ::Any, ::Int, ::Any, ::FieldBCConfig, ::Any, ::Float64, ::Any, ::Any, ::Bool,
     )::Nothing
     return _ka_ext_missing("_gpu_apply_node_B_bc_core!")
 end
@@ -109,9 +109,15 @@ end
 end
 
 @noinline function _gpu_apply_node_E_bc!(
-        ::Any, ::Int, ::Any, ::FieldBCConfig, ::Float64, ::Any, ::Any, ::Bool, ::Any, ::Any,
+        ::Any, ::Int, ::Any, ::FieldBCConfig, ::Float64, ::Any, ::Any, ::Bool, ::Any, ::Any, ::Bool,
     )::Nothing
     return _ka_ext_missing("_gpu_apply_node_E_bc!")
+end
+
+@noinline function _gpu_apply_ambipolar_E_bc!(
+        ::Any, ::Int, ::Any, ::FieldBCConfig,
+    )::Nothing
+    return _ka_ext_missing("_gpu_apply_ambipolar_E_bc!")
 end
 
 @noinline function _gpu_apply_pe_zero_gradient_bc!(::Any, ::Int, ::Any)::Nothing
@@ -131,7 +137,7 @@ end
 end
 
 @noinline function _gpu_inject_inflow_particles!(
-        ::Any, ::Any, ::ParticleBCConfig, ::InflowBCConfig, ::Float64,
+        ::Any, ::Any, ::ParticleBCConfig, ::Union{Nothing, InflowBCConfig}, ::Float64,
         ::Float64, ::Any, ::Any, ::Any,
     )::Int
     return _ka_ext_missing("_gpu_inject_inflow_particles!")
@@ -275,7 +281,7 @@ end
 end
 
 @noinline function _gpu_assemble_ohm_E!(
-        ::Any, ::Any, ::Any, ::Int, ::Float64, ::Bool,
+        ::Any, ::Any, ::Any, ::Int, ::Float64, ::Bool, ::Float64,
     )::Nothing
     return _ka_ext_missing("_gpu_assemble_ohm_E!")
 end
@@ -284,7 +290,7 @@ end
     return _ka_ext_missing("_gpu_update_Pe_hybrid!")
 end
 
-@noinline function _gpu_solve_hyp_divB!(::Any, ::Float64)::Nothing
+@noinline function _gpu_solve_hyp_divB!(::Any, ::Float64, ::Float64)::Nothing
     return _ka_ext_missing("_gpu_solve_hyp_divB!")
 end
 
@@ -312,7 +318,7 @@ end
     return _ka_ext_missing("_gpu_assemble_implicit_rhs!")
 end
 
-@noinline function _gpu_apply_maxwell_matvec!(::Any, ::Float64)::Nothing
+@noinline function _gpu_apply_maxwell_matvec!(::Any, ::Float64, ::Bool, ::Float64)::Nothing
     return _ka_ext_missing("_gpu_apply_maxwell_matvec!")
 end
 
@@ -345,6 +351,18 @@ end
 
 @noinline function _gpu_mask_non_active_nodes!(::Any, ::Any, ::Any)::Nothing
     return _ka_ext_missing("_gpu_mask_non_active_nodes!")
+end
+
+@noinline function _gpu_zero_dirichlet_E_nodes!(
+        ::Any, ::Any, ::Int, ::FieldBCConfig,
+    )::Nothing
+    return _ka_ext_missing("_gpu_zero_dirichlet_E_nodes!")
+end
+
+@noinline function _gpu_copy_dirichlet_E_nodes!(
+        ::Any, ::Any, ::Any, ::Int, ::FieldBCConfig,
+    )::Nothing
+    return _ka_ext_missing("_gpu_copy_dirichlet_E_nodes!")
 end
 
 @noinline function _gpu_apply_coulomb_collisions!(

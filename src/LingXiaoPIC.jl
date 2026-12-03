@@ -176,7 +176,7 @@ export regrid_pic!, load_balance_pic!
 export get_timer, reset_timer!, print_timer
 export AbstractUnitSystem, PhysicalUnits, PlanetaryUnits, NormalizedUnits, QUANTITY_KINDS
 export to_code, to_physical, code_speed_of_light, si2no_factors
-export Species, Domain, HybridOptions, ImplicitOptions, to_config, plasma_frequency
+export Species, Domain, HybridOptions, ImplicitOptions, Discontinuity, to_config, plasma_frequency
 export DipoleB0, CrustalB0, IntrinsicBField, IntrinsicB0Fields, DipoleField, CrustalField
 export eval_dipole_b, eval_crustal_b, eval_b0, dipole_axis, read_crustal_coefficients, intrinsic_field
 export populate_b0!, total_node_B!, calc_B0_energy, project_conducting_body_B!, lorentz_node_B
@@ -238,6 +238,16 @@ export compute_power_spectrum_1d, compute_dispersion_wk
         cr = CrustalB0((0.0, 0.0, 0.0), 1.0, [0.0 0.0; 1.0 0.0], zeros(2, 2), 1.0)
         _ = eval_crustal_b(cr, 1.3, -0.7, 0.4)
         _ = eval_b0(IntrinsicBField(dip, cr), 1.3, -0.7, 0.4)
+        ds1 = [DiscontinuitySpeciesState(1.0, (0.2, 0.0, 0.0), 0.1, 1.0, 1.0)]
+        ds2 = [DiscontinuitySpeciesState(1.5, (0.2, 0.0, 0.0), sqrt(0.01 / 1.5), 1.0, 1.0)]
+        dbc = DiscontinuityBC(;
+            type = DISC_TD, normal = (1.0, 0.0, 0.0), width = 0.05, t_start = 0.0,
+            d_min = 0.0, b1 = (0.0, 0.1, 0.0), b2 = (0.0, -0.1, 0.0),
+            state1 = ds1, state2 = ds2, is_hybrid_pic = true,
+        )
+        _ = eval_disc_B(dbc, (0.05, 0.0, 0.0), 0.5)
+        _ = eval_disc_E(dbc, (0.05, 0.0, 0.0), 0.5)
+        _ = eval_disc_species(dbc, 1, (0.05, 0.0, 0.0), 0.5)
 
         precompile(PICGrid, (GridConfig,))
         precompile(HybridSimulation, (PICGrid, Vector{SpeciesConfig}))

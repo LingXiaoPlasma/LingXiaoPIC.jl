@@ -123,146 +123,146 @@ function _pack_plot_multifabs(sim::AbstractSimulation, varnames::Vector{String})
     out_mfs = Vector{AMReX.JlMultiFabAllocated}(undef, nlev)
 
     _with_gpu_stream(grid; sync_on_exit = true) do
-    for lev in 0:(nlev - 1)
-        mf = allocate_cell_mf(grid, lev, nvar, 0; init_val = 0.0)
-        cB = sim.center_B[lev + 1]
-        nE = sim.node_E[lev + 1]
-        nJ = node_J[lev + 1]
-        inv_dx = inv_cell_size(grid, lev)
+        for lev in 0:(nlev - 1)
+            mf = allocate_cell_mf(grid, lev, nvar, 0; init_val = 0.0)
+            cB = sim.center_B[lev + 1]
+            nE = sim.node_E[lev + 1]
+            nJ = node_J[lev + 1]
+            inv_dx = inv_cell_size(grid, lev)
 
-        # Temporary cell-centered buffers for nodal fields
-        cE = allocate_cell_mf(grid, lev, 3, 0)
-        average_node_to_center!(nE, cE; is_fake_2d = is_fake_2d)
+            # Temporary cell-centered buffers for nodal fields
+            cE = allocate_cell_mf(grid, lev, 3, 0)
+            average_node_to_center!(nE, cE; is_fake_2d = is_fake_2d)
 
-        need_J = any(v -> v in ("Jx", "Jy", "Jz"), varnames)
-        cJ = need_J ? allocate_cell_mf(grid, lev, 3, 0) : nothing
-        if need_J
-            average_node_to_center!(nJ, cJ; is_fake_2d = is_fake_2d)
-        end
-
-        need_divB = any(v -> v == "divB", varnames)
-        cDivB = need_divB ? allocate_cell_mf(grid, lev, 1, 0) : nothing
-        if need_divB
-            div_center_to_center!(cB, cDivB, inv_dx; is_fake_2d = is_fake_2d)
-        end
-
-        need_divE = any(v -> v == "divE", varnames)
-        cDivE = need_divE ? allocate_cell_mf(grid, lev, 1, 0) : nothing
-        if need_divE
-            div_node_to_center!(nE, cDivE, inv_dx; is_fake_2d = is_fake_2d)
-        end
-
-        # Pre-average any requested species/total moment MultiFabs to cell centers
-        cMom_cache = Dict{Int, AMReX.JlMultiFabAllocated}()
-        for v in varnames
-            base, sp1 = _parse_species_var(v)
-            if sp1 >= 1 && sp1 <= nspec && !haskey(cMom_cache, sp1)
-                cm = allocate_cell_mf(grid, lev, nMoments, 0)
-                average_node_to_center!(sim.node_plasma[sp1][lev + 1], cm; is_fake_2d = is_fake_2d)
-                cMom_cache[sp1] = cm
-            elseif v in ("rho", "ux", "uy", "uz", "p") && !haskey(cMom_cache, itot)
-                cm = allocate_cell_mf(grid, lev, nMoments, 0)
-                average_node_to_center!(sim.node_plasma[itot][lev + 1], cm; is_fake_2d = is_fake_2d)
-                cMom_cache[itot] = cm
+            need_J = any(v -> v in ("Jx", "Jy", "Jz"), varnames)
+            cJ = need_J ? allocate_cell_mf(grid, lev, 3, 0) : nothing
+            if need_J
+                average_node_to_center!(nJ, cJ; is_fake_2d = is_fake_2d)
             end
-        end
 
-    if grid.is_gpu
-        cMom_keys = Any[k for k in keys(cMom_cache)]
-        cMom_vals = Any[cMom_cache[k] for k in cMom_keys]
-        _gpu_pack_plot_multifab!(
-            mf, sim, lev, cB, cE, cJ, cDivB, cDivE,
-            sim isa HybridSimulation ? sim.center_Pe[lev + 1] : nothing,
-            sim.b0 !== nothing ? sim.b0.center_B0[lev + 1] : nothing,
-            cMom_keys, cMom_vals, varnames,
-        )
-    else
-        AMReX.each_fab(mf) do mfi, vbx, arr_out
-            arr_B = AMReX.array4(cB, mfi)
-            arr_E = AMReX.array4(cE, mfi)
-            arr_J = need_J ? AMReX.array4(cJ, mfi) : nothing
-            arr_divB = need_divB ? AMReX.array4(cDivB, mfi) : nothing
-            arr_divE = need_divE ? AMReX.array4(cDivE, mfi) : nothing
-            arr_Pe = (sim isa HybridSimulation) ? AMReX.array4(sim.center_Pe[lev + 1], mfi) : nothing
-            arr_B0 = (sim.b0 !== nothing) ? AMReX.array4(sim.b0.center_B0[lev + 1], mfi) : nothing
-            rx, ry, rz = AMReX.bounds(vbx)
+            need_divB = any(v -> v == "divB", varnames)
+            cDivB = need_divB ? allocate_cell_mf(grid, lev, 1, 0) : nothing
+            if need_divB
+                div_center_to_center!(cB, cDivB, inv_dx; is_fake_2d = is_fake_2d)
+            end
 
-            for (iv, v) in enumerate(varnames)
-                if v == "Bx"
-                    @inbounds for k in rz, j in ry, i in rx
-                        arr_out[i, j, k, iv] = arr_B[i, j, k, 1] + (arr_B0 === nothing ? 0.0 : arr_B0[i, j, k, 1])
-                    end
-                elseif v == "By"
-                    @inbounds for k in rz, j in ry, i in rx
-                        arr_out[i, j, k, iv] = arr_B[i, j, k, 2] + (arr_B0 === nothing ? 0.0 : arr_B0[i, j, k, 2])
-                    end
-                elseif v == "Bz"
-                    @inbounds for k in rz, j in ry, i in rx
-                        arr_out[i, j, k, iv] = arr_B[i, j, k, 3] + (arr_B0 === nothing ? 0.0 : arr_B0[i, j, k, 3])
-                    end
-                elseif v == "B1x"
-                    @inbounds for k in rz, j in ry, i in rx
-                        arr_out[i, j, k, iv] = arr_B[i, j, k, 1]
-                    end
-                elseif v == "B1y"
-                    @inbounds for k in rz, j in ry, i in rx
-                        arr_out[i, j, k, iv] = arr_B[i, j, k, 2]
-                    end
-                elseif v == "B1z"
-                    @inbounds for k in rz, j in ry, i in rx
-                        arr_out[i, j, k, iv] = arr_B[i, j, k, 3]
-                    end
-                elseif v == "Ex"
-                    @inbounds for k in rz, j in ry, i in rx
-                        arr_out[i, j, k, iv] = arr_E[i, j, k, 1]
-                    end
-                elseif v == "Ey"
-                    @inbounds for k in rz, j in ry, i in rx
-                        arr_out[i, j, k, iv] = arr_E[i, j, k, 2]
-                    end
-                elseif v == "Ez"
-                    @inbounds for k in rz, j in ry, i in rx
-                        arr_out[i, j, k, iv] = arr_E[i, j, k, 3]
-                    end
-                elseif v == "Jx" && arr_J !== nothing
-                    @inbounds for k in rz, j in ry, i in rx
-                        arr_out[i, j, k, iv] = arr_J[i, j, k, 1]
-                    end
-                elseif v == "Jy" && arr_J !== nothing
-                    @inbounds for k in rz, j in ry, i in rx
-                        arr_out[i, j, k, iv] = arr_J[i, j, k, 2]
-                    end
-                elseif v == "Jz" && arr_J !== nothing
-                    @inbounds for k in rz, j in ry, i in rx
-                        arr_out[i, j, k, iv] = arr_J[i, j, k, 3]
-                    end
-                elseif v == "Pe" && arr_Pe !== nothing
-                    @inbounds for k in rz, j in ry, i in rx
-                        arr_out[i, j, k, iv] = arr_Pe[i, j, k, 1]
-                    end
-                elseif v == "divB" && arr_divB !== nothing
-                    @inbounds for k in rz, j in ry, i in rx
-                        arr_out[i, j, k, iv] = arr_divB[i, j, k, 1]
-                    end
-                elseif v == "divE" && arr_divE !== nothing
-                    @inbounds for k in rz, j in ry, i in rx
-                        arr_out[i, j, k, iv] = arr_divE[i, j, k, 1]
-                    end
-                elseif v in ("rho", "ux", "uy", "uz", "p")
-                    arr_m = AMReX.array4(cMom_cache[itot], mfi)
-                    _fill_moment_var!(arr_out, arr_m, iv, v, rx, ry, rz)
-                else
-                    base, sp1 = _parse_species_var(v)
-                    if sp1 >= 1 && sp1 <= nspec && haskey(cMom_cache, sp1)
-                        arr_m = AMReX.array4(cMom_cache[sp1], mfi)
-                        _fill_moment_var!(arr_out, arr_m, iv, base, rx, ry, rz)
+            need_divE = any(v -> v == "divE", varnames)
+            cDivE = need_divE ? allocate_cell_mf(grid, lev, 1, 0) : nothing
+            if need_divE
+                div_node_to_center!(nE, cDivE, inv_dx; is_fake_2d = is_fake_2d)
+            end
+
+            # Pre-average any requested species/total moment MultiFabs to cell centers
+            cMom_cache = Dict{Int, AMReX.JlMultiFabAllocated}()
+            for v in varnames
+                base, sp1 = _parse_species_var(v)
+                if sp1 >= 1 && sp1 <= nspec && !haskey(cMom_cache, sp1)
+                    cm = allocate_cell_mf(grid, lev, nMoments, 0)
+                    average_node_to_center!(sim.node_plasma[sp1][lev + 1], cm; is_fake_2d = is_fake_2d)
+                    cMom_cache[sp1] = cm
+                elseif v in ("rho", "ux", "uy", "uz", "p") && !haskey(cMom_cache, itot)
+                    cm = allocate_cell_mf(grid, lev, nMoments, 0)
+                    average_node_to_center!(sim.node_plasma[itot][lev + 1], cm; is_fake_2d = is_fake_2d)
+                    cMom_cache[itot] = cm
+                end
+            end
+
+            if grid.is_gpu
+                cMom_keys = Any[k for k in keys(cMom_cache)]
+                cMom_vals = Any[cMom_cache[k] for k in cMom_keys]
+                _gpu_pack_plot_multifab!(
+                    mf, sim, lev, cB, cE, cJ, cDivB, cDivE,
+                    sim isa HybridSimulation ? sim.center_Pe[lev + 1] : nothing,
+                    sim.b0 !== nothing ? sim.b0.center_B0[lev + 1] : nothing,
+                    cMom_keys, cMom_vals, varnames,
+                )
+            else
+                AMReX.each_fab(mf) do mfi, vbx, arr_out
+                    arr_B = AMReX.array4(cB, mfi)
+                    arr_E = AMReX.array4(cE, mfi)
+                    arr_J = need_J ? AMReX.array4(cJ, mfi) : nothing
+                    arr_divB = need_divB ? AMReX.array4(cDivB, mfi) : nothing
+                    arr_divE = need_divE ? AMReX.array4(cDivE, mfi) : nothing
+                    arr_Pe = (sim isa HybridSimulation) ? AMReX.array4(sim.center_Pe[lev + 1], mfi) : nothing
+                    arr_B0 = (sim.b0 !== nothing) ? AMReX.array4(sim.b0.center_B0[lev + 1], mfi) : nothing
+                    rx, ry, rz = AMReX.bounds(vbx)
+
+                    for (iv, v) in enumerate(varnames)
+                        if v == "Bx"
+                            @inbounds for k in rz, j in ry, i in rx
+                                arr_out[i, j, k, iv] = arr_B[i, j, k, 1] + (arr_B0 === nothing ? 0.0 : arr_B0[i, j, k, 1])
+                            end
+                        elseif v == "By"
+                            @inbounds for k in rz, j in ry, i in rx
+                                arr_out[i, j, k, iv] = arr_B[i, j, k, 2] + (arr_B0 === nothing ? 0.0 : arr_B0[i, j, k, 2])
+                            end
+                        elseif v == "Bz"
+                            @inbounds for k in rz, j in ry, i in rx
+                                arr_out[i, j, k, iv] = arr_B[i, j, k, 3] + (arr_B0 === nothing ? 0.0 : arr_B0[i, j, k, 3])
+                            end
+                        elseif v == "B1x"
+                            @inbounds for k in rz, j in ry, i in rx
+                                arr_out[i, j, k, iv] = arr_B[i, j, k, 1]
+                            end
+                        elseif v == "B1y"
+                            @inbounds for k in rz, j in ry, i in rx
+                                arr_out[i, j, k, iv] = arr_B[i, j, k, 2]
+                            end
+                        elseif v == "B1z"
+                            @inbounds for k in rz, j in ry, i in rx
+                                arr_out[i, j, k, iv] = arr_B[i, j, k, 3]
+                            end
+                        elseif v == "Ex"
+                            @inbounds for k in rz, j in ry, i in rx
+                                arr_out[i, j, k, iv] = arr_E[i, j, k, 1]
+                            end
+                        elseif v == "Ey"
+                            @inbounds for k in rz, j in ry, i in rx
+                                arr_out[i, j, k, iv] = arr_E[i, j, k, 2]
+                            end
+                        elseif v == "Ez"
+                            @inbounds for k in rz, j in ry, i in rx
+                                arr_out[i, j, k, iv] = arr_E[i, j, k, 3]
+                            end
+                        elseif v == "Jx" && arr_J !== nothing
+                            @inbounds for k in rz, j in ry, i in rx
+                                arr_out[i, j, k, iv] = arr_J[i, j, k, 1]
+                            end
+                        elseif v == "Jy" && arr_J !== nothing
+                            @inbounds for k in rz, j in ry, i in rx
+                                arr_out[i, j, k, iv] = arr_J[i, j, k, 2]
+                            end
+                        elseif v == "Jz" && arr_J !== nothing
+                            @inbounds for k in rz, j in ry, i in rx
+                                arr_out[i, j, k, iv] = arr_J[i, j, k, 3]
+                            end
+                        elseif v == "Pe" && arr_Pe !== nothing
+                            @inbounds for k in rz, j in ry, i in rx
+                                arr_out[i, j, k, iv] = arr_Pe[i, j, k, 1]
+                            end
+                        elseif v == "divB" && arr_divB !== nothing
+                            @inbounds for k in rz, j in ry, i in rx
+                                arr_out[i, j, k, iv] = arr_divB[i, j, k, 1]
+                            end
+                        elseif v == "divE" && arr_divE !== nothing
+                            @inbounds for k in rz, j in ry, i in rx
+                                arr_out[i, j, k, iv] = arr_divE[i, j, k, 1]
+                            end
+                        elseif v in ("rho", "ux", "uy", "uz", "p")
+                            arr_m = AMReX.array4(cMom_cache[itot], mfi)
+                            _fill_moment_var!(arr_out, arr_m, iv, v, rx, ry, rz)
+                        else
+                            base, sp1 = _parse_species_var(v)
+                            if sp1 >= 1 && sp1 <= nspec && haskey(cMom_cache, sp1)
+                                arr_m = AMReX.array4(cMom_cache[sp1], mfi)
+                                _fill_moment_var!(arr_out, arr_m, iv, base, rx, ry, rz)
+                            end
+                        end
                     end
                 end
             end
+            out_mfs[lev + 1] = mf
         end
-    end
-        out_mfs[lev + 1] = mf
-    end
     end
     return out_mfs
 end
@@ -569,10 +569,13 @@ function load_checkpoint!(
         end
     end
 
+    sim.time = parse(Float64, meta["time"])
+    sim.step = parse(Int, meta["step"])
+
     for lev in 0:(nlev - 1)
-        apply_center_B_bc!(sim.grid, lev, sim.center_B[lev + 1], sim.field_bc)
-        _apply_sim_node_B_bc!(sim, lev, sim.node_B[lev + 1])
-        apply_node_E_bc!(sim.grid, lev, sim.node_E[lev + 1], sim.field_bc)
+        _apply_sim_center_B_bc!(sim, lev, sim.center_B[lev + 1]; time = sim.time)
+        _apply_sim_node_B_bc!(sim, lev, sim.node_B[lev + 1]; time = sim.time)
+        _apply_sim_node_E_bc!(sim, lev, sim.node_E[lev + 1]; time = sim.time)
         if sim isa HybridSimulation
             apply_pe_zero_gradient_bc!(sim.grid, lev, sim.center_Pe_state[lev + 1])
             for s in 1:(nspec + 1)
@@ -584,14 +587,12 @@ function load_checkpoint!(
     next_ids = [parse(Int64, strip(x)) for x in split(meta["next_ids"], ",") if !isempty(strip(x))]
     for s in 1:nspec
         AMReX.clear_particles!(sim.species[s].pc)
+        empty!(sim.species[s].inject_flux_acc)
         AMReX.restart!(sim.species[s].pc, d, "species_$(s)")
         if s <= length(next_ids)
             sim.species[s].next_id = next_ids[s]
         end
     end
-
-    sim.time = parse(Float64, meta["time"])
-    sim.step = parse(Int, meta["step"])
 
     # Refresh derived moments & ambipolar E
     if sim isa HybridSimulation

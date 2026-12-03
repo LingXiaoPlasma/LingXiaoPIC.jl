@@ -58,8 +58,32 @@ Configured via [`FieldBCConfig`](@ref) and [`ParticleBCConfig`](@ref):
 - **`BC_CONDUCTING` / `PBC_REFLECT`**: Tangential $\mathbf{E}_{\parallel} = \mathbf{0}$, normal $B_{\perp} = 0$, specular particle velocity reflection, and ghost-node moment folding ([`fold_wall_ghost_nodes!`](@ref)).
 - **`BC_WAVE`** ([`WaveComponent`](@ref), [`WaveWindow`](@ref), [`WaveBoundaryManager`](@ref)): Monochromatic, Gaussian wave-packet, spectral, or custom wave emitters with $\cos^2$ ramp-in and $C^2$ quintic smoothstep spatial windowing.
 - **[`TurbulentInflow`](@ref)**: Broadband divergence-free Alfvénic/Elsässer wave spectrum ($\mathbf{k}_n \cdot \mathbf{B}_n = 0$ identically) with configurable spectral index, cross-helicity $\sigma_c$, and polarization.
-- **[`DiscontinuityBC`](@ref)**: Planar solar-wind tangential (`DISC_TD`), rotational (`DISC_RD`, constant $|B_t|$ + Walén velocity jump), and general (`DISC_GENERAL`) discontinuities propagating across inflow boundaries.
-- **`PBC_INFLOW` / `PBC_OPEN`**: Exact flux-weighted drifting-Maxwellian particle injection ([`inject_inflow_particles!`](@ref) with [`InflowBCConfig`](@ref)) and local-moment thermal replenishment at open boundaries ([`inject_open_particles!`](@ref)).
+- **[`DiscontinuityBC`](@ref) & [`Discontinuity`](@ref)**: Planar solar-wind tangential (`DISC_TD` / `:td`), rotational (`DISC_RD` / `:rd`, circular tangential $\mathbf{B}_t$ rotation + Walén velocity jump), and general (`DISC_GENERAL` / `:general`) discontinuities propagating across inflow boundaries with Rankine–Hugoniot startup validation, $3w$ initial upstream padding, finite-width TD thermal pressure-dip compensation, and intrinsic $\mathbf{B}_0$ subtraction on planetary inflow faces.
+- **`PBC_INFLOW` / `PBC_OPEN`**: Exact flux-weighted drifting-Maxwellian particle injection ([`inject_inflow_particles!`](@ref) with [`InflowBCConfig`](@ref), automatically triggered during solver timesteps whenever `disc_bc` or `inflow_cfg` is configured with `PBC_INFLOW`) and local-moment thermal replenishment at open boundaries ([`inject_open_particles!`](@ref)).
+
+### Planar Solar-Wind Discontinuity Setup (TD / RD / Hot Flow Anomaly)
+
+Use [`Discontinuity`](@ref) alongside [`PhysicalUnits`](@ref) (or [`PlanetaryUnits`](@ref)) to mirror FLEKS `#UNIFORMSTATE` + `#DISCONTINUITY` setups. Qualified helpers such as `LingXiaoPIC.td_balanced_temperature`, `LingXiaoPIC.rd_walen_velocity`, and `LingXiaoPIC.discontinuity_convection_E_normal` assist in constructing Rankine–Hugoniot-consistent upstream/downstream states and checking the Schwartz et al. (2000) HFA converging motional-$\mathbf{E}$ criterion:
+
+```julia
+using LingXiaoPIC, Unitful
+
+us = PhysicalUnits(; L = 100.0u"km")
+sw = Species(; name = "p", n = 5.0u"cm^-3", velocity = (400.0, 0.0, 0.0) .* u"km/s", temperature = 1.0e5u"K")
+b1 = (0.0, 5.0, 0.0) .* u"nT"
+b2 = (0.0, -5.0, 0.0) .* u"nT"
+t2 = LingXiaoPIC.td_balanced_temperature(us, sw, b1, b2, 8.0u"cm^-3")
+
+disc = Discontinuity(;
+    type = :td,
+    normal = (1.0, -1.0, 0.0),
+    width = 200.0u"km",
+    t_start = 5.0u"s",
+    b1 = b1,
+    b2 = b2,
+    state2 = Species(; name = "p", n = 8.0u"cm^-3", velocity = (400.0, 0.0, 0.0) .* u"km/s", temperature = t2),
+)
+```
 
 ### Internal Spherical Body (`use_body = true`)
 When `GridConfig(use_body=true, body_center=..., body_radius=..., body_field_bc=...)` is enabled:

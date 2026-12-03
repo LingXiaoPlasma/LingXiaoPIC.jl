@@ -169,10 +169,12 @@ try
         ionosphere = coupler,
     )
     init_particles_maxwellian!(h_iono.species[1], g_iono; rng = Random.MersenneTwister(4000 + rank))
-    init_hybrid_fields!(h_iono; B_fn = (x, y, z) -> begin
-        r2 = x * x + y * y + z * z + 1.0
-        (-0.05 * y / r2, 0.05 * x / r2, 0.02 * (x * z) / r2)
-    end)
+    init_hybrid_fields!(
+        h_iono; B_fn = (x, y, z) -> begin
+            r2 = x * x + y * y + z * z + 1.0
+            (-0.05 * y / r2, 0.05 * x / r2, 0.02 * (x * z) / r2)
+        end
+    )
     @test update_ionosphere!(coupler, h_iono; force = true)
     step_hybrid!(h_iono, 0.005)
     phi_max_loc = maximum(abs, isolver.phi_pot)
@@ -253,6 +255,53 @@ try
         @test n_cc_pairs > 0
         @test isapprox(ke_cc_1, ke_cc_0; rtol = 1.0e-12)
         @test isim_mlmg.total_plasma_energy > 0.0
+    end
+    AMReX.parallel_barrier()
+
+    # Planar TD Discontinuity + PBC_INFLOW across multi-rank patches
+    grid_disc = PICGrid(
+        GridConfig(;
+            n_cells = (16, 16, 1),
+            prob_lo = (-2.0, -2.0, 0.0),
+            prob_hi = (2.0, 2.0, 1.0),
+            is_periodic = (false, false, true),
+            max_grid_size = 8,
+        ),
+    )
+    st1_mpi = [DiscontinuitySpeciesState(1.0, (1.5, -0.5, 0.0), 0.2, 1.0, 1.0)]
+    st2_mpi = [DiscontinuitySpeciesState(1.0, (1.2, -0.8, 0.0), 0.2, 1.0, 1.0)]
+    disc_mpi = DiscontinuityBC(;
+        type = DISC_TD, normal = (1.0, -1.0, 0.0), width = 0.25, t_start = 0.0,
+        grid = grid_disc, b1 = (0.0, 0.0, 0.5), b2 = (0.0, 0.0, -0.5),
+        state1 = st1_mpi, state2 = st2_mpi, is_hybrid_pic = true,
+    )
+    fbc_mpi = FieldBCConfig(;
+        lo = (BC_INFLOW, BC_OUTFLOW, BC_PERIODIC),
+        hi = (BC_OUTFLOW, BC_INFLOW, BC_PERIODIC),
+    )
+    pbc_mpi = ParticleBCConfig(;
+        lo = (PBC_INFLOW, PBC_OUTFLOW, PBC_PERIODIC),
+        hi = (PBC_OUTFLOW, PBC_INFLOW, PBC_PERIODIC),
+    )
+    sim_disc = HybridSimulation(
+        grid_disc,
+        [SpeciesConfig(; name = "p", charge = 1.0, mass = 1.0, ppc = (2, 2, 1), density = 1.0, u_bulk = (1.5, -0.5, 0.0), u_th = (0.2, 0.2, 0.2))];
+        solver_cfg = HybridSolverConfig(; use_predictor_corrector = true, use_rk4 = true, n_subcycle = 2),
+        field_bc = fbc_mpi, part_bc = pbc_mpi, disc_bc = disc_mpi,
+    )
+    init_particles_maxwellian!(sim_disc.species[1], grid_disc; rng = Random.MersenneTwister(7100 + rank))
+    init_hybrid_fields!(sim_disc)
+    for _ in 1:6
+        step_hybrid!(sim_disc, 0.05)
+    end
+    eb_disc = calc_B_energy(grid_disc, sim_disc.center_B)
+    np_disc = Int(AMReX.total_number_of_particles(sim_disc.species[1].pc))
+    if rank == 0
+        @testset "MPI ($nprocs ranks) DiscontinuityBC & PBC_INFLOW" begin
+            @test sim_disc.has_inflow_injection
+            @test isfinite(eb_disc) && eb_disc > 0.0
+            @test np_disc > 0
+        end
     end
     AMReX.parallel_barrier()
 finally
