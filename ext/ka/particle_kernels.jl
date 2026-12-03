@@ -7,44 +7,48 @@
 # ---------------------------------------------------------------------------
 
 @inline function _deposit_esirkepov_atomic!(
-        j_arr::AMReX.OffsetDeviceArray4{Float64},
-        x0::NTuple{3, Float64}, x1::NTuple{3, Float64},
-        q::Float64, v_out::Float64,
-        plo::NTuple{3, Float64}, inv_dx::NTuple{3, Float64}, dx::NTuple{3, Float64},
-        inv_dt::Float64, inv_vol::Float64, is_fake_2d::Bool, ::Val{1},
-    )::Bool
+        j_arr::AMReX.OffsetDeviceArray4{FT},
+        x0::NTuple{3, FT}, x1::NTuple{3, FT},
+        q::FT, v_out::FT,
+        plo::NTuple{3, FT}, inv_dx::NTuple{3, FT}, dx::NTuple{3, FT},
+        inv_dt::FT, inv_vol::FT, is_fake_2d::Bool, ::Val{1},
+    )::Bool where {FT <: AbstractFloat}
     ok1, base1, n1, S0_1, DS_1 = LP._esirkepov_1d(x0[1], x1[1], plo[1], inv_dx[1])
     ok1 || return false
     ok2, base2, n2, S0_2, DS_2 = LP._esirkepov_1d(x0[2], x1[2], plo[2], inv_dx[2])
     ok2 || return false
 
+    z0 = zero(FT)
+    half = FT(0.5)
+    three = FT(3.0)
+
     if is_fake_2d
         coef1 = -q * dx[1] * inv_dt * inv_vol
         @inbounds for ie in 1:n2
-            wt = S0_2[ie] + 0.5 * DS_2[ie]
-            f_prev = 0.0
-            f_cum = 0.0
+            wt = S0_2[ie] + half * DS_2[ie]
+            f_prev = z0
+            f_cum = z0
             idx2 = base2 + ie - 1
             for a in 1:n1
                 f_cum += coef1 * DS_1[a] * wt
-                j_node = 0.5 * (f_cum + f_prev)
+                j_node = half * (f_cum + f_prev)
                 f_prev = f_cum
-                j_node == 0.0 && continue
+                j_node == z0 && continue
                 _atomic_add_od4!(j_arr, base1 + a - 1, idx2, 0, 1, j_node)
             end
         end
 
         coef2 = -q * dx[2] * inv_dt * inv_vol
         @inbounds for jf in 1:n1
-            wt = S0_1[jf] + 0.5 * DS_1[jf]
-            f_prev = 0.0
-            f_cum = 0.0
+            wt = S0_1[jf] + half * DS_1[jf]
+            f_prev = z0
+            f_cum = z0
             idx1 = base1 + jf - 1
             for a in 1:n2
                 f_cum += coef2 * DS_2[a] * wt
-                j_node = 0.5 * (f_cum + f_prev)
+                j_node = half * (f_cum + f_prev)
                 f_prev = f_cum
-                j_node == 0.0 && continue
+                j_node == z0 && continue
                 _atomic_add_od4!(j_arr, idx1, base2 + a - 1, 0, 2, j_node)
             end
         end
@@ -57,8 +61,8 @@
             for b in 1:n2
                 s02 = S0_2[b]
                 ds2 = DS_2[b]
-                w = s01 * s02 + 0.5 * ds1 * s02 + 0.5 * s01 * ds2 + ds1 * ds2 / 3.0
-                w != 0.0 && _atomic_add_od4!(j_arr, idx1, base2 + b - 1, 0, 3, coef3 * w)
+                w = s01 * s02 + half * ds1 * s02 + half * s01 * ds2 + ds1 * ds2 / three
+                w != z0 && _atomic_add_od4!(j_arr, idx1, base2 + b - 1, 0, 3, coef3 * w)
             end
         end
         return true
@@ -81,14 +85,14 @@
         DS_e = DS[e]; DS_f = DS[f]
         for ie in 1:ns[e], jf in 1:ns[f]
             s0e = S0_e[ie]; s0f = S0_f[jf]; dse = DS_e[ie]; dsf = DS_f[jf]
-            wt = s0e * s0f + 0.5 * dse * s0f + 0.5 * s0e * dsf + dse * dsf / 3.0
-            f_prev = 0.0
-            f_cum = 0.0
+            wt = s0e * s0f + half * dse * s0f + half * s0e * dsf + dse * dsf / three
+            f_prev = z0
+            f_cum = z0
             for a in 1:ns[d]
                 f_cum += coef * DS_d[a] * wt
-                j_node = 0.5 * (f_cum + f_prev)
+                j_node = half * (f_cum + f_prev)
                 f_prev = f_cum
-                j_node == 0.0 && continue
+                j_node == z0 && continue
                 idx1 = d == 1 ? (bases[1] + a - 1) : (e == 1 ? (bases[1] + ie - 1) : (bases[1] + jf - 1))
                 idx2 = d == 2 ? (bases[2] + a - 1) : (e == 2 ? (bases[2] + ie - 1) : (bases[2] + jf - 1))
                 idx3 = d == 3 ? (bases[3] + a - 1) : (e == 3 ? (bases[3] + ie - 1) : (bases[3] + jf - 1))
@@ -100,44 +104,48 @@
 end
 
 @inline function _deposit_esirkepov_atomic!(
-        j_arr::AMReX.OffsetDeviceArray4{Float64},
-        x0::NTuple{3, Float64}, x1::NTuple{3, Float64},
-        q::Float64, v_out::Float64,
-        plo::NTuple{3, Float64}, inv_dx::NTuple{3, Float64}, dx::NTuple{3, Float64},
-        inv_dt::Float64, inv_vol::Float64, is_fake_2d::Bool, ::Val{Order},
-    )::Bool where {Order}
+        j_arr::AMReX.OffsetDeviceArray4{FT},
+        x0::NTuple{3, FT}, x1::NTuple{3, FT},
+        q::FT, v_out::FT,
+        plo::NTuple{3, FT}, inv_dx::NTuple{3, FT}, dx::NTuple{3, FT},
+        inv_dt::FT, inv_vol::FT, is_fake_2d::Bool, ::Val{Order},
+    )::Bool where {FT <: AbstractFloat, Order}
     ok1, base1, n1, S0_1, DS_1 = LP._esirkepov_1d_bspline(x0[1], x1[1], plo[1], inv_dx[1], Val(Order))
     ok1 || return false
     ok2, base2, n2, S0_2, DS_2 = LP._esirkepov_1d_bspline(x0[2], x1[2], plo[2], inv_dx[2], Val(Order))
     ok2 || return false
 
+    z0 = zero(FT)
+    half = FT(0.5)
+    three = FT(3.0)
+
     if is_fake_2d
         coef1 = -q * dx[1] * inv_dt * inv_vol
         @inbounds for ie in 1:n2
-            wt = S0_2[ie] + 0.5 * DS_2[ie]
-            f_prev = 0.0
-            f_cum = 0.0
+            wt = S0_2[ie] + half * DS_2[ie]
+            f_prev = z0
+            f_cum = z0
             idx2 = base2 + ie - 1
             for a in 1:n1
                 f_cum += coef1 * DS_1[a] * wt
-                j_node = 0.5 * (f_cum + f_prev)
+                j_node = half * (f_cum + f_prev)
                 f_prev = f_cum
-                j_node == 0.0 && continue
+                j_node == z0 && continue
                 _atomic_add_od4!(j_arr, base1 + a - 1, idx2, 0, 1, j_node)
             end
         end
 
         coef2 = -q * dx[2] * inv_dt * inv_vol
         @inbounds for jf in 1:n1
-            wt = S0_1[jf] + 0.5 * DS_1[jf]
-            f_prev = 0.0
-            f_cum = 0.0
+            wt = S0_1[jf] + half * DS_1[jf]
+            f_prev = z0
+            f_cum = z0
             idx1 = base1 + jf - 1
             for a in 1:n2
                 f_cum += coef2 * DS_2[a] * wt
-                j_node = 0.5 * (f_cum + f_prev)
+                j_node = half * (f_cum + f_prev)
                 f_prev = f_cum
-                j_node == 0.0 && continue
+                j_node == z0 && continue
                 _atomic_add_od4!(j_arr, idx1, base2 + a - 1, 0, 2, j_node)
             end
         end
@@ -150,8 +158,8 @@ end
             for b in 1:n2
                 s02 = S0_2[b]
                 ds2 = DS_2[b]
-                w = s01 * s02 + 0.5 * ds1 * s02 + 0.5 * s01 * ds2 + ds1 * ds2 / 3.0
-                w != 0.0 && _atomic_add_od4!(j_arr, idx1, base2 + b - 1, 0, 3, coef3 * w)
+                w = s01 * s02 + half * ds1 * s02 + half * s01 * ds2 + ds1 * ds2 / three
+                w != z0 && _atomic_add_od4!(j_arr, idx1, base2 + b - 1, 0, 3, coef3 * w)
             end
         end
         return true
@@ -174,14 +182,14 @@ end
         DS_e = DS[e]; DS_f = DS[f]
         for ie in 1:ns[e], jf in 1:ns[f]
             s0e = S0_e[ie]; s0f = S0_f[jf]; dse = DS_e[ie]; dsf = DS_f[jf]
-            wt = s0e * s0f + 0.5 * dse * s0f + 0.5 * s0e * dsf + dse * dsf / 3.0
-            f_prev = 0.0
-            f_cum = 0.0
+            wt = s0e * s0f + half * dse * s0f + half * s0e * dsf + dse * dsf / three
+            f_prev = z0
+            f_cum = z0
             for a in 1:ns[d]
                 f_cum += coef * DS_d[a] * wt
-                j_node = 0.5 * (f_cum + f_prev)
+                j_node = half * (f_cum + f_prev)
                 f_prev = f_cum
-                j_node == 0.0 && continue
+                j_node == z0 && continue
                 idx1 = d == 1 ? (bases[1] + a - 1) : (e == 1 ? (bases[1] + ie - 1) : (bases[1] + jf - 1))
                 idx2 = d == 2 ? (bases[2] + a - 1) : (e == 2 ? (bases[2] + ie - 1) : (bases[2] + jf - 1))
                 idx3 = d == 3 ? (bases[3] + a - 1) : (e == 3 ? (bases[3] + ie - 1) : (bases[3] + jf - 1))
@@ -193,57 +201,59 @@ end
 end
 
 @inline function _deposit_node_moments_atomic!(
-        mom_arr::AMReX.OffsetDeviceArray4{Float64},
-        x::Float64, y::Float64, z::Float64,
-        plo::NTuple{3, Float64}, inv_dx::NTuple{3, Float64},
-        vals::NTuple{N, Float64}, is_fake_2d::Bool, ::Val{1},
-    ) where {N}
+        mom_arr::AMReX.OffsetDeviceArray4{FT},
+        x::FT, y::FT, z::FT,
+        plo::NTuple{3, FT}, inv_dx::NTuple{3, FT},
+        vals::NTuple{N, FT}, is_fake_2d::Bool, ::Val{1},
+    ) where {FT <: AbstractFloat, N}
     (i0, j0, k0), _, weights = LP.find_node_interpolation_cic(x, y, z, plo, inv_dx, is_fake_2d)
     w_lo, w_hi = weights
     w000, w100, w010, w110 = w_lo
+    z0 = zero(FT)
     @inbounds for c in 1:N
         vc = vals[c]
-        vc == 0.0 && continue
-        w000 != 0.0 && _atomic_add_od4!(mom_arr, i0, j0, k0, c, w000 * vc)
-        w100 != 0.0 && _atomic_add_od4!(mom_arr, i0 + 1, j0, k0, c, w100 * vc)
-        w010 != 0.0 && _atomic_add_od4!(mom_arr, i0, j0 + 1, k0, c, w010 * vc)
-        w110 != 0.0 && _atomic_add_od4!(mom_arr, i0 + 1, j0 + 1, k0, c, w110 * vc)
+        vc == z0 && continue
+        w000 != z0 && _atomic_add_od4!(mom_arr, i0, j0, k0, c, w000 * vc)
+        w100 != z0 && _atomic_add_od4!(mom_arr, i0 + 1, j0, k0, c, w100 * vc)
+        w010 != z0 && _atomic_add_od4!(mom_arr, i0, j0 + 1, k0, c, w010 * vc)
+        w110 != z0 && _atomic_add_od4!(mom_arr, i0 + 1, j0 + 1, k0, c, w110 * vc)
     end
     if !is_fake_2d
         w001, w101, w011, w111 = w_hi
         k1 = k0 + 1
         @inbounds for c in 1:N
             vc = vals[c]
-            vc == 0.0 && continue
-            w001 != 0.0 && _atomic_add_od4!(mom_arr, i0, j0, k1, c, w001 * vc)
-            w101 != 0.0 && _atomic_add_od4!(mom_arr, i0 + 1, j0, k1, c, w101 * vc)
-            w011 != 0.0 && _atomic_add_od4!(mom_arr, i0, j0 + 1, k1, c, w011 * vc)
-            w111 != 0.0 && _atomic_add_od4!(mom_arr, i0 + 1, j0 + 1, k1, c, w111 * vc)
+            vc == z0 && continue
+            w001 != z0 && _atomic_add_od4!(mom_arr, i0, j0, k1, c, w001 * vc)
+            w101 != z0 && _atomic_add_od4!(mom_arr, i0 + 1, j0, k1, c, w101 * vc)
+            w011 != z0 && _atomic_add_od4!(mom_arr, i0, j0 + 1, k1, c, w011 * vc)
+            w111 != z0 && _atomic_add_od4!(mom_arr, i0 + 1, j0 + 1, k1, c, w111 * vc)
         end
     end
     return nothing
 end
 
 @inline function _deposit_node_moments_atomic!(
-        mom_arr::AMReX.OffsetDeviceArray4{Float64},
-        x::Float64, y::Float64, z::Float64,
-        plo::NTuple{3, Float64}, inv_dx::NTuple{3, Float64},
-        vals::NTuple{N, Float64}, is_fake_2d::Bool, ::Val{Order},
-    ) where {N, Order}
+        mom_arr::AMReX.OffsetDeviceArray4{FT},
+        x::FT, y::FT, z::FT,
+        plo::NTuple{3, FT}, inv_dx::NTuple{3, FT},
+        vals::NTuple{N, FT}, is_fake_2d::Bool, ::Val{Order},
+    ) where {FT <: AbstractFloat, N, Order}
     bx, wx = LP.bspline_weights_1d((x - plo[1]) * inv_dx[1], Val(Order))
     by, wy = LP.bspline_weights_1d((y - plo[2]) * inv_dx[2], Val(Order))
     n_pts = Order + 1
+    z0 = zero(FT)
     if is_fake_2d
         @inbounds for jj in 1:n_pts
             wyj = wy[jj]
             j = by + jj - 1
             for ii in 1:n_pts
                 wijk = wx[ii] * wyj
-                wijk == 0.0 && continue
+                wijk == z0 && continue
                 i = bx + ii - 1
                 for c in 1:N
                     vc = vals[c]
-                    vc != 0.0 && _atomic_add_od4!(mom_arr, i, j, 0, c, wijk * vc)
+                    vc != z0 && _atomic_add_od4!(mom_arr, i, j, 0, c, wijk * vc)
                 end
             end
         end
@@ -257,11 +267,11 @@ end
                 j = by + jj - 1
                 for ii in 1:n_pts
                     wijk = wx[ii] * wyjk
-                    wijk == 0.0 && continue
+                    wijk == z0 && continue
                     i = bx + ii - 1
                     for c in 1:N
                         vc = vals[c]
-                        vc != 0.0 && _atomic_add_od4!(mom_arr, i, j, k, c, wijk * vc)
+                        vc != z0 && _atomic_add_od4!(mom_arr, i, j, k, c, wijk * vc)
                     end
                 end
             end
@@ -486,9 +496,9 @@ end
         @Const(rx_lo::Int), @Const(rx_hi::Int),
         @Const(ry_lo::Int), @Const(ry_hi::Int),
         @Const(rz_lo::Int), @Const(rz_hi::Int),
-        @Const(plo::NTuple{3, Float64}), @Const(inv_dx::NTuple{3, Float64}),
+        @Const(plo::NTuple{3, FT}), @Const(inv_dx::NTuple{3, FT}),
         @Const(is_fake_2d::Bool), @Const(prune_exterior::Bool), @Const(refresh_buffer::Bool),
-    )
+    ) where {FT <: AbstractFloat}
     p = @index(Global, Linear)
     @inbounds if p <= np
         id = soa.idcpu[p]
@@ -532,7 +542,7 @@ function LP._gpu_prune_and_refresh_buffer_particles!(
                     _prune_buffer_tile_kernel!(backend, 256)(
                         soa, status_arr, np,
                         first(rx), last(rx), first(ry), last(ry), first(rz), last(rz),
-                        plo, inv_dx, grid.is_fake_2d, prune_exterior, refresh_buffer;
+                        _PT.(plo), _PT.(inv_dx), grid.is_fake_2d, prune_exterior, refresh_buffer;
                         ndrange = np,
                     )
                 end
@@ -604,9 +614,9 @@ end
 
 @kernel function _beam_split_kernel!(
         soa, @Const(np::Int), @Const(npc::Int), @Const(nbeam::Int),
-        @Const(wb::Float64), @Const(wr::Float64),
-        @Const(dvx::Float64), @Const(dvy::Float64), @Const(dvz::Float64),
-    )
+        @Const(wb::FT), @Const(wr::FT),
+        @Const(dvx::FT), @Const(dvy::FT), @Const(dvz::FT),
+    ) where {FT <: AbstractFloat}
     p = @index(Global, Linear)
     @inbounds if p <= np
         if (p - 1) % npc < nbeam
@@ -641,7 +651,7 @@ function LP._gpu_apply_beam_split!(sp::LP.PicParticles, grid::LP.PICGrid, ic)::N
                 np = soa.np
                 np == 0 && return nothing
                 _beam_split_kernel!(backend, 256)(
-                    soa, np, npc, nbeam, wb, wr, dvx, dvy, dvz; ndrange = np,
+                    soa, np, npc, nbeam, _PT(wb), _PT(wr), _PT(dvx), _PT(dvy), _PT(dvz); ndrange = np,
                 )
             end
         end
@@ -656,25 +666,29 @@ end
 @kernel function _push_particles_tile_kernel!(
         E_arr, B_arr, j_arr, @Const(has_current::Bool),
         soa, @Const(np::Int),
-        @Const(plo::NTuple{3, Float64}), @Const(phi::NTuple{3, Float64}),
-        @Const(dx::NTuple{3, Float64}), @Const(inv_dx::NTuple{3, Float64}), @Const(inv_vol::Float64),
-        @Const(dt::Float64), @Const(dt_loc::Float64), @Const(inv_dt::Float64),
-        @Const(qdto2mc::Float64), @Const(q_factor::Float64),
+        @Const(plo::NTuple{3, FT}), @Const(phi::NTuple{3, FT}),
+        @Const(dx::NTuple{3, FT}), @Const(inv_dx::NTuple{3, FT}), @Const(inv_vol::FT),
+        @Const(dt::FT), @Const(dt_loc::FT), @Const(inv_dt::FT),
+        @Const(qdto2mc::FT), @Const(q_factor::FT),
         @Const(push_stage::Int), @Const(is_neutral::Bool), @Const(is_fake_2d::Bool),
         @Const(is_per::NTuple{3, Bool}),
-        @Const(use_body::Bool), @Const(bcenter::NTuple{3, Float64}),
-        @Const(body_radius::Float64), @Const(brad2::Float64),
+        @Const(use_body::Bool), @Const(bcenter::NTuple{3, FT}),
+        @Const(body_radius::FT), @Const(brad2::FT),
         @Const(pbc::LP.ParticleBCConfig), @Const(trial_only::Bool),
         @Const(relativistic::Bool), @Const(pusher::LP.PusherType),
         shape_val::Val{Order},
-    ) where {Order}
+    ) where {FT <: AbstractFloat, Order}
     p = @index(Global, Linear)
     @inbounds if p <= np
         id = soa.idcpu[p]
         if AMReX.is_valid_idcpu(id)
+            z0 = zero(FT)
+            one_t = one(FT)
+            half = FT(0.5)
+            two = FT(2.0)
             xp = soa.px[p]
             yp = soa.py[p]
-            zp = is_fake_2d ? 0.0 : soa.pz[p]
+            zp = is_fake_2d ? z0 : soa.pz[p]
             u_start = soa.real[2][p]
             v_start = soa.real[3][p]
             w_start = soa.real[4][p]
@@ -682,7 +696,7 @@ end
             if is_neutral
                 if !trial_only
                     if relativistic
-                        inv_g0 = 1.0 / sqrt(1.0 + u_start * u_start + v_start * v_start + w_start * w_start)
+                        inv_g0 = one_t / sqrt(one_t + u_start * u_start + v_start * v_start + w_start * w_start)
                         soa.px[p] = xp + (u_start * inv_g0) * dt
                         soa.py[p] = yp + (v_start * inv_g0) * dt
                         if !is_fake_2d
@@ -702,14 +716,14 @@ end
                 end
             else
                 if relativistic
-                    inv_g0 = 1.0 / sqrt(1.0 + u_start * u_start + v_start * v_start + w_start * w_start)
+                    inv_g0 = one_t / sqrt(one_t + u_start * u_start + v_start * v_start + w_start * w_start)
                     vx0 = u_start * inv_g0
                     vy0 = v_start * inv_g0
                     vz0 = w_start * inv_g0
 
-                    x_eval = push_stage == 2 ? (xp + 0.5 * vx0 * dt) : xp
-                    y_eval = push_stage == 2 ? (yp + 0.5 * vy0 * dt) : yp
-                    z_eval = (!is_fake_2d && push_stage == 2) ? (zp + 0.5 * vz0 * dt) : zp
+                    x_eval = push_stage == 2 ? (xp + half * vx0 * dt) : xp
+                    y_eval = push_stage == 2 ? (yp + half * vy0 * dt) : yp
+                    z_eval = (!is_fake_2d && push_stage == 2) ? (zp + half * vz0 * dt) : zp
 
                     ex, ey, ez = LP.interpolate_node_vector_bspline(E_arr, x_eval, y_eval, z_eval, plo, inv_dx, is_fake_2d, shape_val)
                     bx, by, bz = LP.interpolate_node_vector_bspline(B_arr, x_eval, y_eval, z_eval, plo, inv_dx, is_fake_2d, shape_val)
@@ -717,18 +731,18 @@ end
                     unp1, vnp1, wnp1 = LP.push_velocity_4vel(
                         pusher, u_start, v_start, w_start, ex, ey, ez, bx, by, bz, qdto2mc,
                     )
-                    inv_g1 = 1.0 / sqrt(1.0 + unp1 * unp1 + vnp1 * vnp1 + wnp1 * wnp1)
+                    inv_g1 = one_t / sqrt(one_t + unp1 * unp1 + vnp1 * vnp1 + wnp1 * wnp1)
                     vx1 = unp1 * inv_g1
                     vy1 = vnp1 * inv_g1
                     vz1 = wnp1 * inv_g1
 
-                    u_drift = push_stage > 0 ? 0.5 * (vx0 + vx1) : vx1
-                    v_drift = push_stage > 0 ? 0.5 * (vy0 + vy1) : vy1
-                    w_drift = push_stage > 0 ? 0.5 * (vz0 + vz1) : vz1
+                    u_drift = push_stage > 0 ? half * (vx0 + vx1) : vx1
+                    v_drift = push_stage > 0 ? half * (vy0 + vy1) : vy1
+                    w_drift = push_stage > 0 ? half * (vz0 + vz1) : vz1
                 else
-                    x_eval = push_stage == 2 ? (xp + 0.5 * u_start * dt) : xp
-                    y_eval = push_stage == 2 ? (yp + 0.5 * v_start * dt) : yp
-                    z_eval = (!is_fake_2d && push_stage == 2) ? (zp + 0.5 * w_start * dt) : zp
+                    x_eval = push_stage == 2 ? (xp + half * u_start * dt) : xp
+                    y_eval = push_stage == 2 ? (yp + half * v_start * dt) : yp
+                    z_eval = (!is_fake_2d && push_stage == 2) ? (zp + half * w_start * dt) : zp
 
                     ex, ey, ez = LP.interpolate_node_vector_bspline(E_arr, x_eval, y_eval, z_eval, plo, inv_dx, is_fake_2d, shape_val)
                     bx, by, bz = LP.interpolate_node_vector_bspline(B_arr, x_eval, y_eval, z_eval, plo, inv_dx, is_fake_2d, shape_val)
@@ -737,14 +751,14 @@ end
                         u_start, v_start, w_start, ex, ey, ez, bx, by, bz, qdto2mc,
                     )
 
-                    u_drift = push_stage > 0 ? 0.5 * (u_start + unp1) : unp1
-                    v_drift = push_stage > 0 ? 0.5 * (v_start + vnp1) : vnp1
-                    w_drift = push_stage > 0 ? 0.5 * (w_start + wnp1) : wnp1
+                    u_drift = push_stage > 0 ? half * (u_start + unp1) : unp1
+                    v_drift = push_stage > 0 ? half * (v_start + vnp1) : vnp1
+                    w_drift = push_stage > 0 ? half * (w_start + wnp1) : wnp1
                 end
 
                 x_new = xp + u_drift * dt_loc
                 y_new = yp + v_drift * dt_loc
-                z_new = is_fake_2d ? 0.0 : (zp + w_drift * dt_loc)
+                z_new = is_fake_2d ? z0 : (zp + w_drift * dt_loc)
 
                 if has_current
                     _deposit_esirkepov_atomic!(
@@ -776,15 +790,15 @@ end
                                 soa.idcpu[p] = AMReX.make_invalid_idcpu(id)
                                 absorbed = true
                             else
-                                r_b = max(sqrt(r2_b), 1.0e-15)
+                                r_b = max(sqrt(r2_b), FT(1.0e-15))
                                 nx_b = rx_b / r_b; ny_b = ry_b / r_b; nz_b = rz_b / r_b
                                 vn = unp1 * nx_b + vnp1 * ny_b + wnp1 * nz_b
-                                if vn < 0.0
-                                    soa.real[2][p] = unp1 - 2.0 * vn * nx_b
-                                    soa.real[3][p] = vnp1 - 2.0 * vn * ny_b
-                                    soa.real[4][p] = wnp1 - 2.0 * vn * nz_b
+                                if vn < z0
+                                    soa.real[2][p] = unp1 - two * vn * nx_b
+                                    soa.real[3][p] = vnp1 - two * vn * ny_b
+                                    soa.real[4][p] = wnp1 - two * vn * nz_b
                                 end
-                                rad = body_radius * 1.0001
+                                rad = body_radius * FT(1.0001)
                                 soa.px[p] = bcenter[1] + rad * nx_b
                                 soa.py[p] = bcenter[2] + rad * ny_b
                                 if !is_fake_2d
@@ -853,9 +867,10 @@ function LP._gpu_push_particles_impl!(
                 soa = AMReX.device_soa_views(sp.pc, lev, gidx, tidx, Val(4), Val(0))
                 _push_particles_tile_kernel!(backend, 256)(
                     E_arr, B_arr, j_arr, has_current, soa, np,
-                    plo, phi, dx, inv_dx, inv_vol, dt, dt_loc, inv_dt, qdto2mc, q_factor,
+                    _FT.(plo), _FT.(phi), _FT.(dx), _FT.(inv_dx), _FT(inv_vol),
+                    _FT(dt), _FT(dt_loc), _FT(inv_dt), _FT(qdto2mc), _FT(q_factor),
                     push_stage, is_neutral, is_fake_2d, is_per,
-                    use_body, bcenter, body_radius, brad2, pbc, trial_only,
+                    use_body, _FT.(bcenter), _FT(body_radius), _FT(brad2), pbc, trial_only,
                     relativistic, pusher, shape_val;
                     ndrange = np,
                 )
@@ -877,10 +892,10 @@ function LP._gpu_push_particles_impl!(
 end
 
 @kernel function _half_stage_pos_kernel!(
-        soa, @Const(np::Int), @Const(dt_loc::Float64),
-        @Const(plo::NTuple{3, Float64}), @Const(phi::NTuple{3, Float64}),
+        soa, @Const(np::Int), @Const(dt_loc::FT),
+        @Const(plo::NTuple{3, FT}), @Const(phi::NTuple{3, FT}),
         @Const(is_per::NTuple{3, Bool}), @Const(pbc::LP.ParticleBCConfig), @Const(is_fake_2d::Bool),
-    )
+    ) where {FT <: AbstractFloat}
     p = @index(Global, Linear)
     @inbounds if p <= np
         id = soa.idcpu[p]
@@ -915,7 +930,7 @@ function LP._gpu_update_position_to_half_stage!(
                 np = soa.np
                 np == 0 && return nothing
                 _half_stage_pos_kernel!(backend, 256)(
-                    soa, np, dt_loc, plo, phi, is_per, pbc, is_fake_2d; ndrange = np,
+                    soa, np, _PT(dt_loc), _PT.(plo), _PT.(phi), is_per, pbc, is_fake_2d; ndrange = np,
                 )
             end
         end
@@ -930,11 +945,11 @@ end
 
 @kernel function _sum_moments_tile_kernel!(
         mom_arr, B_arr, soa, d_energy, @Const(np::Int),
-        @Const(plo::NTuple{3, Float64}), @Const(inv_dx::NTuple{3, Float64}),
-        @Const(inv_vol::Float64), @Const(m_over_abs_q::Float64),
+        @Const(plo::NTuple{3, FT}), @Const(inv_dx::NTuple{3, FT}),
+        @Const(inv_vol::FT), @Const(m_over_abs_q::Float64),
         @Const(is_fake_2d::Bool), @Const(relativistic::Bool),
         shape_val::Val{Order},
-    ) where {Order}
+    ) where {FT <: AbstractFloat, Order}
     p = @index(Global, Linear)
     lid = @index(Local, Linear)
     smem = @localmem Float64 (256,)
@@ -942,9 +957,13 @@ end
 
     @inbounds if p <= np
         if AMReX.is_valid_idcpu(soa.idcpu[p])
+            z0 = zero(FT)
+            one_t = one(FT)
+            half = FT(0.5)
+            eps_b2 = FT(1.0e-30)
             xp = soa.px[p]
             yp = soa.py[p]
-            zp = is_fake_2d ? 0.0 : soa.pz[p]
+            zp = is_fake_2d ? z0 : soa.pz[p]
             qp = soa.real[1][p]
             up = soa.real[2][p]
             vp = soa.real[3][p]
@@ -958,30 +977,30 @@ end
 
             if relativistic
                 u2 = up * up + vp * vp + wp * wp
-                gamma = sqrt(1.0 + u2)
-                inv_g = 1.0 / gamma
+                gamma = sqrt(one_t + u2)
+                inv_g = one_t / gamma
                 vx = up * inv_g; vy = vp * inv_g; vz = wp * inv_g
-                pe = (u2 / (gamma + 1.0)) * abs(qp) * m_over_abs_q
-                u_par_v_par = b2 > 1.0e-30 ? (((up * bx + vp * by + wp * bz) * (vx * bx + vy * by + vz * bz)) / b2) : 0.0
-                u_perp_v_perp = max(0.0, (up * vx + vp * vy + wp * vz) - u_par_v_par)
+                pe = Float64(u2 / (gamma + one_t)) * abs(Float64(qp)) * m_over_abs_q
+                u_par_v_par = b2 > eps_b2 ? (((up * bx + vp * by + wp * bz) * (vx * bx + vy * by + vz * bz)) / b2) : z0
+                u_perp_v_perp = max(z0, (up * vx + vp * vy + wp * vz) - u_par_v_par)
                 vals = (
                     q, q * vx, q * vy, q * vz,
                     q * up * vx, q * vp * vy, q * wp * vz,
                     q * up * vy, q * up * vz, q * vp * vz,
-                    q * u_par_v_par, 0.5 * q * u_perp_v_perp,
-                    1.0, abs(qp),
+                    q * u_par_v_par, half * q * u_perp_v_perp,
+                    one_t, abs(qp),
                 )
             else
                 v2 = up * up + vp * vp + wp * wp
-                pe = 0.5 * abs(qp) * m_over_abs_q * v2
-                u_par2 = b2 > 1.0e-30 ? ((up * bx + vp * by + wp * bz)^2 / b2) : 0.0
-                u_perp2 = max(0.0, v2 - u_par2)
+                pe = 0.5 * abs(Float64(qp)) * m_over_abs_q * Float64(v2)
+                u_par2 = b2 > eps_b2 ? ((up * bx + vp * by + wp * bz)^2 / b2) : z0
+                u_perp2 = max(z0, v2 - u_par2)
                 vals = (
                     q, q * up, q * vp, q * wp,
                     q * up * up, q * vp * vp, q * wp * wp,
                     q * up * vp, q * up * wp, q * vp * wp,
-                    q * u_par2, 0.5 * q * u_perp2,
-                    1.0, abs(qp),
+                    q * u_par2, half * q * u_perp2,
+                    one_t, abs(qp),
                 )
             end
 
@@ -1039,7 +1058,7 @@ function LP._gpu_sum_moments_impl!(
                 nd = cld(np, 256) * 256
                 _sum_moments_tile_kernel!(backend, 256)(
                     mom_arr, B_arr, soa, red.d_buf, np,
-                    plo, inv_dx, inv_vol, m_over_abs_q, is_fake_2d, relativistic, shape_val;
+                    _FT.(plo), _FT.(inv_dx), _FT(inv_vol), m_over_abs_q, is_fake_2d, relativistic, shape_val;
                     ndrange = nd,
                 )
             end
@@ -1065,9 +1084,9 @@ function LP._gpu_sum_moments_impl!(
 end
 
 @kernel function _convert_to_fluid_moments_kernel!(
-        d_m, @Const(factor::Float64),
+        d_m, @Const(factor::FT),
         @Const(mx::Int), @Const(my::Int), @Const(mz::Int), @Const(nf::Int),
-    )
+    ) where {FT <: AbstractFloat}
     lin = @index(Global, Linear)
     if lin <= mx * my * mz * nf
         tx0, ty0, tz0, fab_idx = _decode_4d(lin, mx, my, mz)
@@ -1077,9 +1096,10 @@ end
             j = Int(em.valid_lo[2]) + ty0
             k = Int(em.valid_lo[3]) + tz0
             arr = em.arr
+            z0 = zero(FT)
             @inbounds begin
                 rho_raw = arr[i, j, k, LP.iRho_]
-                if rho_raw != 0.0
+                if rho_raw != z0
                     u = arr[i, j, k, LP.iUx_] / rho_raw
                     v = arr[i, j, k, LP.iUy_] / rho_raw
                     w = arr[i, j, k, LP.iUz_] / rho_raw
@@ -1111,7 +1131,7 @@ function LP._gpu_convert_to_fluid_moments!(sp::LP.PicParticles, mom_mf)::Nothing
         mx = Int(d_m.max_valid_dims[1]); my = Int(d_m.max_valid_dims[2]); mz = Int(d_m.max_valid_dims[3])
         _launch_3d!(
             _convert_to_fluid_moments_kernel!, backend, mx, my, mz, d_m.n_fabs,
-            d_m, factor, mx, my, mz, d_m.n_fabs,
+            d_m, _FT(factor), mx, my, mz, d_m.n_fabs,
         )
     end
     return nothing

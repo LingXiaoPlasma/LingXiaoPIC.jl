@@ -114,8 +114,8 @@ end
         v_min::Float64, nanbu_cutoff::Float64, rng_state::UInt64,
     )::Tuple{Int, UInt64}
     @inbounds begin
-        ux_a = soa_a.real[2][p]; uy_a = soa_a.real[3][p]; uz_a = soa_a.real[4][p]
-        ux_b = soa_b.real[2][q]; uy_b = soa_b.real[3][q]; uz_b = soa_b.real[4][q]
+        ux_a = Float64(soa_a.real[2][p]); uy_a = Float64(soa_a.real[3][p]); uz_a = Float64(soa_a.real[4][p])
+        ux_b = Float64(soa_b.real[2][q]); uy_b = Float64(soa_b.real[3][q]); uz_b = Float64(soa_b.real[4][q])
     end
     dux_r = ux_a - ux_b; duy_r = uy_a - uy_b; duz_r = uz_a - uz_b
     u2 = dux_r * dux_r + duy_r * duy_r + duz_r * duz_r
@@ -217,8 +217,8 @@ end
                     while idx <= n_even_end
                         p = Int(perm[off0 + idx]) + 1
                         q = Int(perm[off0 + idx + 1]) + 1
-                        wp_val = abs(soa.real[1][p]) * inv_qa
-                        wq_val = abs(soa.real[1][q]) * inv_qa
+                        wp_val = Float64(abs(soa.real[1][p])) * inv_qa
+                        wq_val = Float64(abs(soa.real[1][q])) * inv_qa
                         dp, s = _scatter_coulomb_pair_dev!(
                             soa, p, wp_val, fac_a, soa, q, wq_val, fac_a,
                             c_pref, n_cell, dt, v_min, nanbu_cutoff, s,
@@ -231,8 +231,8 @@ end
                         i2 = Int(perm[off0 + na - 1]) + 1
                         i3 = Int(perm[off0 + na]) + 1
                         for (p, q) in ((i1, i2), (i2, i3), (i3, i1))
-                            wp_val = abs(soa.real[1][p]) * inv_qa
-                            wq_val = abs(soa.real[1][q]) * inv_qa
+                            wp_val = Float64(abs(soa.real[1][p])) * inv_qa
+                            wq_val = Float64(abs(soa.real[1][q])) * inv_qa
                             dp, s = _scatter_coulomb_pair_dev!(
                                 soa, p, wp_val, fac_a, soa, q, wq_val, fac_a,
                                 c_pref, n_cell, 0.5 * dt, v_min, nanbu_cutoff, s,
@@ -278,8 +278,8 @@ end
                     for m in 1:npairs
                         p = Int(perm_a[off0_a + mod1(m, na)]) + 1
                         q = Int(perm_b[off0_b + mod1(m, nb)]) + 1
-                        wp_val = abs(soa_a.real[1][p]) * inv_qa
-                        wq_val = abs(soa_b.real[1][q]) * inv_qb
+                        wp_val = Float64(abs(soa_a.real[1][p])) * inv_qa
+                        wq_val = Float64(abs(soa_b.real[1][q])) * inv_qb
                         n_pair = max(wp_val, wq_val) * nmin * inv_vol
                         dp, s = _scatter_coulomb_pair_dev!(
                             soa_a, p, wp_val, fac_a, soa_b, q, wq_val, fac_b,
@@ -597,7 +597,7 @@ end
     p = @index(Global, Linear)
     @inbounds if p <= np
         if AMReX.is_valid_idcpu(soa.idcpu[p])
-            xp = soa.px[p]; yp = soa.py[p]; zp = is_fake_2d ? 0.0 : soa.pz[p]
+            xp = Float64(soa.px[p]); yp = Float64(soa.py[p]); zp = is_fake_2d ? 0.0 : Float64(soa.pz[p])
             nn = max(0.0, Float64(bg.density_fn(xp, yp, zp)))
             if nn > 0.0
                 s = _sm64_seed(base_seed, lev, gidx, p, 2)
@@ -608,7 +608,7 @@ end
                 vny = bg.u_bulk[2] + vth * g2
                 vnz = bg.u_bulk[3] + vth * g3
 
-                vx = soa.real[2][p]; vy = soa.real[3][p]; vz = soa.real[4][p]
+                vx = Float64(soa.real[2][p]); vy = Float64(soa.real[3][p]); vz = Float64(soa.real[4][p])
                 rx_v = vx - vnx; ry_v = vy - vny; rz_v = vz - vnz
                 u2 = rx_v * rx_v + ry_v * ry_v + rz_v * rz_v
                 u_rel = sqrt(u2)

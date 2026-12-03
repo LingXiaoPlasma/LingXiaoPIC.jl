@@ -349,7 +349,9 @@ function step_test_particles!(
                     end
 
                     sv = AMReX.tile_soa_views(tracker.pc, lev, gidx, tidx, Val(4), Val(0))
-                    dummy_arr = AMReX.Array4View{Float64}(Ptr{Float64}(C_NULL), (0, 0, 0), (0, 0, 0, 0))
+                    dummy_arr = AMReX.Array4View{AMReX.AMREX_REAL_TYPE}(
+                        Ptr{AMReX.AMREX_REAL_TYPE}(C_NULL), (0, 0, 0), (0, 0, 0, 0),
+                    )
                     E_arr = has_E ? AMReX.array4(node_E[lev + 1], mfi) : dummy_arr
                     B_arr = has_B ? AMReX.array4(node_B[lev + 1], mfi) : dummy_arr
 

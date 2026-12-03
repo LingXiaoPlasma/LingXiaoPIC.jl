@@ -13,10 +13,12 @@ and `2x2x2` trilinear CIC weights `W[ii, jj, kk]` (1-indexed: `ii, jj, kk in 1:2
 When `is_fake_2d == true`, `k0 = 0`, `sz = 0.0`, and `W[:, :, 2] = 0.0`.
 """
 @inline function find_node_interpolation_cic(
-        x::Float64, y::Float64, z::Float64,
-        plo::NTuple{3, Float64}, inv_dx::NTuple{3, Float64},
-        is_fake_2d::Bool
-    )
+        x::T, y::T, z::T,
+        plo::NTuple{3, T}, inv_dx::NTuple{3, T},
+        is_fake_2d::Bool,
+    ) where {T <: AbstractFloat}
+    z0 = zero(T)
+    o1 = one(T)
     lx = (x - plo[1]) * inv_dx[1]
     ly = (y - plo[2]) * inv_dx[2]
     i0 = unsafe_trunc(Int, floor(lx))
@@ -26,26 +28,26 @@ When `is_fake_2d == true`, `k0 = 0`, `sz = 0.0`, and `W[:, :, 2] = 0.0`.
 
     if is_fake_2d
         k0 = 0
-        sz = 0.0
+        sz = z0
     else
         lz = (z - plo[3]) * inv_dx[3]
         k0 = unsafe_trunc(Int, floor(lz))
         sz = lz - k0
     end
 
-    wx0 = 1.0 - sx
+    wx0 = o1 - sx
     wx1 = sx
-    wy0 = 1.0 - sy
+    wy0 = o1 - sy
     wy1 = sy
 
     if is_fake_2d
         return (i0, j0, k0), (sx, sy, sz), (
             (wx0 * wy0, wx1 * wy0, wx0 * wy1, wx1 * wy1),
-            (0.0, 0.0, 0.0, 0.0),
+            (z0, z0, z0, z0),
         )
     end
 
-    wz0 = 1.0 - sz
+    wz0 = o1 - sz
     wz1 = sz
 
     w000 = wx0 * wy0 * wz0
@@ -58,40 +60,42 @@ When `is_fake_2d == true`, `k0 = 0`, `sz = 0.0`, and `W[:, :, 2] = 0.0`.
     w111 = wx1 * wy1 * wz1
 
     return (i0, j0, k0), (sx, sy, sz), (
-            (w000, w100, w010, w110),
-            (w001, w101, w011, w111),
-        )
+        (w000, w100, w010, w110),
+        (w001, w101, w011, w111),
+    )
 end
 
 """
-    bspline_weights_1d(pos_norm::Float64, ::Val{Order})
+    bspline_weights_1d(pos_norm, ::Val{Order})
 
 1D B-spline weights for Order 1 (CIC, 2 pts), Order 2 (TSC, 3 pts), Order 3 (PCS, 4 pts).
 Returns `(base_idx, weights_tuple)`.
 """
-@inline function bspline_weights_1d(pos_norm::Float64, ::Val{1})
+@inline function bspline_weights_1d(pos_norm::T, ::Val{1}) where {T <: AbstractFloat}
     i0 = unsafe_trunc(Int, floor(pos_norm))
     s = pos_norm - i0
-    return i0, (1.0 - s, s)
+    return i0, (one(T) - s, s)
 end
 
-@inline function bspline_weights_1d(pos_norm::Float64, ::Val{2})
+@inline function bspline_weights_1d(pos_norm::T, ::Val{2}) where {T <: AbstractFloat}
     # Nearest node index i_near = round(pos_norm)
-    i_near = unsafe_trunc(Int, floor(pos_norm + 0.5))
+    half = T(0.5)
+    i_near = unsafe_trunc(Int, floor(pos_norm + half))
     d = pos_norm - i_near # in [-0.5, 0.5)
-    w_m1 = 0.5 * (0.5 - d)^2
-    w_0 = 0.75 - d^2
-    w_p1 = 0.5 * (0.5 + d)^2
+    w_m1 = half * (half - d)^2
+    w_0 = T(0.75) - d^2
+    w_p1 = half * (half + d)^2
     return i_near - 1, (w_m1, w_0, w_p1)
 end
 
-@inline function bspline_weights_1d(pos_norm::Float64, ::Val{3})
+@inline function bspline_weights_1d(pos_norm::T, ::Val{3}) where {T <: AbstractFloat}
     i0 = unsafe_trunc(Int, floor(pos_norm))
     s = pos_norm - i0 # in [0, 1)
-    w_m1 = (1.0 - s)^3 / 6.0
-    w_0 = (4.0 - 6.0 * s^2 + 3.0 * s^3) / 6.0
-    w_p1 = (1.0 + 3.0 * s + 3.0 * s^2 - 3.0 * s^3) / 6.0
-    w_p2 = s^3 / 6.0
+    inv6 = one(T) / T(6)
+    w_m1 = (one(T) - s)^3 * inv6
+    w_0 = (T(4) - T(6) * s^2 + T(3) * s^3) * inv6
+    w_p1 = (one(T) + T(3) * s + T(3) * s^2 - T(3) * s^3) * inv6
+    w_p2 = s^3 * inv6
     return i0 - 1, (w_m1, w_0, w_p1, w_p2)
 end
 
@@ -151,8 +155,8 @@ Deposit a 3-component vector `(vx, vy, vz)` onto a node-centered `OffsetArray`.
 """
 @inline Base.@propagate_inbounds function deposit_node_vector_cic!(
         arr, i0::Int, j0::Int, k0::Int,
-        weights, val::NTuple{3, Float64}, is_fake_2d::Bool, comp_offset::Int = 1
-    )
+        weights, val::NTuple{3, T}, is_fake_2d::Bool, comp_offset::Int = 1,
+    ) where {T <: AbstractFloat}
     w_lo, w_hi = weights
     w000, w100, w010, w110 = w_lo
     vx, vy, vz = val
@@ -201,8 +205,8 @@ end
 """
 @inline Base.@propagate_inbounds function deposit_node_scalar_cic!(
         arr, i0::Int, j0::Int, k0::Int,
-        weights, val::Float64, is_fake_2d::Bool, comp::Int = 1
-    )
+        weights, val::T, is_fake_2d::Bool, comp::Int = 1,
+    ) where {T <: AbstractFloat}
     w_lo, w_hi = weights
     w000, w100, w010, w110 = w_lo
     arr[i0, j0, k0, comp] += w000 * val
@@ -232,27 +236,27 @@ Interpolate a 3-component nodal field `(fx, fy, fz)` at `(x, y, z)` using B-spli
 weights of order `Order` (`Val(1)` CIC, `Val(2)` TSC, `Val(3)` PCS). Zero heap allocations.
 """
 @inline Base.@propagate_inbounds function interpolate_node_vector_bspline(
-        arr, x::Float64, y::Float64, z::Float64,
-        plo::NTuple{3, Float64}, inv_dx::NTuple{3, Float64},
-        is_fake_2d::Bool, ::Val{1}, comp_offset::Int = 1
-    )::NTuple{3, Float64}
+        arr, x::T, y::T, z::T,
+        plo::NTuple{3, T}, inv_dx::NTuple{3, T},
+        is_fake_2d::Bool, ::Val{1}, comp_offset::Int = 1,
+    )::NTuple{3, T} where {T <: AbstractFloat}
     (i0, j0, k0), _, w = find_node_interpolation_cic(x, y, z, plo, inv_dx, is_fake_2d)
     return interpolate_node_vector_cic(arr, i0, j0, k0, w, is_fake_2d, comp_offset)
 end
 
 @inline Base.@propagate_inbounds function interpolate_node_vector_bspline(
-        arr, x::Float64, y::Float64, z::Float64,
-        plo::NTuple{3, Float64}, inv_dx::NTuple{3, Float64},
-        is_fake_2d::Bool, ::Val{Order}, comp_offset::Int = 1
-    )::NTuple{3, Float64} where {Order}
+        arr, x::T, y::T, z::T,
+        plo::NTuple{3, T}, inv_dx::NTuple{3, T},
+        is_fake_2d::Bool, ::Val{Order}, comp_offset::Int = 1,
+    )::NTuple{3, T} where {T <: AbstractFloat, Order}
     bx, wx = bspline_weights_1d((x - plo[1]) * inv_dx[1], Val(Order))
     by, wy = bspline_weights_1d((y - plo[2]) * inv_dx[2], Val(Order))
     cx = comp_offset
     cy = comp_offset + 1
     cz = comp_offset + 2
-    fx = 0.0
-    fy = 0.0
-    fz = 0.0
+    fx = zero(T)
+    fy = zero(T)
+    fz = zero(T)
     n_pts = Order + 1
     if is_fake_2d
         for jj in 1:n_pts
@@ -293,19 +297,19 @@ end
 Deposit a 3-component vector `val` at `(x, y, z)` onto nodal `arr` with B-spline order `Order`.
 """
 @inline Base.@propagate_inbounds function deposit_node_vector_bspline!(
-        arr, x::Float64, y::Float64, z::Float64,
-        plo::NTuple{3, Float64}, inv_dx::NTuple{3, Float64},
-        val::NTuple{3, Float64}, is_fake_2d::Bool, ::Val{1}, comp_offset::Int = 1
-    )
+        arr, x::T, y::T, z::T,
+        plo::NTuple{3, T}, inv_dx::NTuple{3, T},
+        val::NTuple{3, T}, is_fake_2d::Bool, ::Val{1}, comp_offset::Int = 1,
+    ) where {T <: AbstractFloat}
     (i0, j0, k0), _, w = find_node_interpolation_cic(x, y, z, plo, inv_dx, is_fake_2d)
     return deposit_node_vector_cic!(arr, i0, j0, k0, w, val, is_fake_2d, comp_offset)
 end
 
 @inline Base.@propagate_inbounds function deposit_node_vector_bspline!(
-        arr, x::Float64, y::Float64, z::Float64,
-        plo::NTuple{3, Float64}, inv_dx::NTuple{3, Float64},
-        val::NTuple{3, Float64}, is_fake_2d::Bool, ::Val{Order}, comp_offset::Int = 1
-    ) where {Order}
+        arr, x::T, y::T, z::T,
+        plo::NTuple{3, T}, inv_dx::NTuple{3, T},
+        val::NTuple{3, T}, is_fake_2d::Bool, ::Val{Order}, comp_offset::Int = 1,
+    ) where {T <: AbstractFloat, Order}
     bx, wx = bspline_weights_1d((x - plo[1]) * inv_dx[1], Val(Order))
     by, wy = bspline_weights_1d((y - plo[2]) * inv_dx[2], Val(Order))
     vx, vy, vz = val
@@ -352,19 +356,19 @@ end
 Deposit a scalar `val` at `(x, y, z)` onto nodal `arr` component `comp` with B-spline order `Order`.
 """
 @inline Base.@propagate_inbounds function deposit_node_scalar_bspline!(
-        arr, x::Float64, y::Float64, z::Float64,
-        plo::NTuple{3, Float64}, inv_dx::NTuple{3, Float64},
-        val::Float64, is_fake_2d::Bool, ::Val{1}, comp::Int = 1
-    )
+        arr, x::T, y::T, z::T,
+        plo::NTuple{3, T}, inv_dx::NTuple{3, T},
+        val::T, is_fake_2d::Bool, ::Val{1}, comp::Int = 1,
+    ) where {T <: AbstractFloat}
     (i0, j0, k0), _, w = find_node_interpolation_cic(x, y, z, plo, inv_dx, is_fake_2d)
     return deposit_node_scalar_cic!(arr, i0, j0, k0, w, val, is_fake_2d, comp)
 end
 
 @inline Base.@propagate_inbounds function deposit_node_scalar_bspline!(
-        arr, x::Float64, y::Float64, z::Float64,
-        plo::NTuple{3, Float64}, inv_dx::NTuple{3, Float64},
-        val::Float64, is_fake_2d::Bool, ::Val{Order}, comp::Int = 1
-    ) where {Order}
+        arr, x::T, y::T, z::T,
+        plo::NTuple{3, T}, inv_dx::NTuple{3, T},
+        val::T, is_fake_2d::Bool, ::Val{Order}, comp::Int = 1,
+    ) where {T <: AbstractFloat, Order}
     bx, wx = bspline_weights_1d((x - plo[1]) * inv_dx[1], Val(Order))
     by, wy = bspline_weights_1d((y - plo[2]) * inv_dx[2], Val(Order))
     n_pts = Order + 1
@@ -399,10 +403,10 @@ end
 Deposit all `N` particle moment values in `vals` onto nodal `mom_arr` using B-spline order `Order`.
 """
 @inline Base.@propagate_inbounds function deposit_node_moments_bspline!(
-        mom_arr, x::Float64, y::Float64, z::Float64,
-        plo::NTuple{3, Float64}, inv_dx::NTuple{3, Float64},
-        vals::NTuple{N, Float64}, is_fake_2d::Bool, ::Val{1}
-    ) where {N}
+        mom_arr, x::T, y::T, z::T,
+        plo::NTuple{3, T}, inv_dx::NTuple{3, T},
+        vals::NTuple{N, T}, is_fake_2d::Bool, ::Val{1},
+    ) where {T <: AbstractFloat, N}
     (i0, j0, k0), _, weights = find_node_interpolation_cic(x, y, z, plo, inv_dx, is_fake_2d)
     w_lo, w_hi = weights
     w000, w100, w010, w110 = w_lo
@@ -428,10 +432,10 @@ Deposit all `N` particle moment values in `vals` onto nodal `mom_arr` using B-sp
 end
 
 @inline Base.@propagate_inbounds function deposit_node_moments_bspline!(
-        mom_arr, x::Float64, y::Float64, z::Float64,
-        plo::NTuple{3, Float64}, inv_dx::NTuple{3, Float64},
-        vals::NTuple{N, Float64}, is_fake_2d::Bool, ::Val{Order}
-    ) where {N, Order}
+        mom_arr, x::T, y::T, z::T,
+        plo::NTuple{3, T}, inv_dx::NTuple{3, T},
+        vals::NTuple{N, T}, is_fake_2d::Bool, ::Val{Order},
+    ) where {T <: AbstractFloat, N, Order}
     bx, wx = bspline_weights_1d((x - plo[1]) * inv_dx[1], Val(Order))
     by, wy = bspline_weights_1d((y - plo[2]) * inv_dx[2], Val(Order))
     n_pts = Order + 1

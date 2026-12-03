@@ -1,6 +1,9 @@
 # GPU descriptor cache, stream synchronization helper, atomic accumulator,
 # reduction buffers, and D2D particle backup / host-upload staging utilities.
 
+const _FT = AMReX.AMREX_REAL_TYPE
+const _PT = AMReX.AMREX_PARTICLE_REAL_TYPE
+
 const _MF_DESC_CACHE = WeakKeyDict{Any, Any}()
 const _RED_CACHE = Dict{Any, Any}()
 const _PC_BACKUP_CACHE = WeakKeyDict{Any, Any}()
@@ -83,8 +86,8 @@ end
 end
 
 @inline function _atomic_add_od4!(
-        arr::AMReX.OffsetDeviceArray4{Float64}, i::Int, j::Int, k::Int, c::Int, val::Float64,
-    )
+        arr::AMReX.OffsetDeviceArray4{T}, i::Int, j::Int, k::Int, c::Int, val::T,
+    ) where {T <: AbstractFloat}
     @inbounds Atomix.@atomic arr.data[
         i - Int(arr.lo[1]) + 1,
         j - Int(arr.lo[2]) + 1,
@@ -199,16 +202,16 @@ end
 # D2D Predictor-Corrector Particle Tile Backup & Host Upload Staging
 # ---------------------------------------------------------------------------
 
-mutable struct _GpuParticleTileBackup{VI64 <: AbstractVector{UInt64}, VF64 <: AbstractVector{Float64}}
+mutable struct _GpuParticleTileBackup{VI64 <: AbstractVector{UInt64}, VP <: AbstractVector{_PT}}
     np::Int
     idcpu::VI64
-    px::VF64
-    py::VF64
-    pz::VF64
-    qp::VF64
-    up::VF64
-    vp::VF64
-    wp::VF64
+    px::VP
+    py::VP
+    pz::VP
+    qp::VP
+    up::VP
+    vp::VP
+    wp::VP
 end
 
 mutable struct _SpeciesGpuBackupCache{B}
@@ -234,26 +237,26 @@ function _ensure_tile_backup(cache::_SpeciesGpuBackupCache, key::NTuple{3, Int},
         b = _GpuParticleTileBackup(
             np,
             KA.allocate(cache.backend, UInt64, cap),
-            KA.allocate(cache.backend, Float64, cap),
-            KA.allocate(cache.backend, Float64, cap),
-            KA.allocate(cache.backend, Float64, cap),
-            KA.allocate(cache.backend, Float64, cap),
-            KA.allocate(cache.backend, Float64, cap),
-            KA.allocate(cache.backend, Float64, cap),
-            KA.allocate(cache.backend, Float64, cap),
+            KA.allocate(cache.backend, _PT, cap),
+            KA.allocate(cache.backend, _PT, cap),
+            KA.allocate(cache.backend, _PT, cap),
+            KA.allocate(cache.backend, _PT, cap),
+            KA.allocate(cache.backend, _PT, cap),
+            KA.allocate(cache.backend, _PT, cap),
+            KA.allocate(cache.backend, _PT, cap),
         )
         cache.tiles[key] = b
         return b
     end
     if length(b.idcpu) < np
         b.idcpu = KA.allocate(cache.backend, UInt64, np)
-        b.px = KA.allocate(cache.backend, Float64, np)
-        b.py = KA.allocate(cache.backend, Float64, np)
-        b.pz = KA.allocate(cache.backend, Float64, np)
-        b.qp = KA.allocate(cache.backend, Float64, np)
-        b.up = KA.allocate(cache.backend, Float64, np)
-        b.vp = KA.allocate(cache.backend, Float64, np)
-        b.wp = KA.allocate(cache.backend, Float64, np)
+        b.px = KA.allocate(cache.backend, _PT, np)
+        b.py = KA.allocate(cache.backend, _PT, np)
+        b.pz = KA.allocate(cache.backend, _PT, np)
+        b.qp = KA.allocate(cache.backend, _PT, np)
+        b.up = KA.allocate(cache.backend, _PT, np)
+        b.vp = KA.allocate(cache.backend, _PT, np)
+        b.wp = KA.allocate(cache.backend, _PT, np)
     end
     b.np = np
     return b

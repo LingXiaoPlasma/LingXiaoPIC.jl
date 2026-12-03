@@ -100,15 +100,15 @@ end
 Standard non-relativistic Boris velocity update matching FLEKS `boris_push_nonrelativistic`.
 """
 @inline function boris_push_nonrelativistic(
-        ux::Float64, uy::Float64, uz::Float64,
-        ex::Float64, ey::Float64, ez::Float64,
-        bx::Float64, by::Float64, bz::Float64,
-        qdto2mc::Float64
-    )
+        ux::T, uy::T, uz::T,
+        ex::T, ey::T, ez::T,
+        bx::T, by::T, bz::T,
+        qdto2mc::T,
+    ) where {T <: AbstractFloat}
     v = update_velocity_boris(
-        SVector{3, Float64}(ux, uy, uz),
-        SVector{3, Float64}(ex, ey, ez),
-        SVector{3, Float64}(bx, by, bz),
+        SVector{3, T}(ux, uy, uz),
+        SVector{3, T}(ex, ey, ez),
+        SVector{3, T}(bx, by, bz),
         qdto2mc,
     )
     return (v[1], v[2], v[3])
@@ -121,102 +121,104 @@ Relativistic Boris velocity update on 3-velocities (`c = 1` in normalized CGS un
 `TestParticles.cpp`, delegating the 4-velocity step to `BorisPushers.update_velocity_boris`.
 """
 @inline function boris_push_relativistic(
-        ux::Float64, uy::Float64, uz::Float64,
-        ex::Float64, ey::Float64, ez::Float64,
-        bx::Float64, by::Float64, bz::Float64,
-        qdto2mc::Float64
-    )
+        ux::T, uy::T, uz::T,
+        ex::T, ey::T, ez::T,
+        bx::T, by::T, bz::T,
+        qdto2mc::T,
+    ) where {T <: AbstractFloat}
+    o1 = one(T)
+    eps_g = T === Float64 ? 1.0e-20 : T(1.0e-12)
     v2 = ux * ux + uy * uy + uz * uz
-    inv_gamma0 = sqrt(max(1.0e-20, 1.0 - v2))
-    gamma0 = 1.0 / inv_gamma0
+    inv_gamma0 = sqrt(max(eps_g, o1 - v2))
+    gamma0 = o1 / inv_gamma0
     u_new = update_velocity_boris(
-        SVector{3, Float64}(ux * gamma0, uy * gamma0, uz * gamma0),
-        SVector{3, Float64}(ex, ey, ez),
-        SVector{3, Float64}(bx, by, bz),
+        SVector{3, T}(ux * gamma0, uy * gamma0, uz * gamma0),
+        SVector{3, T}(ex, ey, ez),
+        SVector{3, T}(bx, by, bz),
         qdto2mc,
-        1.0,
+        o1,
     )
-    inv_gamma_final = 1.0 / sqrt(1.0 + sum(abs2, u_new))
+    inv_gamma_final = o1 / sqrt(o1 + sum(abs2, u_new))
     return (u_new[1] * inv_gamma_final, u_new[2] * inv_gamma_final, u_new[3] * inv_gamma_final)
 end
 
 """
-    boris_push_4vel(ux, uy, uz, ex, ey, ez, bx, by, bz, qdto2mc) -> NTuple{3, Float64}
+    boris_push_4vel(ux, uy, uz, ex, ey, ez, bx, by, bz, qdto2mc) -> NTuple{3, T}
 
 Relativistic Boris update directly on 4-velocity `u = γ v` (`c = 1`, `inv_c2 = 1.0`).
 """
 @inline function boris_push_4vel(
-        ux::Float64, uy::Float64, uz::Float64,
-        ex::Float64, ey::Float64, ez::Float64,
-        bx::Float64, by::Float64, bz::Float64,
-        qdto2mc::Float64
-    )::NTuple{3, Float64}
+        ux::T, uy::T, uz::T,
+        ex::T, ey::T, ez::T,
+        bx::T, by::T, bz::T,
+        qdto2mc::T,
+    )::NTuple{3, T} where {T <: AbstractFloat}
     u_new = update_velocity_boris(
-        SVector{3, Float64}(ux, uy, uz),
-        SVector{3, Float64}(ex, ey, ez),
-        SVector{3, Float64}(bx, by, bz),
+        SVector{3, T}(ux, uy, uz),
+        SVector{3, T}(ex, ey, ez),
+        SVector{3, T}(bx, by, bz),
         qdto2mc,
-        1.0,
+        one(T),
     )
     return (u_new[1], u_new[2], u_new[3])
 end
 
 """
-    vay_push_4vel(ux, uy, uz, ex, ey, ez, bx, by, bz, qdto2mc) -> NTuple{3, Float64}
+    vay_push_4vel(ux, uy, uz, ex, ey, ez, bx, by, bz, qdto2mc) -> NTuple{3, T}
 
 Vay (2008) relativistic pusher directly on 4-velocity `u = γ v` (`c = 1`, `inv_c2 = 1.0`),
 preserving exact `E × B` drift equilibrium cancellation.
 """
 @inline function vay_push_4vel(
-        ux::Float64, uy::Float64, uz::Float64,
-        ex::Float64, ey::Float64, ez::Float64,
-        bx::Float64, by::Float64, bz::Float64,
-        qdto2mc::Float64
-    )::NTuple{3, Float64}
+        ux::T, uy::T, uz::T,
+        ex::T, ey::T, ez::T,
+        bx::T, by::T, bz::T,
+        qdto2mc::T,
+    )::NTuple{3, T} where {T <: AbstractFloat}
     u_new = update_velocity_vay(
-        SVector{3, Float64}(ux, uy, uz),
-        SVector{3, Float64}(ex, ey, ez),
-        SVector{3, Float64}(bx, by, bz),
+        SVector{3, T}(ux, uy, uz),
+        SVector{3, T}(ex, ey, ez),
+        SVector{3, T}(bx, by, bz),
         qdto2mc,
-        1.0,
+        one(T),
     )
     return (u_new[1], u_new[2], u_new[3])
 end
 
 """
-    higuera_cary_push_4vel(ux, uy, uz, ex, ey, ez, bx, by, bz, qdto2mc) -> NTuple{3, Float64}
+    higuera_cary_push_4vel(ux, uy, uz, ex, ey, ez, bx, by, bz, qdto2mc) -> NTuple{3, T}
 
 Higuera & Cary (2017) relativistic pusher directly on 4-velocity `u = γ v` (`c = 1`, `inv_c2 = 1.0`),
 preserving exact phase-space volume and `E × B` cancellation.
 """
 @inline function higuera_cary_push_4vel(
-        ux::Float64, uy::Float64, uz::Float64,
-        ex::Float64, ey::Float64, ez::Float64,
-        bx::Float64, by::Float64, bz::Float64,
-        qdto2mc::Float64
-    )::NTuple{3, Float64}
+        ux::T, uy::T, uz::T,
+        ex::T, ey::T, ez::T,
+        bx::T, by::T, bz::T,
+        qdto2mc::T,
+    )::NTuple{3, T} where {T <: AbstractFloat}
     u_new = update_velocity_higuera_cary(
-        SVector{3, Float64}(ux, uy, uz),
-        SVector{3, Float64}(ex, ey, ez),
-        SVector{3, Float64}(bx, by, bz),
+        SVector{3, T}(ux, uy, uz),
+        SVector{3, T}(ex, ey, ez),
+        SVector{3, T}(bx, by, bz),
         qdto2mc,
-        1.0,
+        one(T),
     )
     return (u_new[1], u_new[2], u_new[3])
 end
 
 """
-    push_velocity_4vel(pusher::PusherType, ux, uy, uz, ex, ey, ez, bx, by, bz, qdto2mc) -> NTuple{3, Float64}
+    push_velocity_4vel(pusher::PusherType, ux, uy, uz, ex, ey, ez, bx, by, bz, qdto2mc) -> NTuple{3, T}
 
 Dispatch a relativistic 4-velocity `u = γ v` push to Boris, Vay, or Higuera–Cary (`c = 1`).
 """
 @inline function push_velocity_4vel(
         pusher::PusherType,
-        ux::Float64, uy::Float64, uz::Float64,
-        ex::Float64, ey::Float64, ez::Float64,
-        bx::Float64, by::Float64, bz::Float64,
-        qdto2mc::Float64
-    )::NTuple{3, Float64}
+        ux::T, uy::T, uz::T,
+        ex::T, ey::T, ez::T,
+        bx::T, by::T, bz::T,
+        qdto2mc::T,
+    )::NTuple{3, T} where {T <: AbstractFloat}
     if pusher === PUSHER_VAY
         return vay_push_4vel(ux, uy, uz, ex, ey, ez, bx, by, bz, qdto2mc)
     elseif pusher === PUSHER_HIGUERA_CARY
@@ -524,21 +526,23 @@ function restore_particles_from_pc!(sp::PicParticles, grid::PICGrid)
     return nothing
 end
 
-@inline function _esirkepov_1d(x0_d::Float64, x1_d::Float64, plo_d::Float64, inv_dx_d::Float64)
+@inline function _esirkepov_1d(x0_d::T, x1_d::T, plo_d::T, inv_dx_d::T) where {T <: AbstractFloat}
+    z0 = zero(T)
+    o1 = one(T)
     s0 = (x0_d - plo_d) * inv_dx_d
     s1 = (x1_d - plo_d) * inv_dx_d
     i0 = unsafe_trunc(Int, floor(s0))
     i1 = unsafe_trunc(Int, floor(s1))
     di = i1 - i0
     if abs(di) > 1
-        return (false, 0, 0, (0.0, 0.0, 0.0), (0.0, 0.0, 0.0))
+        return (false, 0, 0, (z0, z0, z0), (z0, z0, z0))
     end
     b = min(i0, i1)
     nd = 2 + abs(di)
     f0 = s0 - i0
     f1 = s1 - i1
-    s0_t = i0 == b ? (1.0 - f0, f0, 0.0) : (0.0, 1.0 - f0, f0)
-    s1_t = i1 == b ? (1.0 - f1, f1, 0.0) : (0.0, 1.0 - f1, f1)
+    s0_t = i0 == b ? (o1 - f0, f0, z0) : (z0, o1 - f0, f0)
+    s1_t = i1 == b ? (o1 - f1, f1, z0) : (z0, o1 - f1, f1)
     ds_t = (s1_t[1] - s0_t[1], s1_t[2] - s0_t[2], s1_t[3] - s0_t[3])
     return (true, b, nd, s0_t, ds_t)
 end
@@ -649,26 +653,28 @@ Charge-conserving Esirkepov current deposition matching `ParticlesMover.cpp` (ze
     return true
 end
 
-@inline function _shift_bspline_weights(w::NTuple{M, Float64}, shifted::Bool) where {M}
+@inline function _shift_bspline_weights(w::NTuple{M, AbstractFloat}, shifted::Bool) where {M}
+    z0 = zero(eltype(w))
     return ntuple(Val(M + 1)) do idx
         @inbounds if !shifted
-            idx <= M ? w[idx] : 0.0
+            idx <= M ? w[idx] : z0
         else
-            idx == 1 ? 0.0 : w[idx - 1]
+            idx == 1 ? z0 : w[idx - 1]
         end
     end
 end
 
 @inline function _esirkepov_1d_bspline(
-        x0_d::Float64, x1_d::Float64, plo_d::Float64, inv_dx_d::Float64, ::Val{Order}
-    ) where {Order}
+        x0_d::T, x1_d::T, plo_d::T, inv_dx_d::T, ::Val{Order},
+    ) where {T <: AbstractFloat, Order}
     s0 = (x0_d - plo_d) * inv_dx_d
     s1 = (x1_d - plo_d) * inv_dx_d
     b0, w0 = bspline_weights_1d(s0, Val(Order))
     b1, w1 = bspline_weights_1d(s1, Val(Order))
     db = b1 - b0
     if abs(db) > 1
-        z = ntuple(_ -> 0.0, Val(Order + 2))
+        z0 = zero(T)
+        z = ntuple(_ -> z0, Val(Order + 2))
         return (false, 0, 0, z, z)
     end
     b = min(b0, b1)
@@ -799,47 +805,52 @@ end
 # Segment-Split Nodal Esirkepov Deposition & Exact Adjoint Electric-Field Gather
 # ---------------------------------------------------------------------------
 
-@inline function _single_cell_transverse_weights(f0::Float64, f1::Float64, g0::Float64, g1::Float64)
+@inline function _single_cell_transverse_weights(f0::T, f1::T, g0::T, g1::T) where {T <: AbstractFloat}
     # 2x2 Esirkepov transverse integral weights W_{a,b} for a,b in {0,1} inside a single cell:
     # W_{a,b} = S0_e[a]*S0_f[b] + 0.5*dS_e[a]*S0_f[b] + 0.5*S0_e[a]*dS_f[b] + dS_e[a]*dS_f[b]/3
-    s0e0 = 1.0 - f0
+    o1 = one(T)
+    half = T(0.5)
+    inv3 = one(T) / T(3)
+    s0e0 = o1 - f0
     s0e1 = f0
     dse0 = f0 - f1
     dse1 = -dse0
 
-    s0f0 = 1.0 - g0
+    s0f0 = o1 - g0
     s0f1 = g0
     dsf0 = g0 - g1
     dsf1 = -dsf0
 
-    w00 = s0e0 * s0f0 + 0.5 * (dse0 * s0f0 + s0e0 * dsf0) + (dse0 * dsf0) / 3.0
-    w10 = s0e1 * s0f0 + 0.5 * (dse1 * s0f0 + s0e1 * dsf0) + (dse1 * dsf0) / 3.0
-    w01 = s0e0 * s0f1 + 0.5 * (dse0 * s0f1 + s0e0 * dsf1) + (dse0 * dsf1) / 3.0
-    w11 = s0e1 * s0f1 + 0.5 * (dse1 * s0f1 + s0e1 * dsf1) + (dse1 * dsf1) / 3.0
+    w00 = s0e0 * s0f0 + half * (dse0 * s0f0 + s0e0 * dsf0) + (dse0 * dsf0) * inv3
+    w10 = s0e1 * s0f0 + half * (dse1 * s0f0 + s0e1 * dsf0) + (dse1 * dsf0) * inv3
+    w01 = s0e0 * s0f1 + half * (dse0 * s0f1 + s0e0 * dsf1) + (dse0 * dsf1) * inv3
+    w11 = s0e1 * s0f1 + half * (dse1 * s0f1 + s0e1 * dsf1) + (dse1 * dsf1) * inv3
     return (w00, w10, w01, w11)
 end
 
 @inline function _gather_esirkepov_single_cell(
         E_arr, i0::Int, j0::Int, k0::Int,
-        f0x::Float64, f1x::Float64,
-        f0y::Float64, f1y::Float64,
-        f0z::Float64, f1z::Float64,
-        is_fake_2d::Bool
-    )::NTuple{3, Float64}
+        f0x::T, f1x::T,
+        f0y::T, f1y::T,
+        f0z::T, f1z::T,
+        is_fake_2d::Bool,
+    )::NTuple{3, T} where {T <: AbstractFloat}
+    o1 = one(T)
+    half = T(0.5)
     @inbounds if is_fake_2d
         # Along x: 0.5 on x-nodes, midpoint linear weight on y-nodes
-        fmy = 0.5 * (f0y + f1y)
-        wy0 = 1.0 - fmy
+        fmy = half * (f0y + f1y)
+        wy0 = o1 - fmy
         wy1 = fmy
-        ex = 0.5 * (
+        ex = half * (
             wy0 * (E_arr[i0, j0, 0, 1] + E_arr[i0 + 1, j0, 0, 1]) +
                 wy1 * (E_arr[i0, j0 + 1, 0, 1] + E_arr[i0 + 1, j0 + 1, 0, 1])
         )
         # Along y: 0.5 on y-nodes, midpoint linear weight on x-nodes
-        fmx = 0.5 * (f0x + f1x)
-        wx0 = 1.0 - fmx
+        fmx = half * (f0x + f1x)
+        wx0 = o1 - fmx
         wx1 = fmx
-        ey = 0.5 * (
+        ey = half * (
             wx0 * (E_arr[i0, j0, 0, 2] + E_arr[i0, j0 + 1, 0, 2]) +
                 wx1 * (E_arr[i0 + 1, j0, 0, 2] + E_arr[i0 + 1, j0 + 1, 0, 2])
         )
@@ -853,21 +864,21 @@ end
     else
         # 3D: for each d, 0.5 along d and W^{(e,f)} transversely
         wyz00, wyz10, wyz01, wyz11 = _single_cell_transverse_weights(f0y, f1y, f0z, f1z)
-        ex = 0.5 * (
+        ex = half * (
             wyz00 * (E_arr[i0, j0, k0, 1] + E_arr[i0 + 1, j0, k0, 1]) +
                 wyz10 * (E_arr[i0, j0 + 1, k0, 1] + E_arr[i0 + 1, j0 + 1, k0, 1]) +
                 wyz01 * (E_arr[i0, j0, k0 + 1, 1] + E_arr[i0 + 1, j0, k0 + 1, 1]) +
                 wyz11 * (E_arr[i0, j0 + 1, k0 + 1, 1] + E_arr[i0 + 1, j0 + 1, k0 + 1, 1])
         )
         wzx00, wzx10, wzx01, wzx11 = _single_cell_transverse_weights(f0z, f1z, f0x, f1x)
-        ey = 0.5 * (
+        ey = half * (
             wzx00 * (E_arr[i0, j0, k0, 2] + E_arr[i0, j0 + 1, k0, 2]) +
                 wzx10 * (E_arr[i0, j0, k0 + 1, 2] + E_arr[i0, j0 + 1, k0 + 1, 2]) +
                 wzx01 * (E_arr[i0 + 1, j0, k0, 2] + E_arr[i0 + 1, j0 + 1, k0, 2]) +
                 wzx11 * (E_arr[i0 + 1, j0, k0 + 1, 2] + E_arr[i0 + 1, j0 + 1, k0 + 1, 2])
         )
         wxy00, wxy10, wxy01, wxy11 = _single_cell_transverse_weights(f0x, f1x, f0y, f1y)
-        ez = 0.5 * (
+        ez = half * (
             wxy00 * (E_arr[i0, j0, k0, 3] + E_arr[i0, j0, k0 + 1, 3]) +
                 wxy10 * (E_arr[i0 + 1, j0, k0, 3] + E_arr[i0 + 1, j0, k0 + 1, 3]) +
                 wxy01 * (E_arr[i0, j0 + 1, k0, 3] + E_arr[i0, j0 + 1, k0 + 1, 3]) +
@@ -959,34 +970,39 @@ end
     return nothing
 end
 
-@inline function _next_cell_crossing_tau(s0::Float64, ds::Float64, ic::Int)::Float64
-    if ds > 1.0e-15
-        return (ic + 1.0 - s0) / ds
-    elseif ds < -1.0e-15
+@inline function _next_cell_crossing_tau(s0::T, ds::T, ic::Int)::T where {T <: AbstractFloat}
+    eps_ds = T === Float64 ? 1.0e-15 : T(1.0e-7)
+    if ds > eps_ds
+        return (ic + one(T) - s0) / ds
+    elseif ds < -eps_ds
         return (ic - s0) / ds
     else
-        return 2.0
+        return T(2)
     end
 end
 
 """
-    gather_esirkepov_adjoint(E_arr, x0, x1, plo, inv_dx, is_fake_2d) -> NTuple{3, Float64}
+    gather_esirkepov_adjoint(E_arr, x0, x1, plo, inv_dx, is_fake_2d) -> NTuple{3, T}
 
 Compute the exact discrete adjoint of segment-split nodal Esirkepov current deposition
 along the straight particle segment `x0 -> x1`. Splits at every cell-face crossing so that
 each sub-segment lies within a single cell.
 """
 @inline function gather_esirkepov_adjoint(
-        E_arr, x0::NTuple{3, Float64}, x1::NTuple{3, Float64},
-        plo::NTuple{3, Float64}, inv_dx::NTuple{3, Float64}, is_fake_2d::Bool
-    )::NTuple{3, Float64}
+        E_arr, x0::NTuple{3, T}, x1::NTuple{3, T},
+        plo::NTuple{3, T}, inv_dx::NTuple{3, T}, is_fake_2d::Bool,
+    )::NTuple{3, T} where {T <: AbstractFloat}
+    z0 = zero(T)
+    o1 = one(T)
+    eps_t1 = T === Float64 ? 1.0e-15 : T(1.0e-7)
+    eps_t2 = T === Float64 ? 1.0e-14 : T(1.0e-6)
     sx0 = (x0[1] - plo[1]) * inv_dx[1]
     sy0 = (x0[2] - plo[2]) * inv_dx[2]
-    sz0 = is_fake_2d ? 0.0 : (x0[3] - plo[3]) * inv_dx[3]
+    sz0 = is_fake_2d ? z0 : (x0[3] - plo[3]) * inv_dx[3]
 
     sx1 = (x1[1] - plo[1]) * inv_dx[1]
     sy1 = (x1[2] - plo[2]) * inv_dx[2]
-    sz1 = is_fake_2d ? 0.0 : (x1[3] - plo[3]) * inv_dx[3]
+    sz1 = is_fake_2d ? z0 : (x1[3] - plo[3]) * inv_dx[3]
 
     ix = unsafe_trunc(Int, floor(sx0))
     iy = unsafe_trunc(Int, floor(sy0))
@@ -1002,66 +1018,66 @@ each sub-segment lies within a single cell.
             E_arr, ix, iy, iz,
             sx0 - ix, sx1 - ix,
             sy0 - iy, sy1 - iy,
-            is_fake_2d ? 0.0 : (sz0 - iz), is_fake_2d ? 0.0 : (sz1 - iz),
-            is_fake_2d
+            is_fake_2d ? z0 : (sz0 - iz), is_fake_2d ? z0 : (sz1 - iz),
+            is_fake_2d,
         )
     end
 
     dsx = sx1 - sx0
     dsy = sy1 - sy0
-    dsz = is_fake_2d ? 0.0 : (sz1 - sz0)
+    dsz = is_fake_2d ? z0 : (sz1 - sz0)
 
     # Handle exact boundary start moving in negative direction
-    if dsx < 0.0 && sx0 == ix
+    if dsx < z0 && sx0 == ix
         ix -= 1
     end
-    if dsy < 0.0 && sy0 == iy
+    if dsy < z0 && sy0 == iy
         iy -= 1
     end
-    if !is_fake_2d && dsz < 0.0 && sz0 == iz
+    if !is_fake_2d && dsz < z0 && sz0 == iz
         iz -= 1
     end
 
-    ex_acc = 0.0
-    ey_acc = 0.0
-    ez_acc = 0.0
-    tau = 0.0
+    ex_acc = z0
+    ey_acc = z0
+    ez_acc = z0
+    tau = z0
 
     for _ in 1:64
         tx = _next_cell_crossing_tau(sx0, dsx, ix)
         ty = _next_cell_crossing_tau(sy0, dsy, iy)
-        tz = is_fake_2d ? 2.0 : _next_cell_crossing_tau(sz0, dsz, iz)
+        tz = is_fake_2d ? T(2) : _next_cell_crossing_tau(sz0, dsz, iz)
 
-        t_next = min(1.0, min(tx, min(ty, tz)))
+        t_next = min(o1, min(tx, min(ty, tz)))
         dtau = t_next - tau
-        if dtau > 0.0
-            f0x = clamp(sx0 + tau * dsx - ix, 0.0, 1.0)
-            f1x = clamp(sx0 + t_next * dsx - ix, 0.0, 1.0)
-            f0y = clamp(sy0 + tau * dsy - iy, 0.0, 1.0)
-            f1y = clamp(sy0 + t_next * dsy - iy, 0.0, 1.0)
-            f0z = is_fake_2d ? 0.0 : clamp(sz0 + tau * dsz - iz, 0.0, 1.0)
-            f1z = is_fake_2d ? 0.0 : clamp(sz0 + t_next * dsz - iz, 0.0, 1.0)
+        if dtau > z0
+            f0x = clamp(sx0 + tau * dsx - ix, z0, o1)
+            f1x = clamp(sx0 + t_next * dsx - ix, z0, o1)
+            f0y = clamp(sy0 + tau * dsy - iy, z0, o1)
+            f1y = clamp(sy0 + t_next * dsy - iy, z0, o1)
+            f0z = is_fake_2d ? z0 : clamp(sz0 + tau * dsz - iz, z0, o1)
+            f1z = is_fake_2d ? z0 : clamp(sz0 + t_next * dsz - iz, z0, o1)
 
             ex_s, ey_s, ez_s = _gather_esirkepov_single_cell(
-                E_arr, ix, iy, iz, f0x, f1x, f0y, f1y, f0z, f1z, is_fake_2d
+                E_arr, ix, iy, iz, f0x, f1x, f0y, f1y, f0z, f1z, is_fake_2d,
             )
             ex_acc += dtau * ex_s
             ey_acc += dtau * ey_s
             ez_acc += dtau * ez_s
         end
 
-        if t_next >= 1.0 - 1.0e-15
+        if t_next >= o1 - eps_t1
             break
         end
         tau = t_next
-        if tx <= t_next + 1.0e-14
-            ix += dsx > 0.0 ? 1 : -1
+        if tx <= t_next + eps_t2
+            ix += dsx > z0 ? 1 : -1
         end
-        if ty <= t_next + 1.0e-14
-            iy += dsy > 0.0 ? 1 : -1
+        if ty <= t_next + eps_t2
+            iy += dsy > z0 ? 1 : -1
         end
-        if !is_fake_2d && tz <= t_next + 1.0e-14
-            iz += dsz > 0.0 ? 1 : -1
+        if !is_fake_2d && tz <= t_next + eps_t2
+            iz += dsz > z0 ? 1 : -1
         end
     end
 
@@ -1396,7 +1412,7 @@ function _push_particles_impl!(
                 )
             end
         else
-            Arr4 = AMReX.Array4View{Float64}
+            Arr4 = AMReX.Array4View{AMReX.AMREX_REAL_TYPE}
             TileDesc = Tuple{
                 Arr4, Arr4, Arr4,
                 AMReX.PtrVector{UInt64}, AMReX.PtrVector{Float64}, AMReX.PtrVector{Float64}, AMReX.PtrVector{Float64},
@@ -1702,7 +1718,7 @@ function _sum_moments_impl!(
                 )
             end
         else
-            Arr4 = AMReX.Array4View{Float64}
+            Arr4 = AMReX.Array4View{AMReX.AMREX_REAL_TYPE}
             TileDesc = Tuple{
                 Arr4, Arr4,
                 AMReX.PtrVector{UInt64}, AMReX.PtrVector{Float64}, AMReX.PtrVector{Float64}, AMReX.PtrVector{Float64},

@@ -680,12 +680,13 @@ Apply particle domain boundary conditions (`PBC_PERIODIC`, `PBC_REFLECT`, `PBC_A
 to particle `p`. Marks `idcpu[p]` invalid if absorbed/exited.
 """
 Base.@propagate_inbounds @inline function apply_particle_domain_bc!(
-        px::AbstractVector{Float64}, py::AbstractVector{Float64}, pz::AbstractVector{Float64},
-        ux::AbstractVector{Float64}, uy::AbstractVector{Float64}, uz::AbstractVector{Float64},
+        px::AbstractVector{T}, py::AbstractVector{T}, pz::AbstractVector{T},
+        ux::AbstractVector{T}, uy::AbstractVector{T}, uz::AbstractVector{T},
         idcpu::AbstractVector{UInt64}, p::Int,
-        plo::NTuple{3, Float64}, phi::NTuple{3, Float64},
-        is_per::NTuple{3, Bool}, pbc::ParticleBCConfig, is_fake_2d::Bool
-    )
+        plo::NTuple{3, T}, phi::NTuple{3, T},
+        is_per::NTuple{3, Bool}, pbc::ParticleBCConfig, is_fake_2d::Bool,
+    ) where {T <: AbstractFloat}
+    two = T(2)
     x = px[p]
     y = py[p]
     z = pz[p]
@@ -698,7 +699,7 @@ Base.@propagate_inbounds @inline function apply_particle_domain_bc!(
     if !is_per[1]
         if x < plo[1]
             if pbc.lo[1] == PBC_REFLECT
-                px[p] = clamp(2.0 * plo[1] - x, plo[1], prevfloat(phi[1]))
+                px[p] = clamp(two * plo[1] - x, plo[1], prevfloat(phi[1]))
                 ux[p] = -ux[p]
             else
                 idcpu[p] = AMReX.make_invalid_idcpu(idcpu[p])
@@ -706,7 +707,7 @@ Base.@propagate_inbounds @inline function apply_particle_domain_bc!(
             end
         elseif x >= phi[1]
             if pbc.hi[1] == PBC_REFLECT
-                px[p] = clamp(2.0 * phi[1] - x, plo[1], prevfloat(phi[1]))
+                px[p] = clamp(two * phi[1] - x, plo[1], prevfloat(phi[1]))
                 ux[p] = -ux[p]
             else
                 idcpu[p] = AMReX.make_invalid_idcpu(idcpu[p])
@@ -721,7 +722,7 @@ Base.@propagate_inbounds @inline function apply_particle_domain_bc!(
     if !is_per[2]
         if y < plo[2]
             if pbc.lo[2] == PBC_REFLECT
-                py[p] = clamp(2.0 * plo[2] - y, plo[2], prevfloat(phi[2]))
+                py[p] = clamp(two * plo[2] - y, plo[2], prevfloat(phi[2]))
                 uy[p] = -uy[p]
             else
                 idcpu[p] = AMReX.make_invalid_idcpu(idcpu[p])
@@ -729,7 +730,7 @@ Base.@propagate_inbounds @inline function apply_particle_domain_bc!(
             end
         elseif y >= phi[2]
             if pbc.hi[2] == PBC_REFLECT
-                py[p] = clamp(2.0 * phi[2] - y, plo[2], prevfloat(phi[2]))
+                py[p] = clamp(two * phi[2] - y, plo[2], prevfloat(phi[2]))
                 uy[p] = -uy[p]
             else
                 idcpu[p] = AMReX.make_invalid_idcpu(idcpu[p])
@@ -745,7 +746,7 @@ Base.@propagate_inbounds @inline function apply_particle_domain_bc!(
         if !is_per[3]
             if z < plo[3]
                 if pbc.lo[3] == PBC_REFLECT
-                    pz[p] = clamp(2.0 * plo[3] - z, plo[3], prevfloat(phi[3]))
+                    pz[p] = clamp(two * plo[3] - z, plo[3], prevfloat(phi[3]))
                     uz[p] = -uz[p]
                 else
                     idcpu[p] = AMReX.make_invalid_idcpu(idcpu[p])
@@ -753,7 +754,7 @@ Base.@propagate_inbounds @inline function apply_particle_domain_bc!(
                 end
             elseif z >= phi[3]
                 if pbc.hi[3] == PBC_REFLECT
-                    pz[p] = clamp(2.0 * phi[3] - z, plo[3], prevfloat(phi[3]))
+                    pz[p] = clamp(two * phi[3] - z, plo[3], prevfloat(phi[3]))
                     uz[p] = -uz[p]
                 else
                     idcpu[p] = AMReX.make_invalid_idcpu(idcpu[p])
@@ -772,24 +773,28 @@ end
 # ---------------------------------------------------------------------------
 
 @inline function _absorb_sigma(
-        pos::NTuple{3, Float64}, plo::NTuple{3, Float64}, phi::NTuple{3, Float64},
+        pos::NTuple{3, T}, plo::NTuple{3, T}, phi::NTuple{3, T},
         bc::FieldBCConfig, cfg::AbsorbLayerConfig, is_fake_2d::Bool
-    )::Float64
-    sigma = 0.0
+    ) where {T <: AbstractFloat}
+    sigma = zero(T)
+    sig_max = T(cfg.sigma_max)
+    pwr = cfg.power isa Integer ? cfg.power : T(cfg.power)
     max_d = is_fake_2d ? 2 : 3
     for d in 1:max_d
-        if bc.lo[d] == BC_ABSORB && cfg.thickness_lo[d] > 0.0
+        tlo = T(cfg.thickness_lo[d])
+        if bc.lo[d] == BC_ABSORB && tlo > zero(T)
             dist_in = pos[d] - plo[d]
-            if dist_in < cfg.thickness_lo[d]
-                s = clamp(1.0 - dist_in / cfg.thickness_lo[d], 0.0, 1.0)
-                sigma += cfg.sigma_max * s^cfg.power
+            if dist_in < tlo
+                s = clamp(one(T) - dist_in / tlo, zero(T), one(T))
+                sigma += sig_max * s^pwr
             end
         end
-        if bc.hi[d] == BC_ABSORB && cfg.thickness_hi[d] > 0.0
+        thi = T(cfg.thickness_hi[d])
+        if bc.hi[d] == BC_ABSORB && thi > zero(T)
             dist_in = phi[d] - pos[d]
-            if dist_in < cfg.thickness_hi[d]
-                s = clamp(1.0 - dist_in / cfg.thickness_hi[d], 0.0, 1.0)
-                sigma += cfg.sigma_max * s^cfg.power
+            if dist_in < thi
+                s = clamp(one(T) - dist_in / thi, zero(T), one(T))
+                sigma += sig_max * s^pwr
             end
         end
     end
@@ -1083,41 +1088,43 @@ overload reconstructs `E_old = E - dt * (curl(B) - 4π J)` on boundary nodes wit
 extra MultiFab allocations.
 """
 function _apply_silver_muller_face_node!(
-        e_arr, b_arr, i::Int, j::Int, k::Int, d::Int, s::Float64,
+        e_arr, b_arr, i::Int, j::Int, k::Int, d::Int, s::T,
         icell::Int, drx::UnitRange{Int}, dry::UnitRange{Int}, drz::UnitRange{Int},
-        e_old_1::Float64, e_old_2::Float64, e_old_3::Float64,
-        c_old::Float64, c_b::Float64, is_fake_2d::Bool
-    )
+        e_old_1::T, e_old_2::T, e_old_3::T,
+        c_old::T, c_b::T, is_fake_2d::Bool
+    ) where {T <: AbstractFloat}
     if is_fake_2d
         j0 = clamp(j - 1, first(dry), last(dry))
         j1 = clamp(j, first(dry), last(dry))
         i0 = clamp(i - 1, first(drx), last(drx))
         i1 = clamp(i, first(drx), last(drx))
+        half = T(0.5)
         if d == 1
-            bx = 0.5 * (b_arr[icell, j0, 0, 1] + b_arr[icell, j1, 0, 1])
-            by = 0.5 * (b_arr[icell, j0, 0, 2] + b_arr[icell, j1, 0, 2])
-            bz = 0.5 * (b_arr[icell, j0, 0, 3] + b_arr[icell, j1, 0, 3])
+            bx = half * (b_arr[icell, j0, 0, 1] + b_arr[icell, j1, 0, 1])
+            by = half * (b_arr[icell, j0, 0, 2] + b_arr[icell, j1, 0, 2])
+            bz = half * (b_arr[icell, j0, 0, 3] + b_arr[icell, j1, 0, 3])
         else
-            bx = 0.5 * (b_arr[i0, icell, 0, 1] + b_arr[i1, icell, 0, 1])
-            by = 0.5 * (b_arr[i0, icell, 0, 2] + b_arr[i1, icell, 0, 2])
-            bz = 0.5 * (b_arr[i0, icell, 0, 3] + b_arr[i1, icell, 0, 3])
+            bx = half * (b_arr[i0, icell, 0, 1] + b_arr[i1, icell, 0, 1])
+            by = half * (b_arr[i0, icell, 0, 2] + b_arr[i1, icell, 0, 2])
+            bz = half * (b_arr[i0, icell, 0, 3] + b_arr[i1, icell, 0, 3])
         end
     else
         i0 = clamp(i - 1, first(drx), last(drx)); i1 = clamp(i, first(drx), last(drx))
         j0 = clamp(j - 1, first(dry), last(dry)); j1 = clamp(j, first(dry), last(dry))
         k0 = clamp(k - 1, first(drz), last(drz)); k1 = clamp(k, first(drz), last(drz))
+        qtr = T(0.25)
         if d == 1
-            bx = 0.25 * (b_arr[icell, j0, k0, 1] + b_arr[icell, j1, k0, 1] + b_arr[icell, j0, k1, 1] + b_arr[icell, j1, k1, 1])
-            by = 0.25 * (b_arr[icell, j0, k0, 2] + b_arr[icell, j1, k0, 2] + b_arr[icell, j0, k1, 2] + b_arr[icell, j1, k1, 2])
-            bz = 0.25 * (b_arr[icell, j0, k0, 3] + b_arr[icell, j1, k0, 3] + b_arr[icell, j0, k1, 3] + b_arr[icell, j1, k1, 3])
+            bx = qtr * (b_arr[icell, j0, k0, 1] + b_arr[icell, j1, k0, 1] + b_arr[icell, j0, k1, 1] + b_arr[icell, j1, k1, 1])
+            by = qtr * (b_arr[icell, j0, k0, 2] + b_arr[icell, j1, k0, 2] + b_arr[icell, j0, k1, 2] + b_arr[icell, j1, k1, 2])
+            bz = qtr * (b_arr[icell, j0, k0, 3] + b_arr[icell, j1, k0, 3] + b_arr[icell, j0, k1, 3] + b_arr[icell, j1, k1, 3])
         elseif d == 2
-            bx = 0.25 * (b_arr[i0, icell, k0, 1] + b_arr[i1, icell, k0, 1] + b_arr[i0, icell, k1, 1] + b_arr[i1, icell, k1, 1])
-            by = 0.25 * (b_arr[i0, icell, k0, 2] + b_arr[i1, icell, k0, 2] + b_arr[i0, icell, k1, 2] + b_arr[i1, icell, k1, 2])
-            bz = 0.25 * (b_arr[i0, icell, k0, 3] + b_arr[i1, icell, k0, 3] + b_arr[i0, icell, k1, 3] + b_arr[i1, icell, k1, 3])
+            bx = qtr * (b_arr[i0, icell, k0, 1] + b_arr[i1, icell, k0, 1] + b_arr[i0, icell, k1, 1] + b_arr[i1, icell, k1, 1])
+            by = qtr * (b_arr[i0, icell, k0, 2] + b_arr[i1, icell, k0, 2] + b_arr[i0, icell, k1, 2] + b_arr[i1, icell, k1, 2])
+            bz = qtr * (b_arr[i0, icell, k0, 3] + b_arr[i1, icell, k0, 3] + b_arr[i0, icell, k1, 3] + b_arr[i1, icell, k1, 3])
         else
-            bx = 0.25 * (b_arr[i0, j0, icell, 1] + b_arr[i1, j0, icell, 1] + b_arr[i0, j1, icell, 1] + b_arr[i1, j1, icell, 1])
-            by = 0.25 * (b_arr[i0, j0, icell, 2] + b_arr[i1, j0, icell, 2] + b_arr[i0, j1, icell, 2] + b_arr[i1, j1, icell, 2])
-            bz = 0.25 * (b_arr[i0, j0, icell, 3] + b_arr[i1, j0, icell, 3] + b_arr[i0, j1, icell, 3] + b_arr[i1, j1, icell, 3])
+            bx = qtr * (b_arr[i0, j0, icell, 1] + b_arr[i1, j0, icell, 1] + b_arr[i0, j1, icell, 1] + b_arr[i1, j1, icell, 1])
+            by = qtr * (b_arr[i0, j0, icell, 2] + b_arr[i1, j0, icell, 2] + b_arr[i0, j1, icell, 2] + b_arr[i1, j1, icell, 2])
+            bz = qtr * (b_arr[i0, j0, icell, 3] + b_arr[i1, j0, icell, 3] + b_arr[i0, j1, icell, 3] + b_arr[i1, j1, icell, 3])
         end
     end
 
@@ -1295,36 +1302,38 @@ function CPMLState(grid::PICGrid, cfg::CPMLConfig)
 end
 
 @inline function _cpml_axis_coeffs(
-        pos_d::Float64, plo_d::Float64, phi_d::Float64, dx_d::Float64,
-        n_lo::Int, n_hi::Int, cfg::CPMLConfig, dt::Float64
-    )::NTuple{3, Float64}
-    s = 0.0
+        pos_d::T, plo_d::T, phi_d::T, dx_d::T,
+        n_lo::Int, n_hi::Int, cfg::CPMLConfig, dt::T
+    ) where {T <: AbstractFloat}
+    s = zero(T)
     if n_lo > 0
         l_lo = n_lo * dx_d
         dist = pos_d - plo_d
         if dist < l_lo
-            s = clamp(1.0 - dist / l_lo, 0.0, 1.0)
+            s = clamp(one(T) - dist / l_lo, zero(T), one(T))
         end
     end
     if n_hi > 0
         l_hi = n_hi * dx_d
         dist = phi_d - pos_d
         if dist < l_hi
-            s_hi = clamp(1.0 - dist / l_hi, 0.0, 1.0)
+            s_hi = clamp(one(T) - dist / l_hi, zero(T), one(T))
             s_hi > s && (s = s_hi)
         end
     end
-    s <= 0.0 && return (1.0, 1.0, 0.0)
+    s <= zero(T) && return (one(T), one(T), zero(T))
 
-    sig_max = cfg.sigma_max > 0.0 ? cfg.sigma_max : (0.8 * (cfg.poly_order + 1.0) / dx_d)
-    sp = s^cfg.poly_order
+    sig_max = cfg.sigma_max > 0.0 ? T(cfg.sigma_max) : (T(0.8) * (T(cfg.poly_order) + one(T)) / dx_d)
+    p_ord = cfg.poly_order isa Integer ? cfg.poly_order : T(cfg.poly_order)
+    a_ord = cfg.alpha_order isa Integer ? cfg.alpha_order : T(cfg.alpha_order)
+    sp = s^p_ord
     sigma = sig_max * sp
-    kappa = 1.0 + (cfg.kappa_max - 1.0) * sp
-    alpha = cfg.alpha_max * (1.0 - s)^cfg.alpha_order
+    kappa = one(T) + (T(cfg.kappa_max) - one(T)) * sp
+    alpha = T(cfg.alpha_max) * (one(T) - s)^a_ord
     b = exp(-(sigma / kappa + alpha) * dt)
     denom = sigma * kappa + kappa * kappa * alpha
-    c = denom > 1.0e-30 ? (sigma / denom) * (b - 1.0) : 0.0
-    return (1.0 / kappa, b, c)
+    c = denom > T(1.0e-30) ? (sigma / denom) * (b - one(T)) : zero(T)
+    return (one(T) / kappa, b, c)
 end
 
 """

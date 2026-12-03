@@ -133,9 +133,9 @@ end
 # ---------------------------------------------------------------------------
 
 @kernel function _curl_center_to_node_kernel!(
-        d_c, d_n, @Const(idx::Float64), @Const(idy::Float64), @Const(idz::Float64),
+        d_c, d_n, @Const(idx::FT), @Const(idy::FT), @Const(idz::FT),
         @Const(is_fake_2d::Bool), @Const(mx::Int), @Const(my::Int), @Const(mz::Int), @Const(nf::Int),
-    )
+    ) where {FT <: AbstractFloat}
     lin = @index(Global, Linear)
     if lin <= mx * my * mz * nf
         tx0, ty0, tz0, fab_idx = _decode_4d(lin, mx, my, mz)
@@ -148,8 +148,8 @@ end
             c_arr = ec.arr
             n_arr = en.arr
             @inbounds if is_fake_2d
-                cx = 0.5 * idx
-                cy = 0.5 * idy
+                cx = FT(0.5) * idx
+                cy = FT(0.5) * idy
                 dBx_dy = cy * (
                     c_arr[i, j, 0, 1] + c_arr[i - 1, j, 0, 1] -
                         c_arr[i, j - 1, 0, 1] - c_arr[i - 1, j - 1, 0, 1]
@@ -170,9 +170,9 @@ end
                 n_arr[i, j, k, 2] = -dBz_dx
                 n_arr[i, j, k, 3] = dBy_dx - dBx_dy
             else
-                cx = 0.25 * idx
-                cy = 0.25 * idy
-                cz = 0.25 * idz
+                cx = FT(0.25) * idx
+                cy = FT(0.25) * idy
+                cz = FT(0.25) * idz
                 dBx_dy = cy * (
                     (c_arr[i, j, k, 1] + c_arr[i - 1, j, k, 1] + c_arr[i, j, k - 1, 1] + c_arr[i - 1, j, k - 1, 1]) -
                         (c_arr[i, j - 1, k, 1] + c_arr[i - 1, j - 1, k, 1] + c_arr[i, j - 1, k - 1, 1] + c_arr[i - 1, j - 1, k - 1, 1])
@@ -217,17 +217,17 @@ function LP._gpu_curl_center_to_node!(
         mx = Int(d_n.max_valid_dims[1]); my = Int(d_n.max_valid_dims[2]); mz = Int(d_n.max_valid_dims[3])
         _launch_3d!(
             _curl_center_to_node_kernel!, backend, mx, my, mz, d_n.n_fabs,
-            d_c, d_n, inv_dx[1], inv_dx[2], inv_dx[3], is_fake_2d, mx, my, mz, d_n.n_fabs,
+            d_c, d_n, _FT(inv_dx[1]), _FT(inv_dx[2]), _FT(inv_dx[3]), is_fake_2d, mx, my, mz, d_n.n_fabs,
         )
     end
     return nothing
 end
 
 @kernel function _curl_node_to_center_kernel!(
-        d_n, d_c, @Const(idx::Float64), @Const(idy::Float64), @Const(idz::Float64),
+        d_n, d_c, @Const(idx::FT), @Const(idy::FT), @Const(idz::FT),
         @Const(n_grow::Int), @Const(is_fake_2d::Bool),
         @Const(mx::Int), @Const(my::Int), @Const(mz::Int), @Const(nf::Int),
-    )
+    ) where {FT <: AbstractFloat}
     lin = @index(Global, Linear)
     if lin <= mx * my * mz * nf
         tx0, ty0, tz0, fab_idx = _decode_4d(lin, mx, my, mz)
@@ -243,8 +243,8 @@ end
             n_arr = en.arr
             c_arr = ec.arr
             @inbounds if is_fake_2d
-                cx = 0.5 * idx
-                cy = 0.5 * idy
+                cx = FT(0.5) * idx
+                cy = FT(0.5) * idy
                 dEx_dy = cy * (
                     n_arr[i, j + 1, 0, 1] + n_arr[i + 1, j + 1, 0, 1] -
                         n_arr[i, j, 0, 1] - n_arr[i + 1, j, 0, 1]
@@ -265,9 +265,9 @@ end
                 c_arr[i, j, k, 2] = -dEz_dx
                 c_arr[i, j, k, 3] = dEy_dx - dEx_dy
             else
-                cx = 0.25 * idx
-                cy = 0.25 * idy
-                cz = 0.25 * idz
+                cx = FT(0.25) * idx
+                cy = FT(0.25) * idy
+                cz = FT(0.25) * idz
                 dEx_dy = cy * (
                     (n_arr[i, j + 1, k, 1] + n_arr[i + 1, j + 1, k, 1] + n_arr[i, j + 1, k + 1, 1] + n_arr[i + 1, j + 1, k + 1, 1]) -
                         (n_arr[i, j, k, 1] + n_arr[i + 1, j, k, 1] + n_arr[i, j, k + 1, 1] + n_arr[i + 1, j, k + 1, 1])
@@ -317,16 +317,16 @@ function LP._gpu_curl_node_to_center!(
         mz = is_fake_2d ? Int(d_c.max_valid_dims[3]) : (Int(d_c.max_valid_dims[3]) + 2 * n_grow)
         _launch_3d!(
             _curl_node_to_center_kernel!, backend, mx, my, mz, d_c.n_fabs,
-            d_n, d_c, inv_dx[1], inv_dx[2], inv_dx[3], n_grow, is_fake_2d, mx, my, mz, d_c.n_fabs,
+            d_n, d_c, _FT(inv_dx[1]), _FT(inv_dx[2]), _FT(inv_dx[3]), n_grow, is_fake_2d, mx, my, mz, d_c.n_fabs,
         )
     end
     return nothing
 end
 
 @kernel function _grad_center_to_node_kernel!(
-        d_c, d_n, @Const(idx::Float64), @Const(idy::Float64), @Const(idz::Float64),
+        d_c, d_n, @Const(idx::FT), @Const(idy::FT), @Const(idz::FT),
         @Const(is_fake_2d::Bool), @Const(mx::Int), @Const(my::Int), @Const(mz::Int), @Const(nf::Int),
-    )
+    ) where {FT <: AbstractFloat}
     lin = @index(Global, Linear)
     if lin <= mx * my * mz * nf
         tx0, ty0, tz0, fab_idx = _decode_4d(lin, mx, my, mz)
@@ -339,8 +339,8 @@ end
             c_arr = ec.arr
             n_arr = en.arr
             @inbounds if is_fake_2d
-                cx = 0.5 * idx
-                cy = 0.5 * idy
+                cx = FT(0.5) * idx
+                cy = FT(0.5) * idy
                 n_arr[i, j, k, 1] = cx * (
                     c_arr[i, j, 0, 1] + c_arr[i, j - 1, 0, 1] -
                         c_arr[i - 1, j, 0, 1] - c_arr[i - 1, j - 1, 0, 1]
@@ -349,11 +349,11 @@ end
                     c_arr[i, j, 0, 1] + c_arr[i - 1, j, 0, 1] -
                         c_arr[i, j - 1, 0, 1] - c_arr[i - 1, j - 1, 0, 1]
                 )
-                n_arr[i, j, k, 3] = 0.0
+                n_arr[i, j, k, 3] = zero(FT)
             else
-                cx = 0.25 * idx
-                cy = 0.25 * idy
-                cz = 0.25 * idz
+                cx = FT(0.25) * idx
+                cy = FT(0.25) * idy
+                cz = FT(0.25) * idz
                 n_arr[i, j, k, 1] = cx * (
                     (c_arr[i, j, k, 1] + c_arr[i, j - 1, k, 1] + c_arr[i, j, k - 1, 1] + c_arr[i, j - 1, k - 1, 1]) -
                         (c_arr[i - 1, j, k, 1] + c_arr[i - 1, j - 1, k, 1] + c_arr[i - 1, j, k - 1, 1] + c_arr[i - 1, j - 1, k - 1, 1])
@@ -383,16 +383,16 @@ function LP._gpu_grad_center_to_node!(
         mx = Int(d_n.max_valid_dims[1]); my = Int(d_n.max_valid_dims[2]); mz = Int(d_n.max_valid_dims[3])
         _launch_3d!(
             _grad_center_to_node_kernel!, backend, mx, my, mz, d_n.n_fabs,
-            d_c, d_n, inv_dx[1], inv_dx[2], inv_dx[3], is_fake_2d, mx, my, mz, d_n.n_fabs,
+            d_c, d_n, _FT(inv_dx[1]), _FT(inv_dx[2]), _FT(inv_dx[3]), is_fake_2d, mx, my, mz, d_n.n_fabs,
         )
     end
     return nothing
 end
 
 @kernel function _grad_node_to_center_kernel!(
-        d_n, d_c, @Const(idx::Float64), @Const(idy::Float64), @Const(idz::Float64),
+        d_n, d_c, @Const(idx::FT), @Const(idy::FT), @Const(idz::FT),
         @Const(is_fake_2d::Bool), @Const(mx::Int), @Const(my::Int), @Const(mz::Int), @Const(nf::Int),
-    )
+    ) where {FT <: AbstractFloat}
     lin = @index(Global, Linear)
     if lin <= mx * my * mz * nf
         tx0, ty0, tz0, fab_idx = _decode_4d(lin, mx, my, mz)
@@ -405,8 +405,8 @@ end
             n_arr = en.arr
             c_arr = ec.arr
             @inbounds if is_fake_2d
-                cx = 0.5 * idx
-                cy = 0.5 * idy
+                cx = FT(0.5) * idx
+                cy = FT(0.5) * idy
                 c_arr[i, j, k, 1] = cx * (
                     n_arr[i + 1, j, 0, 1] + n_arr[i + 1, j + 1, 0, 1] -
                         n_arr[i, j, 0, 1] - n_arr[i, j + 1, 0, 1]
@@ -415,11 +415,11 @@ end
                     n_arr[i, j + 1, 0, 1] + n_arr[i + 1, j + 1, 0, 1] -
                         n_arr[i, j, 0, 1] - n_arr[i + 1, j, 0, 1]
                 )
-                c_arr[i, j, k, 3] = 0.0
+                c_arr[i, j, k, 3] = zero(FT)
             else
-                cx = 0.25 * idx
-                cy = 0.25 * idy
-                cz = 0.25 * idz
+                cx = FT(0.25) * idx
+                cy = FT(0.25) * idy
+                cz = FT(0.25) * idz
                 c_arr[i, j, k, 1] = cx * (
                     (n_arr[i + 1, j, k, 1] + n_arr[i + 1, j + 1, k, 1] + n_arr[i + 1, j, k + 1, 1] + n_arr[i + 1, j + 1, k + 1, 1]) -
                         (n_arr[i, j, k, 1] + n_arr[i, j + 1, k, 1] + n_arr[i, j, k + 1, 1] + n_arr[i, j + 1, k + 1, 1])
@@ -449,16 +449,16 @@ function LP._gpu_grad_node_to_center!(
         mx = Int(d_c.max_valid_dims[1]); my = Int(d_c.max_valid_dims[2]); mz = Int(d_c.max_valid_dims[3])
         _launch_3d!(
             _grad_node_to_center_kernel!, backend, mx, my, mz, d_c.n_fabs,
-            d_n, d_c, inv_dx[1], inv_dx[2], inv_dx[3], is_fake_2d, mx, my, mz, d_c.n_fabs,
+            d_n, d_c, _FT(inv_dx[1]), _FT(inv_dx[2]), _FT(inv_dx[3]), is_fake_2d, mx, my, mz, d_c.n_fabs,
         )
     end
     return nothing
 end
 
 @kernel function _div_node_to_center_kernel!(
-        d_n, d_c, @Const(idx::Float64), @Const(idy::Float64), @Const(idz::Float64),
+        d_n, d_c, @Const(idx::FT), @Const(idy::FT), @Const(idz::FT),
         @Const(is_fake_2d::Bool), @Const(mx::Int), @Const(my::Int), @Const(mz::Int), @Const(nf::Int),
-    )
+    ) where {FT <: AbstractFloat}
     lin = @index(Global, Linear)
     if lin <= mx * my * mz * nf
         tx0, ty0, tz0, fab_idx = _decode_4d(lin, mx, my, mz)
@@ -471,8 +471,8 @@ end
             n_arr = en.arr
             c_arr = ec.arr
             @inbounds if is_fake_2d
-                cx = 0.5 * idx
-                cy = 0.5 * idy
+                cx = FT(0.5) * idx
+                cy = FT(0.5) * idy
                 dFx_dx = cx * (
                     n_arr[i + 1, j, 0, 1] + n_arr[i + 1, j + 1, 0, 1] -
                         n_arr[i, j, 0, 1] - n_arr[i, j + 1, 0, 1]
@@ -483,9 +483,9 @@ end
                 )
                 c_arr[i, j, k, 1] = dFx_dx + dFy_dy
             else
-                cx = 0.25 * idx
-                cy = 0.25 * idy
-                cz = 0.25 * idz
+                cx = FT(0.25) * idx
+                cy = FT(0.25) * idy
+                cz = FT(0.25) * idz
                 dFx_dx = cx * (
                     (n_arr[i + 1, j, k, 1] + n_arr[i + 1, j + 1, k, 1] + n_arr[i + 1, j, k + 1, 1] + n_arr[i + 1, j + 1, k + 1, 1]) -
                         (n_arr[i, j, k, 1] + n_arr[i, j + 1, k, 1] + n_arr[i, j, k + 1, 1] + n_arr[i, j + 1, k + 1, 1])
@@ -516,16 +516,16 @@ function LP._gpu_div_node_to_center!(
         mx = Int(d_c.max_valid_dims[1]); my = Int(d_c.max_valid_dims[2]); mz = Int(d_c.max_valid_dims[3])
         _launch_3d!(
             _div_node_to_center_kernel!, backend, mx, my, mz, d_c.n_fabs,
-            d_n, d_c, inv_dx[1], inv_dx[2], inv_dx[3], is_fake_2d, mx, my, mz, d_c.n_fabs,
+            d_n, d_c, _FT(inv_dx[1]), _FT(inv_dx[2]), _FT(inv_dx[3]), is_fake_2d, mx, my, mz, d_c.n_fabs,
         )
     end
     return nothing
 end
 
 @kernel function _div_center_to_node_kernel!(
-        d_c, d_n, @Const(idx::Float64), @Const(idy::Float64), @Const(idz::Float64),
+        d_c, d_n, @Const(idx::FT), @Const(idy::FT), @Const(idz::FT),
         @Const(is_fake_2d::Bool), @Const(mx::Int), @Const(my::Int), @Const(mz::Int), @Const(nf::Int),
-    )
+    ) where {FT <: AbstractFloat}
     lin = @index(Global, Linear)
     if lin <= mx * my * mz * nf
         tx0, ty0, tz0, fab_idx = _decode_4d(lin, mx, my, mz)
@@ -538,8 +538,8 @@ end
             c_arr = ec.arr
             n_arr = en.arr
             @inbounds if is_fake_2d
-                cx = 0.5 * idx
-                cy = 0.5 * idy
+                cx = FT(0.5) * idx
+                cy = FT(0.5) * idy
                 dFx_dx = cx * (
                     c_arr[i, j, 0, 1] + c_arr[i, j - 1, 0, 1] -
                         c_arr[i - 1, j, 0, 1] - c_arr[i - 1, j - 1, 0, 1]
@@ -550,9 +550,9 @@ end
                 )
                 n_arr[i, j, k, 1] = dFx_dx + dFy_dy
             else
-                cx = 0.25 * idx
-                cy = 0.25 * idy
-                cz = 0.25 * idz
+                cx = FT(0.25) * idx
+                cy = FT(0.25) * idy
+                cz = FT(0.25) * idz
                 dFx_dx = cx * (
                     (c_arr[i, j, k, 1] + c_arr[i, j - 1, k, 1] + c_arr[i, j, k - 1, 1] + c_arr[i, j - 1, k - 1, 1]) -
                         (c_arr[i - 1, j, k, 1] + c_arr[i - 1, j - 1, k, 1] + c_arr[i - 1, j, k - 1, 1] + c_arr[i - 1, j - 1, k - 1, 1])
@@ -583,16 +583,16 @@ function LP._gpu_div_center_to_node!(
         mx = Int(d_n.max_valid_dims[1]); my = Int(d_n.max_valid_dims[2]); mz = Int(d_n.max_valid_dims[3])
         _launch_3d!(
             _div_center_to_node_kernel!, backend, mx, my, mz, d_n.n_fabs,
-            d_c, d_n, inv_dx[1], inv_dx[2], inv_dx[3], is_fake_2d, mx, my, mz, d_n.n_fabs,
+            d_c, d_n, _FT(inv_dx[1]), _FT(inv_dx[2]), _FT(inv_dx[3]), is_fake_2d, mx, my, mz, d_n.n_fabs,
         )
     end
     return nothing
 end
 
 @kernel function _div_center_to_center_kernel!(
-        d_in, d_out, @Const(cx::Float64), @Const(cy::Float64), @Const(cz::Float64),
+        d_in, d_out, @Const(cx::FT), @Const(cy::FT), @Const(cz::FT),
         @Const(is_fake_2d::Bool), @Const(mx::Int), @Const(my::Int), @Const(mz::Int), @Const(nf::Int),
-    )
+    ) where {FT <: AbstractFloat}
     lin = @index(Global, Linear)
     if lin <= mx * my * mz * nf
         tx0, ty0, tz0, fab_idx = _decode_4d(lin, mx, my, mz)
@@ -631,17 +631,17 @@ function LP._gpu_div_center_to_center!(
         mx = Int(d_out.max_valid_dims[1]); my = Int(d_out.max_valid_dims[2]); mz = Int(d_out.max_valid_dims[3])
         _launch_3d!(
             _div_center_to_center_kernel!, backend, mx, my, mz, d_out.n_fabs,
-            d_in, d_out, cx, cy, cz, is_fake_2d, mx, my, mz, d_out.n_fabs,
+            d_in, d_out, _FT(cx), _FT(cy), _FT(cz), is_fake_2d, mx, my, mz, d_out.n_fabs,
         )
     end
     return nothing
 end
 
 @kernel function _lap_center_to_center_kernel!(
-        d_in, d_out, @Const(idx2::Float64), @Const(idy2::Float64), @Const(idz2::Float64),
+        d_in, d_out, @Const(idx2::FT), @Const(idy2::FT), @Const(idz2::FT),
         @Const(nc::Int), @Const(is_fake_2d::Bool),
         @Const(mx::Int), @Const(my::Int), @Const(mz::Int), @Const(nf::Int),
-    )
+    ) where {FT <: AbstractFloat}
     lin = @index(Global, Linear)
     if lin <= mx * my * mz * nf
         tx0, ty0, tz0, fab_idx = _decode_4d(lin, mx, my, mz)
@@ -653,18 +653,19 @@ end
             k = Int(eout.valid_lo[3]) + tz0
             in_arr = ein.arr
             out_arr = eout.arr
+            two = FT(2.0)
             @inbounds if is_fake_2d
                 for n in 1:nc
                     c0 = in_arr[i, j, k, n]
-                    out_arr[i, j, k, n] = idx2 * (in_arr[i + 1, j, k, n] + in_arr[i - 1, j, k, n] - 2.0 * c0) +
-                        idy2 * (in_arr[i, j + 1, k, n] + in_arr[i, j - 1, k, n] - 2.0 * c0)
+                    out_arr[i, j, k, n] = idx2 * (in_arr[i + 1, j, k, n] + in_arr[i - 1, j, k, n] - two * c0) +
+                        idy2 * (in_arr[i, j + 1, k, n] + in_arr[i, j - 1, k, n] - two * c0)
                 end
             else
                 for n in 1:nc
                     c0 = in_arr[i, j, k, n]
-                    out_arr[i, j, k, n] = idx2 * (in_arr[i + 1, j, k, n] + in_arr[i - 1, j, k, n] - 2.0 * c0) +
-                        idy2 * (in_arr[i, j + 1, k, n] + in_arr[i, j - 1, k, n] - 2.0 * c0) +
-                        idz2 * (in_arr[i, j, k + 1, n] + in_arr[i, j, k - 1, n] - 2.0 * c0)
+                    out_arr[i, j, k, n] = idx2 * (in_arr[i + 1, j, k, n] + in_arr[i - 1, j, k, n] - two * c0) +
+                        idy2 * (in_arr[i, j + 1, k, n] + in_arr[i, j - 1, k, n] - two * c0) +
+                        idz2 * (in_arr[i, j, k + 1, n] + in_arr[i, j, k - 1, n] - two * c0)
                 end
             end
         end
@@ -687,17 +688,17 @@ function LP._gpu_lap_center_to_center!(
         mx = Int(d_out.max_valid_dims[1]); my = Int(d_out.max_valid_dims[2]); mz = Int(d_out.max_valid_dims[3])
         _launch_3d!(
             _lap_center_to_center_kernel!, backend, mx, my, mz, d_out.n_fabs,
-            d_in, d_out, idx2, idy2, idz2, nc, is_fake_2d, mx, my, mz, d_out.n_fabs,
+            d_in, d_out, _FT(idx2), _FT(idy2), _FT(idz2), nc, is_fake_2d, mx, my, mz, d_out.n_fabs,
         )
     end
     return nothing
 end
 
 @kernel function _lap_node_to_node_kernel!(
-        d_in, d_out, @Const(idx2::Float64), @Const(idy2::Float64), @Const(idz2::Float64),
+        d_in, d_out, @Const(idx2::FT), @Const(idy2::FT), @Const(idz2::FT),
         @Const(nc::Int), @Const(is_fake_2d::Bool),
         @Const(mx::Int), @Const(my::Int), @Const(mz::Int), @Const(nf::Int),
-    )
+    ) where {FT <: AbstractFloat}
     lin = @index(Global, Linear)
     if lin <= mx * my * mz * nf
         tx0, ty0, tz0, fab_idx = _decode_4d(lin, mx, my, mz)
@@ -709,34 +710,37 @@ end
             k = Int(eout.valid_lo[3]) + tz0
             in_arr = ein.arr
             out_arr = eout.arr
+            qtr = FT(0.25)
+            half = FT(0.5)
+            two = FT(2.0)
             @inbounds if is_fake_2d
                 for n in 1:nc
                     d2x = idx2 * (
-                        0.25 * (in_arr[i + 1, j - 1, 0, n] - 2.0 * in_arr[i, j - 1, 0, n] + in_arr[i - 1, j - 1, 0, n]) +
-                            0.5 * (in_arr[i + 1, j, 0, n] - 2.0 * in_arr[i, j, 0, n] + in_arr[i - 1, j, 0, n]) +
-                            0.25 * (in_arr[i + 1, j + 1, 0, n] - 2.0 * in_arr[i, j + 1, 0, n] + in_arr[i - 1, j + 1, 0, n])
+                        qtr * (in_arr[i + 1, j - 1, 0, n] - two * in_arr[i, j - 1, 0, n] + in_arr[i - 1, j - 1, 0, n]) +
+                            half * (in_arr[i + 1, j, 0, n] - two * in_arr[i, j, 0, n] + in_arr[i - 1, j, 0, n]) +
+                            qtr * (in_arr[i + 1, j + 1, 0, n] - two * in_arr[i, j + 1, 0, n] + in_arr[i - 1, j + 1, 0, n])
                     )
                     d2y = idy2 * (
-                        0.25 * (in_arr[i - 1, j + 1, 0, n] - 2.0 * in_arr[i - 1, j, 0, n] + in_arr[i - 1, j - 1, 0, n]) +
-                            0.5 * (in_arr[i, j + 1, 0, n] - 2.0 * in_arr[i, j, 0, n] + in_arr[i, j - 1, 0, n]) +
-                            0.25 * (in_arr[i + 1, j + 1, 0, n] - 2.0 * in_arr[i + 1, j, 0, n] + in_arr[i + 1, j - 1, 0, n])
+                        qtr * (in_arr[i - 1, j + 1, 0, n] - two * in_arr[i - 1, j, 0, n] + in_arr[i - 1, j - 1, 0, n]) +
+                            half * (in_arr[i, j + 1, 0, n] - two * in_arr[i, j, 0, n] + in_arr[i, j - 1, 0, n]) +
+                            qtr * (in_arr[i + 1, j + 1, 0, n] - two * in_arr[i + 1, j, 0, n] + in_arr[i + 1, j - 1, 0, n])
                     )
                     out_arr[i, j, k, n] = d2x + d2y
                 end
             else
                 for n in 1:nc
-                    d2x = 0.0; d2y = 0.0; d2z = 0.0
+                    d2x = zero(FT); d2y = zero(FT); d2z = zero(FT)
                     for dk in -1:1, dj in -1:1
-                        wt = (dk == 0 ? 0.5 : 0.25) * (dj == 0 ? 0.5 : 0.25)
-                        d2x += wt * (in_arr[i + 1, j + dj, k + dk, n] - 2.0 * in_arr[i, j + dj, k + dk, n] + in_arr[i - 1, j + dj, k + dk, n])
+                        wt = (dk == 0 ? half : qtr) * (dj == 0 ? half : qtr)
+                        d2x += wt * (in_arr[i + 1, j + dj, k + dk, n] - two * in_arr[i, j + dj, k + dk, n] + in_arr[i - 1, j + dj, k + dk, n])
                     end
                     for dk in -1:1, di in -1:1
-                        wt = (dk == 0 ? 0.5 : 0.25) * (di == 0 ? 0.5 : 0.25)
-                        d2y += wt * (in_arr[i + di, j + 1, k + dk, n] - 2.0 * in_arr[i + di, j, k + dk, n] + in_arr[i + di, j - 1, k + dk, n])
+                        wt = (dk == 0 ? half : qtr) * (di == 0 ? half : qtr)
+                        d2y += wt * (in_arr[i + di, j + 1, k + dk, n] - two * in_arr[i + di, j, k + dk, n] + in_arr[i + di, j - 1, k + dk, n])
                     end
                     for dj in -1:1, di in -1:1
-                        wt = (dj == 0 ? 0.5 : 0.25) * (di == 0 ? 0.5 : 0.25)
-                        d2z += wt * (in_arr[i + di, j + dj, k + 1, n] - 2.0 * in_arr[i + di, j + dj, k, n] + in_arr[i + di, j + dj, k - 1, n])
+                        wt = (dj == 0 ? half : qtr) * (di == 0 ? half : qtr)
+                        d2z += wt * (in_arr[i + di, j + dj, k + 1, n] - two * in_arr[i + di, j + dj, k, n] + in_arr[i + di, j + dj, k - 1, n])
                     end
                     out_arr[i, j, k, n] = idx2 * d2x + idy2 * d2y + idz2 * d2z
                 end
@@ -761,7 +765,7 @@ function LP._gpu_lap_node_to_node!(
         mx = Int(d_out.max_valid_dims[1]); my = Int(d_out.max_valid_dims[2]); mz = Int(d_out.max_valid_dims[3])
         _launch_3d!(
             _lap_node_to_node_kernel!, backend, mx, my, mz, d_out.n_fabs,
-            d_in, d_out, idx2, idy2, idz2, nc, is_fake_2d, mx, my, mz, d_out.n_fabs,
+            d_in, d_out, _FT(idx2), _FT(idy2), _FT(idz2), nc, is_fake_2d, mx, my, mz, d_out.n_fabs,
         )
     end
     return nothing
@@ -782,16 +786,17 @@ end
             k = Int(en.valid_lo[3]) + tz0
             c_arr = ec.arr
             n_arr = en.arr
+            FT = eltype(c_arr)
             @inbounds if is_fake_2d
                 for n in 1:nc
-                    n_arr[i, j, k, n] = 0.25 * (
+                    n_arr[i, j, k, n] = FT(0.25) * (
                         c_arr[i, j, 0, n] + c_arr[i - 1, j, 0, n] +
                             c_arr[i, j - 1, 0, n] + c_arr[i - 1, j - 1, 0, n]
                     )
                 end
             else
                 for n in 1:nc
-                    n_arr[i, j, k, n] = 0.125 * (
+                    n_arr[i, j, k, n] = FT(0.125) * (
                         c_arr[i, j, k, n] + c_arr[i - 1, j, k, n] +
                             c_arr[i, j - 1, k, n] + c_arr[i - 1, j - 1, k, n] +
                             c_arr[i, j, k - 1, n] + c_arr[i - 1, j, k - 1, n] +
@@ -839,16 +844,17 @@ end
             k = Int(ec.valid_lo[3]) - (is_fake_2d ? 0 : nghost) + tz0
             n_arr = en.arr
             c_arr = ec.arr
+            FT = eltype(n_arr)
             @inbounds if is_fake_2d
                 for n in 1:nc
-                    c_arr[i, j, k, n] = 0.25 * (
+                    c_arr[i, j, k, n] = FT(0.25) * (
                         n_arr[i, j, 0, n] + n_arr[i + 1, j, 0, n] +
                             n_arr[i, j + 1, 0, n] + n_arr[i + 1, j + 1, 0, n]
                     )
                 end
             else
                 for n in 1:nc
-                    c_arr[i, j, k, n] = 0.125 * (
+                    c_arr[i, j, k, n] = FT(0.125) * (
                         n_arr[i, j, k, n] + n_arr[i + 1, j, k, n] +
                             n_arr[i, j + 1, k, n] + n_arr[i + 1, j + 1, k, n] +
                             n_arr[i, j, k + 1, n] + n_arr[i + 1, j, k + 1, n] +
@@ -882,9 +888,9 @@ end
 
 @kernel function _smooth_dir_kernel!(
         d_mf, d_sc, @Const(nc::Int), @Const(ox::Int), @Const(oy::Int), @Const(oz::Int),
-        @Const(w_self::Float64), @Const(w_nei::Float64),
+        @Const(w_self::FT), @Const(w_nei::FT),
         @Const(mx::Int), @Const(my::Int), @Const(mz::Int), @Const(nf::Int),
-    )
+    ) where {FT <: AbstractFloat}
     lin = @index(Global, Linear)
     if lin <= mx * my * mz * nf
         tx0, ty0, tz0, fab_idx = _decode_4d(lin, mx, my, mz)
@@ -925,7 +931,7 @@ function LP._gpu_smooth_multifab!(
             oz = dir == 3 ? di : 0
             _launch_3d!(
                 _smooth_dir_kernel!, backend, mx, my, mz, d_mf.n_fabs,
-                d_mf, d_sc, nc, ox, oy, oz, w_self, w_nei, mx, my, mz, d_mf.n_fabs,
+                d_mf, d_sc, nc, ox, oy, oz, _FT(w_self), _FT(w_nei), mx, my, mz, d_mf.n_fabs,
             )
             AMReX.fill_boundary!(mf, geom)
         end
@@ -1009,11 +1015,11 @@ end
 @kernel function _center_B_outer_axis_kernel!(
         d_mf, @Const(d::Int), @Const(dlo_d::Int), @Const(dhi_d::Int),
         @Const(btype_lo::LP.FieldBCType), @Const(btype_hi::LP.FieldBCType),
-        @Const(fixed_lo::NTuple{3, Float64}), @Const(fixed_hi::NTuple{3, Float64}),
-        @Const(wave_amp::NTuple{3, Float64}), @Const(wave_freq::Float64), @Const(wave_pol::Int),
-        @Const(time::Float64),
+        @Const(fixed_lo::NTuple{3, FT}), @Const(fixed_hi::NTuple{3, FT}),
+        @Const(wave_amp::NTuple{3, FT}), @Const(wave_freq::FT), @Const(wave_pol::Int),
+        @Const(time::FT),
         @Const(fx::Int), @Const(fy::Int), @Const(fz::Int), @Const(nf::Int),
-    )
+    ) where {FT <: AbstractFloat}
     lin = @index(Global, Linear)
     if lin <= fx * fy * fz * nf
         tx0, ty0, tz0, fab_idx = _decode_4d(lin, fx, fy, fz)
@@ -1038,7 +1044,7 @@ end
                     end
                 elseif btype_lo == LP.BC_CONDUCTING
                     for c in 1:3
-                        sgn = (c == d) ? -1.0 : 1.0
+                        sgn = (c == d) ? -one(FT) : one(FT)
                         arr[i, j, k, c] = sgn * arr[i_mir, j_mir, k_mir, c]
                     end
                 elseif btype_lo == LP.BC_FIXED || btype_lo == LP.BC_INFLOW
@@ -1064,7 +1070,7 @@ end
                     end
                 elseif btype_hi == LP.BC_CONDUCTING
                     for c in 1:3
-                        sgn = (c == d) ? -1.0 : 1.0
+                        sgn = (c == d) ? -one(FT) : one(FT)
                         arr[i, j, k, c] = sgn * arr[i_mir, j_mir, k_mir, c]
                     end
                 elseif btype_hi == LP.BC_FIXED || btype_hi == LP.BC_INFLOW
@@ -1083,9 +1089,9 @@ end
 end
 
 @kernel function _apply_body_B_bc_kernel!(
-        d_mf, d_cs, @Const(b_body::NTuple{3, Float64}),
+        d_mf, d_cs, @Const(b_body::NTuple{3, FT}),
         @Const(mx::Int), @Const(my::Int), @Const(mz::Int), @Const(nf::Int),
-    )
+    ) where {FT <: AbstractFloat}
     lin = @index(Global, Linear)
     if lin <= mx * my * mz * nf
         tx0, ty0, tz0, fab_idx = _decode_4d(lin, mx, my, mz)
@@ -1127,8 +1133,8 @@ function LP._gpu_apply_center_B_bc!(
                     _launch_3d!(
                         _center_B_outer_axis_kernel!, backend, fx, fy, fz, d_mf.n_fabs,
                         d_mf, d, dlo[d], dhi[d], bc.lo[d], bc.hi[d],
-                        bc.fixed_B_lo[d], bc.fixed_B_hi[d],
-                        bc.wave_amp, bc.wave_freq, bc.wave_pol, time,
+                        _FT.(bc.fixed_B_lo[d]), _FT.(bc.fixed_B_hi[d]),
+                        _FT.(bc.wave_amp), _FT(bc.wave_freq), bc.wave_pol, _FT(time),
                         fx, fy, fz, d_mf.n_fabs,
                     )
                 end
@@ -1152,7 +1158,7 @@ function LP._gpu_apply_center_B_bc!(
             mx = Int(d_mf.max_valid_dims[1]); my = Int(d_mf.max_valid_dims[2]); mz = Int(d_mf.max_valid_dims[3])
             _launch_3d!(
                 _apply_body_B_bc_kernel!, backend, mx, my, mz, d_mf.n_fabs,
-                d_mf, d_cs, bc.B_body, mx, my, mz, d_mf.n_fabs,
+                d_mf, d_cs, _FT.(bc.B_body), mx, my, mz, d_mf.n_fabs,
             )
             AMReX.fill_boundary!(center_B, geom)
         end
@@ -1165,9 +1171,9 @@ end
 @kernel function _node_B_outer_axis_kernel!(
         d_mf, @Const(d::Int), @Const(dlo_d::Int), @Const(dhi_d::Int),
         @Const(btype_lo::LP.FieldBCType), @Const(btype_hi::LP.FieldBCType),
-        @Const(fixed_lo::NTuple{3, Float64}), @Const(fixed_hi::NTuple{3, Float64}),
+        @Const(fixed_lo::NTuple{3, FT}), @Const(fixed_hi::NTuple{3, FT}),
         @Const(fx::Int), @Const(fy::Int), @Const(fz::Int), @Const(nf::Int),
-    )
+    ) where {FT <: AbstractFloat}
     lin = @index(Global, Linear)
     if lin <= fx * fy * fz * nf
         tx0, ty0, tz0, fab_idx = _decode_4d(lin, fx, fy, fz)
@@ -1190,10 +1196,10 @@ end
                     end
                 elseif btype_lo == LP.BC_CONDUCTING
                     if coord_d == dlo_d
-                        arr[i, j, k, d] = 0.0
+                        arr[i, j, k, d] = zero(FT)
                     else
                         for c in 1:3
-                            arr[i, j, k, c] = (c == d) ? 0.0 : arr[i_in, j_in, k_in, c]
+                            arr[i, j, k, c] = (c == d) ? zero(FT) : arr[i_in, j_in, k_in, c]
                         end
                     end
                 elseif btype_lo == LP.BC_FIXED || btype_lo == LP.BC_INFLOW
@@ -1212,10 +1218,10 @@ end
                     end
                 elseif btype_hi == LP.BC_CONDUCTING
                     if coord_d == dhi_d
-                        arr[i, j, k, d] = 0.0
+                        arr[i, j, k, d] = zero(FT)
                     else
                         for c in 1:3
-                            arr[i, j, k, c] = (c == d) ? 0.0 : arr[i_in, j_in, k_in, c]
+                            arr[i, j, k, c] = (c == d) ? zero(FT) : arr[i_in, j_in, k_in, c]
                         end
                     end
                 elseif btype_hi == LP.BC_FIXED || btype_hi == LP.BC_INFLOW
@@ -1230,9 +1236,9 @@ end
 
 @kernel function _project_conducting_body_B_kernel!(
         d_nb, d_ns, d_b0, @Const(has_b0::Bool),
-        @Const(plo::NTuple{3, Float64}), @Const(dx::NTuple{3, Float64}), @Const(bc0::NTuple{3, Float64}),
+        @Const(plo::NTuple{3, FT}), @Const(dx::NTuple{3, FT}), @Const(bc0::NTuple{3, FT}),
         @Const(is_fake_2d::Bool), @Const(mx::Int), @Const(my::Int), @Const(mz::Int), @Const(nf::Int),
-    )
+    ) where {FT <: AbstractFloat}
     lin = @index(Global, Linear)
     if lin <= mx * my * mz * nf
         tx0, ty0, tz0, fab_idx = _decode_4d(lin, mx, my, mz)
@@ -1246,11 +1252,11 @@ end
             if Bit.is_body(st) && !Bit.is_body_interior(st)
                 nx = plo[1] + i * dx[1] - bc0[1]
                 ny = plo[2] + j * dx[2] - bc0[2]
-                nz = is_fake_2d ? 0.0 : (plo[3] + k * dx[3] - bc0[3])
+                nz = is_fake_2d ? zero(FT) : (plo[3] + k * dx[3] - bc0[3])
                 r = sqrt(nx * nx + ny * ny + nz * nz)
-                if r > 0.0
+                if r > zero(FT)
                     nx /= r; ny /= r; nz /= r
-                    b0x = 0.0; b0y = 0.0; b0z = 0.0
+                    b0x = zero(FT); b0y = zero(FT); b0z = zero(FT)
                     @inbounds if has_b0
                         a0 = d_b0[fab_idx].arr
                         b0x = a0[i, j, k, 1]
@@ -1285,7 +1291,7 @@ function LP._gpu_project_conducting_body_B!(grid::LP.PICGrid, lev::Int, node_B, 
         mx = Int(d_nb.max_valid_dims[1]); my = Int(d_nb.max_valid_dims[2]); mz = Int(d_nb.max_valid_dims[3])
         _launch_3d!(
             _project_conducting_body_B_kernel!, backend, mx, my, mz, d_nb.n_fabs,
-            d_nb, d_ns, d_b0, has_b0, plo, dx, bc0, grid.is_fake_2d, mx, my, mz, d_nb.n_fabs,
+            d_nb, d_ns, d_b0, has_b0, _FT.(plo), _FT.(dx), _FT.(bc0), grid.is_fake_2d, mx, my, mz, d_nb.n_fabs,
         )
         AMReX.fill_boundary!(node_B, LP.geometry(grid, lev))
     end
@@ -1314,7 +1320,7 @@ function LP._gpu_apply_node_B_bc_core!(
                 _launch_3d!(
                     _node_B_outer_axis_kernel!, backend, fx, fy, fz, d_mf.n_fabs,
                     d_mf, d, dlo[d], dhi[d], bc.lo[d], bc.hi[d],
-                    bc.fixed_B_lo[d], bc.fixed_B_hi[d], fx, fy, fz, d_mf.n_fabs,
+                    _FT.(bc.fixed_B_lo[d]), _FT.(bc.fixed_B_hi[d]), fx, fy, fz, d_mf.n_fabs,
                 )
             end
         elseif lev > 0 && clamp_lev_boundary
@@ -1338,9 +1344,9 @@ end
 @kernel function _node_E_outer_axis_kernel!(
         d_mf, @Const(d::Int), @Const(dlo_d::Int), @Const(dhi_d::Int),
         @Const(btype_lo::LP.FieldBCType), @Const(btype_hi::LP.FieldBCType),
-        @Const(fixed_lo::NTuple{3, Float64}), @Const(fixed_hi::NTuple{3, Float64}),
+        @Const(fixed_lo::NTuple{3, FT}), @Const(fixed_hi::NTuple{3, FT}),
         @Const(fx::Int), @Const(fy::Int), @Const(fz::Int), @Const(nf::Int),
-    )
+    ) where {FT <: AbstractFloat}
     lin = @index(Global, Linear)
     if lin <= fx * fy * fz * nf
         tx0, ty0, tz0, fab_idx = _decode_4d(lin, fx, fy, fz)
@@ -1363,7 +1369,7 @@ end
                 elseif btype_lo == LP.BC_CONDUCTING
                     for c in 1:3
                         if c != d
-                            arr[i, j, k, c] = 0.0
+                            arr[i, j, k, c] = zero(FT)
                         elseif coord_d < dlo_d
                             arr[i, j, k, c] = arr[i_edge, j_edge, k_edge, c]
                         end
@@ -1384,7 +1390,7 @@ end
                 elseif btype_hi == LP.BC_CONDUCTING
                     for c in 1:3
                         if c != d
-                            arr[i, j, k, c] = 0.0
+                            arr[i, j, k, c] = zero(FT)
                         elseif coord_d > dhi_d
                             arr[i, j, k, c] = arr[i_edge, j_edge, k_edge, c]
                         end
@@ -1411,10 +1417,11 @@ end
             i = Int(em.valid_lo[1]) + tx0
             j = Int(em.valid_lo[2]) + ty0
             k = Int(em.valid_lo[3]) + tz0
+            z0 = zero(eltype(em.arr))
             @inbounds if Bit.is_body(ens.arr[i, j, k, 1])
-                em.arr[i, j, k, 1] = 0.0
-                em.arr[i, j, k, 2] = 0.0
-                em.arr[i, j, k, 3] = 0.0
+                em.arr[i, j, k, 1] = z0
+                em.arr[i, j, k, 2] = z0
+                em.arr[i, j, k, 3] = z0
             end
         end
     end
@@ -1443,7 +1450,7 @@ function LP._gpu_apply_node_E_bc!(
                     _launch_3d!(
                         _node_E_outer_axis_kernel!, backend, fx, fy, fz, d_mf.n_fabs,
                         d_mf, d, dlo[d], dhi[d], bc.lo[d], bc.hi[d],
-                        bc.fixed_E_lo[d], bc.fixed_E_hi[d], fx, fy, fz, d_mf.n_fabs,
+                        _FT.(bc.fixed_E_lo[d]), _FT.(bc.fixed_E_hi[d]), fx, fy, fz, d_mf.n_fabs,
                     )
                 end
             else
@@ -1615,12 +1622,12 @@ function LP._gpu_fold_wall_ghost_nodes!(
 end
 
 @kernel function _absorb_layer_kernel!(
-        d_mf, @Const(off::Float64), @Const(ref_val::NTuple{3, Float64}),
-        @Const(plo::NTuple{3, Float64}), @Const(phi::NTuple{3, Float64}), @Const(dx::NTuple{3, Float64}),
+        d_mf, @Const(off::FT), @Const(ref_val::NTuple{3, FT}),
+        @Const(plo::NTuple{3, FT}), @Const(phi::NTuple{3, FT}), @Const(dx::NTuple{3, FT}),
         @Const(bc::LP.FieldBCConfig), @Const(cfg::LP.AbsorbLayerConfig),
-        @Const(dt::Float64), @Const(is_fake_2d::Bool),
+        @Const(dt::FT), @Const(is_fake_2d::Bool),
         @Const(mx::Int), @Const(my::Int), @Const(mz::Int), @Const(nf::Int),
-    )
+    ) where {FT <: AbstractFloat}
     lin = @index(Global, Linear)
     if lin <= mx * my * mz * nf
         tx0, ty0, tz0, fab_idx = _decode_4d(lin, mx, my, mz)
@@ -1629,9 +1636,9 @@ end
             i = Int(em.valid_lo[1]) + tx0
             j = Int(em.valid_lo[2]) + ty0
             k = Int(em.valid_lo[3]) + tz0
-            pos = (plo[1] + (i + off) * dx[1], plo[2] + (j + off) * dx[2], is_fake_2d ? 0.0 : plo[3] + (k + off) * dx[3])
+            pos = (plo[1] + (i + off) * dx[1], plo[2] + (j + off) * dx[2], is_fake_2d ? zero(FT) : plo[3] + (k + off) * dx[3])
             sig = LP._absorb_sigma(pos, plo, phi, bc, cfg, is_fake_2d)
-            if sig > 0.0
+            if sig > zero(FT)
                 fac = exp(-sig * dt)
                 arr = em.arr
                 @inbounds begin
@@ -1660,24 +1667,24 @@ function LP._gpu_apply_absorbing_layer!(
         mx = Int(d_b.max_valid_dims[1]); my = Int(d_b.max_valid_dims[2]); mz = Int(d_b.max_valid_dims[3])
         _launch_3d!(
             _absorb_layer_kernel!, backend, mx, my, mz, d_b.n_fabs,
-            d_b, 0.5, cfg.B_ref, plo, phi, dx, bc, cfg, dt, is_fake_2d, mx, my, mz, d_b.n_fabs,
+            d_b, _FT(0.5), _FT.(cfg.B_ref), _FT.(plo), _FT.(phi), _FT.(dx), bc, cfg, _FT(dt), is_fake_2d, mx, my, mz, d_b.n_fabs,
         )
         mxe = Int(d_e.max_valid_dims[1]); mye = Int(d_e.max_valid_dims[2]); mze = Int(d_e.max_valid_dims[3])
         _launch_3d!(
             _absorb_layer_kernel!, backend, mxe, mye, mze, d_e.n_fabs,
-            d_e, 0.0, cfg.E_ref, plo, phi, dx, bc, cfg, dt, is_fake_2d, mxe, mye, mze, d_e.n_fabs,
+            d_e, zero(_FT), _FT.(cfg.E_ref), _FT.(plo), _FT.(phi), _FT.(dx), bc, cfg, _FT(dt), is_fake_2d, mxe, mye, mze, d_e.n_fabs,
         )
     end
     return nothing
 end
 
 @kernel function _silver_muller_old_face_kernel!(
-        d_e, d_b, d_eo, @Const(d::Int), @Const(s::Float64),
+        d_e, d_b, d_eo, @Const(d::Int), @Const(s::FT),
         @Const(idx_f::Int), @Const(icell::Int),
         @Const(drx::UnitRange{Int}), @Const(dry::UnitRange{Int}), @Const(drz::UnitRange{Int}),
-        @Const(c_old::Float64), @Const(c_b::Float64), @Const(is_fake_2d::Bool),
+        @Const(c_old::FT), @Const(c_b::FT), @Const(is_fake_2d::Bool),
         @Const(mx::Int), @Const(my::Int), @Const(mz::Int), @Const(nf::Int),
-    )
+    ) where {FT <: AbstractFloat}
     lin = @index(Global, Linear)
     if lin <= mx * my * mz * nf
         tx0, ty0, tz0, fab_idx = _decode_4d(lin, mx, my, mz)
@@ -1727,7 +1734,7 @@ function LP._gpu_apply_silver_muller_bc_old!(
                 idx_f = dlo[d]
                 _launch_3d!(
                     _silver_muller_old_face_kernel!, backend, mx, my, mz, d_e.n_fabs,
-                    d_e, d_b, d_eo, d, -1.0, idx_f, idx_f, drx, dry, drz, c_old, c_b, is_fake_2d,
+                    d_e, d_b, d_eo, d, -one(_FT), idx_f, idx_f, drx, dry, drz, _FT(c_old), _FT(c_b), is_fake_2d,
                     mx, my, mz, d_e.n_fabs,
                 )
             end
@@ -1736,7 +1743,7 @@ function LP._gpu_apply_silver_muller_bc_old!(
                 icell = last((d == 1 ? drx : (d == 2 ? dry : drz)))
                 _launch_3d!(
                     _silver_muller_old_face_kernel!, backend, mx, my, mz, d_e.n_fabs,
-                    d_e, d_b, d_eo, d, 1.0, idx_f, icell, drx, dry, drz, c_old, c_b, is_fake_2d,
+                    d_e, d_b, d_eo, d, one(_FT), idx_f, icell, drx, dry, drz, _FT(c_old), _FT(c_b), is_fake_2d,
                     mx, my, mz, d_e.n_fabs,
                 )
             end
@@ -1747,12 +1754,12 @@ function LP._gpu_apply_silver_muller_bc_old!(
 end
 
 @kernel function _silver_muller_rhs_face_kernel!(
-        d_e, d_b, d_cb, d_j, @Const(d::Int), @Const(s::Float64),
+        d_e, d_b, d_cb, d_j, @Const(d::Int), @Const(s::FT),
         @Const(idx_f::Int), @Const(icell::Int),
         @Const(drx::UnitRange{Int}), @Const(dry::UnitRange{Int}), @Const(drz::UnitRange{Int}),
-        @Const(dt::Float64), @Const(four_pi_dt::Float64), @Const(c_old::Float64), @Const(c_b::Float64),
+        @Const(dt::FT), @Const(four_pi_dt::FT), @Const(c_old::FT), @Const(c_b::FT),
         @Const(is_fake_2d::Bool), @Const(mx::Int), @Const(my::Int), @Const(mz::Int), @Const(nf::Int),
-    )
+    ) where {FT <: AbstractFloat}
     lin = @index(Global, Linear)
     if lin <= mx * my * mz * nf
         tx0, ty0, tz0, fab_idx = _decode_4d(lin, mx, my, mz)
@@ -1809,8 +1816,8 @@ function LP._gpu_apply_silver_muller_bc_rhs!(
                 idx_f = dlo[d]
                 _launch_3d!(
                     _silver_muller_rhs_face_kernel!, backend, mx, my, mz, d_e.n_fabs,
-                    d_e, d_b, d_cb, d_j, d, -1.0, idx_f, idx_f, drx, dry, drz,
-                    dt, four_pi_dt, c_old, c_b, is_fake_2d, mx, my, mz, d_e.n_fabs,
+                    d_e, d_b, d_cb, d_j, d, -one(_FT), idx_f, idx_f, drx, dry, drz,
+                    _FT(dt), _FT(four_pi_dt), _FT(c_old), _FT(c_b), is_fake_2d, mx, my, mz, d_e.n_fabs,
                 )
             end
             if bc.hi[d] == LP.BC_SILVER_MULLER
@@ -1818,8 +1825,8 @@ function LP._gpu_apply_silver_muller_bc_rhs!(
                 icell = last((d == 1 ? drx : (d == 2 ? dry : drz)))
                 _launch_3d!(
                     _silver_muller_rhs_face_kernel!, backend, mx, my, mz, d_e.n_fabs,
-                    d_e, d_b, d_cb, d_j, d, 1.0, idx_f, icell, drx, dry, drz,
-                    dt, four_pi_dt, c_old, c_b, is_fake_2d, mx, my, mz, d_e.n_fabs,
+                    d_e, d_b, d_cb, d_j, d, one(_FT), idx_f, icell, drx, dry, drz,
+                    _FT(dt), _FT(four_pi_dt), _FT(c_old), _FT(c_b), is_fake_2d, mx, my, mz, d_e.n_fabs,
                 )
             end
         end
@@ -1830,12 +1837,12 @@ end
 
 @kernel function _cpml_curl_E_kernel!(
         d_n, d_c, d_p,
-        @Const(plo::NTuple{3, Float64}), @Const(phi::NTuple{3, Float64}),
-        @Const(lev_plo::NTuple{3, Float64}), @Const(dx_lev::NTuple{3, Float64}),
-        @Const(idx::Float64), @Const(idy::Float64), @Const(idz::Float64),
-        @Const(cfg::LP.CPMLConfig), @Const(dt::Float64), @Const(is_fake_2d::Bool),
+        @Const(plo::NTuple{3, FT}), @Const(phi::NTuple{3, FT}),
+        @Const(lev_plo::NTuple{3, FT}), @Const(dx_lev::NTuple{3, FT}),
+        @Const(idx::FT), @Const(idy::FT), @Const(idz::FT),
+        @Const(cfg::LP.CPMLConfig), @Const(dt::FT), @Const(is_fake_2d::Bool),
         @Const(mx::Int), @Const(my::Int), @Const(mz::Int), @Const(nf::Int),
-    )
+    ) where {FT <: AbstractFloat}
     lin = @index(Global, Linear)
     if lin <= mx * my * mz * nf
         tx0, ty0, tz0, fab_idx = _decode_4d(lin, mx, my, mz)
@@ -1847,35 +1854,38 @@ end
             n_arr = @inbounds d_n[fab_idx].arr
             p_arr = @inbounds d_p[fab_idx].arr
             c_arr = ec.arr
-            xc = lev_plo[1] + (i + 0.5) * dx_lev[1]
-            yc = lev_plo[2] + (j + 0.5) * dx_lev[2]
+            half = FT(0.5)
+            qtr = FT(0.25)
+            one_t = one(FT)
+            xc = lev_plo[1] + (i + half) * dx_lev[1]
+            yc = lev_plo[2] + (j + half) * dx_lev[2]
             ikx, bx, cx_m = LP._cpml_axis_coeffs(xc, plo[1], phi[1], dx_lev[1], cfg.n_cells_lo[1], cfg.n_cells_hi[1], cfg, dt)
             iky, by, cy_m = LP._cpml_axis_coeffs(yc, plo[2], phi[2], dx_lev[2], cfg.n_cells_lo[2], cfg.n_cells_hi[2], cfg, dt)
             @inbounds if is_fake_2d
-                cx = 0.5 * idx; cy = 0.5 * idy
-                if bx != 1.0 || ikx != 1.0
+                cx = half * idx; cy = half * idy
+                if bx != one_t || ikx != one_t
                     dEy_dx = cx * (n_arr[i + 1, j, 0, 2] + n_arr[i + 1, j + 1, 0, 2] - n_arr[i, j, 0, 2] - n_arr[i, j + 1, 0, 2])
                     dEz_dx = cx * (n_arr[i + 1, j, 0, 3] + n_arr[i + 1, j + 1, 0, 3] - n_arr[i, j, 0, 3] - n_arr[i, j + 1, 0, 3])
                     p3 = bx * p_arr[i, j, k, 3] + cx_m * dEy_dx
                     p5 = bx * p_arr[i, j, k, 5] + cx_m * dEz_dx
                     p_arr[i, j, k, 3] = p3; p_arr[i, j, k, 5] = p5
-                    c_arr[i, j, k, 2] -= (ikx - 1.0) * dEz_dx + p5
-                    c_arr[i, j, k, 3] += (ikx - 1.0) * dEy_dx + p3
+                    c_arr[i, j, k, 2] -= (ikx - one_t) * dEz_dx + p5
+                    c_arr[i, j, k, 3] += (ikx - one_t) * dEy_dx + p3
                 end
-                if by != 1.0 || iky != 1.0
+                if by != one_t || iky != one_t
                     dEx_dy = cy * (n_arr[i, j + 1, 0, 1] + n_arr[i + 1, j + 1, 0, 1] - n_arr[i, j, 0, 1] - n_arr[i + 1, j, 0, 1])
                     dEz_dy = cy * (n_arr[i, j + 1, 0, 3] + n_arr[i + 1, j + 1, 0, 3] - n_arr[i, j, 0, 3] - n_arr[i + 1, j, 0, 3])
                     p1 = by * p_arr[i, j, k, 1] + cy_m * dEx_dy
                     p6 = by * p_arr[i, j, k, 6] + cy_m * dEz_dy
                     p_arr[i, j, k, 1] = p1; p_arr[i, j, k, 6] = p6
-                    c_arr[i, j, k, 1] += (iky - 1.0) * dEz_dy + p6
-                    c_arr[i, j, k, 3] -= (iky - 1.0) * dEx_dy + p1
+                    c_arr[i, j, k, 1] += (iky - one_t) * dEz_dy + p6
+                    c_arr[i, j, k, 3] -= (iky - one_t) * dEx_dy + p1
                 end
             else
-                zc = lev_plo[3] + (k + 0.5) * dx_lev[3]
+                zc = lev_plo[3] + (k + half) * dx_lev[3]
                 ikz, bz, cz_m = LP._cpml_axis_coeffs(zc, plo[3], phi[3], dx_lev[3], cfg.n_cells_lo[3], cfg.n_cells_hi[3], cfg, dt)
-                cx = 0.25 * idx; cy = 0.25 * idy; cz = 0.25 * idz
-                if bx != 1.0 || ikx != 1.0
+                cx = qtr * idx; cy = qtr * idy; cz = qtr * idz
+                if bx != one_t || ikx != one_t
                     dEy_dx = cx * ((n_arr[i + 1, j, k, 2] + n_arr[i + 1, j + 1, k, 2] + n_arr[i + 1, j, k + 1, 2] + n_arr[i + 1, j + 1, k + 1, 2]) -
                                    (n_arr[i, j, k, 2] + n_arr[i, j + 1, k, 2] + n_arr[i, j, k + 1, 2] + n_arr[i, j + 1, k + 1, 2]))
                     dEz_dx = cx * ((n_arr[i + 1, j, k, 3] + n_arr[i + 1, j + 1, k, 3] + n_arr[i + 1, j, k + 1, 3] + n_arr[i + 1, j + 1, k + 1, 3]) -
@@ -1883,10 +1893,10 @@ end
                     p3 = bx * p_arr[i, j, k, 3] + cx_m * dEy_dx
                     p5 = bx * p_arr[i, j, k, 5] + cx_m * dEz_dx
                     p_arr[i, j, k, 3] = p3; p_arr[i, j, k, 5] = p5
-                    c_arr[i, j, k, 2] -= (ikx - 1.0) * dEz_dx + p5
-                    c_arr[i, j, k, 3] += (ikx - 1.0) * dEy_dx + p3
+                    c_arr[i, j, k, 2] -= (ikx - one_t) * dEz_dx + p5
+                    c_arr[i, j, k, 3] += (ikx - one_t) * dEy_dx + p3
                 end
-                if by != 1.0 || iky != 1.0
+                if by != one_t || iky != one_t
                     dEx_dy = cy * ((n_arr[i, j + 1, k, 1] + n_arr[i + 1, j + 1, k, 1] + n_arr[i, j + 1, k + 1, 1] + n_arr[i + 1, j + 1, k + 1, 1]) -
                                    (n_arr[i, j, k, 1] + n_arr[i + 1, j, k, 1] + n_arr[i, j, k + 1, 1] + n_arr[i + 1, j, k + 1, 1]))
                     dEz_dy = cy * ((n_arr[i, j + 1, k, 3] + n_arr[i + 1, j + 1, k, 3] + n_arr[i, j + 1, k + 1, 3] + n_arr[i + 1, j + 1, k + 1, 3]) -
@@ -1894,10 +1904,10 @@ end
                     p1 = by * p_arr[i, j, k, 1] + cy_m * dEx_dy
                     p6 = by * p_arr[i, j, k, 6] + cy_m * dEz_dy
                     p_arr[i, j, k, 1] = p1; p_arr[i, j, k, 6] = p6
-                    c_arr[i, j, k, 1] += (iky - 1.0) * dEz_dy + p6
-                    c_arr[i, j, k, 3] -= (iky - 1.0) * dEx_dy + p1
+                    c_arr[i, j, k, 1] += (iky - one_t) * dEz_dy + p6
+                    c_arr[i, j, k, 3] -= (iky - one_t) * dEx_dy + p1
                 end
-                if bz != 1.0 || ikz != 1.0
+                if bz != one_t || ikz != one_t
                     dEx_dz = cz * ((n_arr[i, j, k + 1, 1] + n_arr[i + 1, j, k + 1, 1] + n_arr[i, j + 1, k + 1, 1] + n_arr[i + 1, j + 1, k + 1, 1]) -
                                    (n_arr[i, j, k, 1] + n_arr[i + 1, j, k, 1] + n_arr[i, j + 1, k, 1] + n_arr[i + 1, j + 1, k, 1]))
                     dEy_dz = cz * ((n_arr[i, j, k + 1, 2] + n_arr[i + 1, j, k + 1, 2] + n_arr[i, j + 1, k + 1, 2] + n_arr[i + 1, j + 1, k + 1, 2]) -
@@ -1905,8 +1915,8 @@ end
                     p2 = bz * p_arr[i, j, k, 2] + cz_m * dEx_dz
                     p4 = bz * p_arr[i, j, k, 4] + cz_m * dEy_dz
                     p_arr[i, j, k, 2] = p2; p_arr[i, j, k, 4] = p4
-                    c_arr[i, j, k, 1] -= (ikz - 1.0) * dEy_dz + p4
-                    c_arr[i, j, k, 2] += (ikz - 1.0) * dEx_dz + p2
+                    c_arr[i, j, k, 1] -= (ikz - one_t) * dEy_dz + p4
+                    c_arr[i, j, k, 2] += (ikz - one_t) * dEx_dz + p2
                 end
             end
         end
@@ -1929,7 +1939,8 @@ function LP._gpu_apply_cpml_curl_E!(
         mx = Int(d_c.max_valid_dims[1]); my = Int(d_c.max_valid_dims[2]); mz = Int(d_c.max_valid_dims[3])
         _launch_3d!(
             _cpml_curl_E_kernel!, backend, mx, my, mz, d_c.n_fabs,
-            d_n, d_c, d_p, plo, phi, lev_plo, dx_lev, idx, idy, idz, cfg, dt, grid.is_fake_2d,
+            d_n, d_c, d_p, _FT.(plo), _FT.(phi), _FT.(lev_plo), _FT.(dx_lev),
+            _FT(idx), _FT(idy), _FT(idz), cfg, _FT(dt), grid.is_fake_2d,
             mx, my, mz, d_c.n_fabs,
         )
     end
@@ -1938,12 +1949,12 @@ end
 
 @kernel function _cpml_curl_B_kernel!(
         d_b, d_n, d_p,
-        @Const(plo::NTuple{3, Float64}), @Const(phi::NTuple{3, Float64}),
-        @Const(lev_plo::NTuple{3, Float64}), @Const(dx_lev::NTuple{3, Float64}),
-        @Const(idx::Float64), @Const(idy::Float64), @Const(idz::Float64),
-        @Const(cfg::LP.CPMLConfig), @Const(dt::Float64), @Const(is_fake_2d::Bool),
+        @Const(plo::NTuple{3, FT}), @Const(phi::NTuple{3, FT}),
+        @Const(lev_plo::NTuple{3, FT}), @Const(dx_lev::NTuple{3, FT}),
+        @Const(idx::FT), @Const(idy::FT), @Const(idz::FT),
+        @Const(cfg::LP.CPMLConfig), @Const(dt::FT), @Const(is_fake_2d::Bool),
         @Const(mx::Int), @Const(my::Int), @Const(mz::Int), @Const(nf::Int),
-    )
+    ) where {FT <: AbstractFloat}
     lin = @index(Global, Linear)
     if lin <= mx * my * mz * nf
         tx0, ty0, tz0, fab_idx = _decode_4d(lin, mx, my, mz)
@@ -1955,35 +1966,38 @@ end
             b_arr = @inbounds d_b[fab_idx].arr
             p_arr = @inbounds d_p[fab_idx].arr
             n_arr = en.arr
+            half = FT(0.5)
+            qtr = FT(0.25)
+            one_t = one(FT)
             xn = lev_plo[1] + i * dx_lev[1]
             yn = lev_plo[2] + j * dx_lev[2]
             ikx, bx, cx_m = LP._cpml_axis_coeffs(xn, plo[1], phi[1], dx_lev[1], cfg.n_cells_lo[1], cfg.n_cells_hi[1], cfg, dt)
             iky, by, cy_m = LP._cpml_axis_coeffs(yn, plo[2], phi[2], dx_lev[2], cfg.n_cells_lo[2], cfg.n_cells_hi[2], cfg, dt)
             @inbounds if is_fake_2d
-                cx = 0.5 * idx; cy = 0.5 * idy
-                if bx != 1.0 || ikx != 1.0
+                cx = half * idx; cy = half * idy
+                if bx != one_t || ikx != one_t
                     dBy_dx = cx * (b_arr[i, j, 0, 2] + b_arr[i, j - 1, 0, 2] - b_arr[i - 1, j, 0, 2] - b_arr[i - 1, j - 1, 0, 2])
                     dBz_dx = cx * (b_arr[i, j, 0, 3] + b_arr[i, j - 1, 0, 3] - b_arr[i - 1, j, 0, 3] - b_arr[i - 1, j - 1, 0, 3])
                     p3 = bx * p_arr[i, j, k, 3] + cx_m * dBy_dx
                     p5 = bx * p_arr[i, j, k, 5] + cx_m * dBz_dx
                     p_arr[i, j, k, 3] = p3; p_arr[i, j, k, 5] = p5
-                    n_arr[i, j, k, 2] -= (ikx - 1.0) * dBz_dx + p5
-                    n_arr[i, j, k, 3] += (ikx - 1.0) * dBy_dx + p3
+                    n_arr[i, j, k, 2] -= (ikx - one_t) * dBz_dx + p5
+                    n_arr[i, j, k, 3] += (ikx - one_t) * dBy_dx + p3
                 end
-                if by != 1.0 || iky != 1.0
+                if by != one_t || iky != one_t
                     dBx_dy = cy * (b_arr[i, j, 0, 1] + b_arr[i - 1, j, 0, 1] - b_arr[i, j - 1, 0, 1] - b_arr[i - 1, j - 1, 0, 1])
                     dBz_dy = cy * (b_arr[i, j, 0, 3] + b_arr[i - 1, j, 0, 3] - b_arr[i, j - 1, 0, 3] - b_arr[i - 1, j - 1, 0, 3])
                     p1 = by * p_arr[i, j, k, 1] + cy_m * dBx_dy
                     p6 = by * p_arr[i, j, k, 6] + cy_m * dBz_dy
                     p_arr[i, j, k, 1] = p1; p_arr[i, j, k, 6] = p6
-                    n_arr[i, j, k, 1] += (iky - 1.0) * dBz_dy + p6
-                    n_arr[i, j, k, 3] -= (iky - 1.0) * dBx_dy + p1
+                    n_arr[i, j, k, 1] += (iky - one_t) * dBz_dy + p6
+                    n_arr[i, j, k, 3] -= (iky - one_t) * dBx_dy + p1
                 end
             else
                 zn = lev_plo[3] + k * dx_lev[3]
                 ikz, bz, cz_m = LP._cpml_axis_coeffs(zn, plo[3], phi[3], dx_lev[3], cfg.n_cells_lo[3], cfg.n_cells_hi[3], cfg, dt)
-                cx = 0.25 * idx; cy = 0.25 * idy; cz = 0.25 * idz
-                if bx != 1.0 || ikx != 1.0
+                cx = qtr * idx; cy = qtr * idy; cz = qtr * idz
+                if bx != one_t || ikx != one_t
                     dBy_dx = cx * ((b_arr[i, j, k, 2] + b_arr[i, j - 1, k, 2] + b_arr[i, j, k - 1, 2] + b_arr[i, j - 1, k - 1, 2]) -
                                    (b_arr[i - 1, j, k, 2] + b_arr[i - 1, j - 1, k, 2] + b_arr[i - 1, j, k - 1, 2] + b_arr[i - 1, j - 1, k - 1, 2]))
                     dBz_dx = cx * ((b_arr[i, j, k, 3] + b_arr[i, j - 1, k, 3] + b_arr[i, j, k - 1, 3] + b_arr[i, j - 1, k - 1, 3]) -
@@ -1991,10 +2005,10 @@ end
                     p3 = bx * p_arr[i, j, k, 3] + cx_m * dBy_dx
                     p5 = bx * p_arr[i, j, k, 5] + cx_m * dBz_dx
                     p_arr[i, j, k, 3] = p3; p_arr[i, j, k, 5] = p5
-                    n_arr[i, j, k, 2] -= (ikx - 1.0) * dBz_dx + p5
-                    n_arr[i, j, k, 3] += (ikx - 1.0) * dBy_dx + p3
+                    n_arr[i, j, k, 2] -= (ikx - one_t) * dBz_dx + p5
+                    n_arr[i, j, k, 3] += (ikx - one_t) * dBy_dx + p3
                 end
-                if by != 1.0 || iky != 1.0
+                if by != one_t || iky != one_t
                     dBx_dy = cy * ((b_arr[i, j, k, 1] + b_arr[i - 1, j, k, 1] + b_arr[i, j, k - 1, 1] + b_arr[i - 1, j, k - 1, 1]) -
                                    (b_arr[i, j - 1, k, 1] + b_arr[i - 1, j - 1, k, 1] + b_arr[i, j - 1, k - 1, 1] + b_arr[i - 1, j - 1, k - 1, 1]))
                     dBz_dy = cy * ((b_arr[i, j, k, 3] + b_arr[i - 1, j, k, 3] + b_arr[i, j, k - 1, 3] + b_arr[i - 1, j, k - 1, 3]) -
@@ -2002,10 +2016,10 @@ end
                     p1 = by * p_arr[i, j, k, 1] + cy_m * dBx_dy
                     p6 = by * p_arr[i, j, k, 6] + cy_m * dBz_dy
                     p_arr[i, j, k, 1] = p1; p_arr[i, j, k, 6] = p6
-                    n_arr[i, j, k, 1] += (iky - 1.0) * dBz_dy + p6
-                    n_arr[i, j, k, 3] -= (iky - 1.0) * dBx_dy + p1
+                    n_arr[i, j, k, 1] += (iky - one_t) * dBz_dy + p6
+                    n_arr[i, j, k, 3] -= (iky - one_t) * dBx_dy + p1
                 end
-                if bz != 1.0 || ikz != 1.0
+                if bz != one_t || ikz != one_t
                     dBx_dz = cz * ((b_arr[i, j, k, 1] + b_arr[i - 1, j, k, 1] + b_arr[i, j - 1, k, 1] + b_arr[i - 1, j - 1, k, 1]) -
                                    (b_arr[i, j, k - 1, 1] + b_arr[i - 1, j, k - 1, 1] + b_arr[i, j - 1, k - 1, 1] + b_arr[i - 1, j - 1, k - 1, 1]))
                     dBy_dz = cz * ((b_arr[i, j, k, 2] + b_arr[i - 1, j, k, 2] + b_arr[i, j - 1, k, 2] + b_arr[i - 1, j - 1, k, 2]) -
@@ -2013,8 +2027,8 @@ end
                     p2 = bz * p_arr[i, j, k, 2] + cz_m * dBx_dz
                     p4 = bz * p_arr[i, j, k, 4] + cz_m * dBy_dz
                     p_arr[i, j, k, 2] = p2; p_arr[i, j, k, 4] = p4
-                    n_arr[i, j, k, 1] -= (ikz - 1.0) * dBy_dz + p4
-                    n_arr[i, j, k, 2] += (ikz - 1.0) * dBx_dz + p2
+                    n_arr[i, j, k, 1] -= (ikz - one_t) * dBy_dz + p4
+                    n_arr[i, j, k, 2] += (ikz - one_t) * dBx_dz + p2
                 end
             end
         end
@@ -2037,7 +2051,8 @@ function LP._gpu_apply_cpml_curl_B!(
         mx = Int(d_n.max_valid_dims[1]); my = Int(d_n.max_valid_dims[2]); mz = Int(d_n.max_valid_dims[3])
         _launch_3d!(
             _cpml_curl_B_kernel!, backend, mx, my, mz, d_n.n_fabs,
-            d_b, d_n, d_p, plo, phi, lev_plo, dx_lev, idx, idy, idz, cfg, dt, grid.is_fake_2d,
+            d_b, d_n, d_p, _FT.(plo), _FT.(phi), _FT.(lev_plo), _FT.(dx_lev),
+            _FT(idx), _FT(idy), _FT(idz), cfg, _FT(dt), grid.is_fake_2d,
             mx, my, mz, d_n.n_fabs,
         )
     end

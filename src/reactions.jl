@@ -174,9 +174,9 @@ struct ReactionSourceScratch
     Tsp::Vector{Float64}
     umag::Vector{Float64}
     chem_nu::Vector{Float64}
-    mom_views::Vector{AMReX.Array4View{Float64}}
-    src_views::Vector{AMReX.Array4View{Float64}}
-    lss_views::Vector{AMReX.Array4View{Float64}}
+    mom_views::Vector{AMReX.Array4View{AMReX.AMREX_REAL_TYPE}}
+    src_views::Vector{AMReX.Array4View{AMReX.AMREX_REAL_TYPE}}
+    lss_views::Vector{AMReX.Array4View{AMReX.AMREX_REAL_TYPE}}
     rng::Random.Xoshiro
 end
 
@@ -270,9 +270,9 @@ function ReactionSet(
         zeros(nS), zeros(3, nS), zeros(nS),
         zeros(nS), zeros(3, nS), zeros(nS),
         zeros(nS), zeros(length(chemistry)),
-        Vector{AMReX.Array4View{Float64}}(undef, nS),
-        Vector{AMReX.Array4View{Float64}}(undef, nS),
-        Vector{AMReX.Array4View{Float64}}(undef, nS),
+        Vector{AMReX.Array4View{AMReX.AMREX_REAL_TYPE}}(undef, nS),
+        Vector{AMReX.Array4View{AMReX.AMREX_REAL_TYPE}}(undef, nS),
+        Vector{AMReX.Array4View{AMReX.AMREX_REAL_TYPE}}(undef, nS),
         Random.Xoshiro(1)
     )
     em_weights = if emission === nothing

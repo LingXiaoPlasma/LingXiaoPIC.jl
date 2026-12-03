@@ -900,7 +900,7 @@ end
     p = @index(Global, Linear)
     @inbounds if p <= np
         if AMReX.is_valid_idcpu(soa.idcpu[p])
-            xp = soa.px[p]; yp = soa.py[p]; zp = soa.pz[p]
+            xp = Float64(soa.px[p]); yp = Float64(soa.py[p]); zp = Float64(soa.pz[p])
             active = true
             if active_only
                 ic = clamp(floor(Int, (xp - plo[1]) * inv_dx[1]), rx0, rx1)

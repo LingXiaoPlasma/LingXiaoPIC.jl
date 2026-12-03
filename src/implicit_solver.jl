@@ -12,22 +12,23 @@
     end
 end
 
-@inline function rotation_tensor(omx::Float64, omy::Float64, omz::Float64)::SMatrix{3, 3, Float64, 9}
+@inline function rotation_tensor(omx::T, omy::T, omz::T)::SMatrix{3, 3, T, 9} where {T <: AbstractFloat}
+    o1 = one(T)
     omsq = omx * omx + omy * omy + omz * omz
-    inv_denom = 1.0 / (1.0 + omsq)
-    r11 = (1.0 + omx * omx) * inv_denom
+    inv_denom = o1 / (o1 + omsq)
+    r11 = (o1 + omx * omx) * inv_denom
     r21 = (-omz + omx * omy) * inv_denom
     r31 = (omy + omx * omz) * inv_denom
 
     r12 = (omz + omx * omy) * inv_denom
-    r22 = (1.0 + omy * omy) * inv_denom
+    r22 = (o1 + omy * omy) * inv_denom
     r32 = (-omx + omy * omz) * inv_denom
 
     r13 = (-omy + omx * omz) * inv_denom
     r23 = (omx + omy * omz) * inv_denom
-    r33 = (1.0 + omz * omz) * inv_denom
+    r33 = (o1 + omz * omz) * inv_denom
 
-    return SMatrix{3, 3, Float64, 9}(r11, r21, r31, r12, r22, r32, r13, r23, r33)
+    return SMatrix{3, 3, T, 9}(r11, r21, r31, r12, r22, r32, r13, r23, r33)
 end
 
 # Lazily allocated workspace for Mode 2 (charge-conserving) nonlinear implicit PIC
@@ -446,11 +447,11 @@ end
 end
 
 @inline function _calc_mass_matrix_tile!(
-        j_arr, B_arr, m_arr::AMReX.Array4View{Float64},
+        j_arr, B_arr, m_arr::AMReX.Array4View{T},
         idv, pxv, pyv, pzv, qpv, upv, vpv, wpv, np::Int,
         plo::NTuple{3, Float64}, inv_dx::NTuple{3, Float64}, inv_vol::Float64,
-        qdto2mc::Float64, q_factor::Float64, is_fake_2d::Bool, relativistic::Bool
-    )
+        qdto2mc::Float64, q_factor::Float64, is_fake_2d::Bool, relativistic::Bool,
+    ) where {T}
     m_ptr = pointer(m_arr)
     m_ox, m_oy, m_oz = m_arr.lo
     m_sy = m_arr.dims[1]
@@ -728,7 +729,7 @@ function calc_mass_matrix!(sim::ImplicitPICSimulation, dt::Float64)
                     )
                 end
             else
-                Arr4 = AMReX.Array4View{Float64}
+                Arr4 = AMReX.Array4View{AMReX.AMREX_REAL_TYPE}
                 TileDesc = Tuple{
                     Arr4, Arr4, Arr4,
                     AMReX.PtrVector{UInt64}, AMReX.PtrVector{Float64}, AMReX.PtrVector{Float64}, AMReX.PtrVector{Float64},
@@ -1861,7 +1862,7 @@ function push_particles_implicit_pc!(
                 )
             end
         else
-            Arr4 = AMReX.Array4View{Float64}
+            Arr4 = AMReX.Array4View{AMReX.AMREX_REAL_TYPE}
             TileDesc = Tuple{
                 Arr4, Arr4, Arr4,
                 AMReX.PtrVector{UInt64}, AMReX.PtrVector{Float64}, AMReX.PtrVector{Float64}, AMReX.PtrVector{Float64},

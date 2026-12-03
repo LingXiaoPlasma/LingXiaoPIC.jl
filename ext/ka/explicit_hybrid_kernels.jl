@@ -75,9 +75,10 @@ end
             j = Int(ej.valid_lo[2]) + ty0
             k = Int(ej.valid_lo[3]) + tz0
             @inbounds if Bit.is_body_interior(ens.arr[i, j, k, 1])
-                ej.arr[i, j, k, 1] = 0.0
-                ej.arr[i, j, k, 2] = 0.0
-                ej.arr[i, j, k, 3] = 0.0
+                z0 = zero(eltype(ej.arr))
+                ej.arr[i, j, k, 1] = z0
+                ej.arr[i, j, k, 2] = z0
+                ej.arr[i, j, k, 3] = z0
             end
         end
     end
@@ -184,10 +185,10 @@ function LP._gpu_init_hybrid_fields!(sim::LP.HybridSimulation, B_fn::FB, E_fn::F
 end
 
 @kernel function _polytropic_pe_kernel!(
-        d_pe, @Const(p0::Float64), @Const(inv_rho0::Float64),
-        @Const(gamma::Float64), @Const(te::Float64),
+        d_pe, @Const(p0::FT), @Const(inv_rho0::FT),
+        @Const(gamma::FT), @Const(te::FT),
         @Const(mx::Int), @Const(my::Int), @Const(mz::Int), @Const(nf::Int),
-    )
+    ) where {FT <: AbstractFloat}
     lin = @index(Global, Linear)
     if lin <= mx * my * mz * nf
         tx0, ty0, tz0, fab_idx = _decode_4d(lin, mx, my, mz)
@@ -218,7 +219,7 @@ function LP._gpu_init_electron_pressure!(sim::LP.HybridSimulation)::Nothing
             mx = Int(d_pe.max_valid_dims[1]); my = Int(d_pe.max_valid_dims[2]); mz = Int(d_pe.max_valid_dims[3])
             _launch_3d!(
                 _polytropic_pe_kernel!, backend, mx, my, mz, d_pe.n_fabs,
-                d_pe, p0, inv_rho0, cfg.electron_gamma, cfg.electron_temperature, mx, my, mz, d_pe.n_fabs,
+                d_pe, _FT(p0), _FT(inv_rho0), _FT(cfg.electron_gamma), _FT(cfg.electron_temperature), mx, my, mz, d_pe.n_fabs,
             )
             LP.apply_pe_zero_gradient_bc!(grid, lev, sim.center_Pe_state[lev + 1])
         end
@@ -227,9 +228,9 @@ function LP._gpu_init_electron_pressure!(sim::LP.HybridSimulation)::Nothing
 end
 
 @kernel function _scale_ambipolar_E_kernel!(
-        d_e, d_m, @Const(rho_min::Float64),
+        d_e, d_m, @Const(rho_min::FT),
         @Const(mx::Int), @Const(my::Int), @Const(mz::Int), @Const(nf::Int),
-    )
+    ) where {FT <: AbstractFloat}
     lin = @index(Global, Linear)
     if lin <= mx * my * mz * nf
         tx0, ty0, tz0, fab_idx = _decode_4d(lin, mx, my, mz)
@@ -240,17 +241,18 @@ end
             j = Int(ee.valid_lo[2]) + ty0
             k = Int(ee.valid_lo[3]) + tz0
             arr_e = ee.arr; arr_m = em.arr
+            z0 = zero(FT)
             @inbounds begin
                 rho = arr_m[i, j, k, LP.iRho_]
-                if rho > 0.0
-                    inv_rho_eff = -1.0 / max(rho, rho_min)
+                if rho > z0
+                    inv_rho_eff = -one(FT) / max(rho, rho_min)
                     arr_e[i, j, k, 1] *= inv_rho_eff
                     arr_e[i, j, k, 2] *= inv_rho_eff
                     arr_e[i, j, k, 3] *= inv_rho_eff
                 else
-                    arr_e[i, j, k, 1] = 0.0
-                    arr_e[i, j, k, 2] = 0.0
-                    arr_e[i, j, k, 3] = 0.0
+                    arr_e[i, j, k, 1] = z0
+                    arr_e[i, j, k, 2] = z0
+                    arr_e[i, j, k, 3] = z0
                 end
             end
         end
@@ -285,7 +287,7 @@ function LP._gpu_compute_ambipolar_E!(sim::LP.HybridSimulation)::Nothing
                 mxp = Int(d_pe.max_valid_dims[1]); myp = Int(d_pe.max_valid_dims[2]); mzp = Int(d_pe.max_valid_dims[3])
                 _launch_3d!(
                     _polytropic_pe_kernel!, backend, mxp, myp, mzp, d_pe.n_fabs,
-                    d_pe, p0, inv_rho0, cfg.electron_gamma, cfg.electron_temperature, mxp, myp, mzp, d_pe.n_fabs,
+                    d_pe, _FT(p0), _FT(inv_rho0), _FT(cfg.electron_gamma), _FT(cfg.electron_temperature), mxp, myp, mzp, d_pe.n_fabs,
                 )
             end
 
@@ -298,7 +300,7 @@ function LP._gpu_compute_ambipolar_E!(sim::LP.HybridSimulation)::Nothing
             mx = Int(d_e.max_valid_dims[1]); my = Int(d_e.max_valid_dims[2]); mz = Int(d_e.max_valid_dims[3])
             _launch_3d!(
                 _scale_ambipolar_E_kernel!, backend, mx, my, mz, d_e.n_fabs,
-                d_e, d_m, rho_min, mx, my, mz, d_e.n_fabs,
+                d_e, d_m, _FT(rho_min), mx, my, mz, d_e.n_fabs,
             )
             LP.apply_node_E_bc!(grid, lev, nE_ambi, sim.field_bc)
         end
@@ -308,15 +310,15 @@ end
 
 @kernel function _assemble_ohm_E_kernel!(
         d_E, d_J, d_B, d_Bin, d_cur, d_prev, d_ambi, d_eta,
-        @Const(has_regional_eta::Bool), @Const(eta::Float64),
-        @Const(w_cur::Float64), @Const(w_prev::Float64), @Const(rho_min::Float64),
+        @Const(has_regional_eta::Bool), @Const(eta::FT),
+        @Const(w_cur::FT), @Const(w_prev::FT), @Const(rho_min::FT),
         @Const(use_pc::Bool), @Const(use_hall::Bool), @Const(do_ambi::Bool),
-        @Const(do_upwind::Bool), @Const(lim_type::Int), @Const(cs2_up::Float64),
-        @Const(upwind_fixed_speed::Float64), @Const(upwind_whistler_coef::Float64),
-        @Const(inv_dx::NTuple{3, Float64}), @Const(upwind_dirs::NTuple{3, Bool}),
-        @Const(k_min_off::Int), @Const(inv_nt::Float64),
+        @Const(do_upwind::Bool), @Const(lim_type::Int), @Const(cs2_up::FT),
+        @Const(upwind_fixed_speed::FT), @Const(upwind_whistler_coef::FT),
+        @Const(inv_dx::NTuple{3, FT}), @Const(upwind_dirs::NTuple{3, Bool}),
+        @Const(k_min_off::Int), @Const(inv_nt::FT),
         @Const(mx::Int), @Const(my::Int), @Const(mz::Int), @Const(nf::Int),
-    )
+    ) where {FT <: AbstractFloat}
     lin = @index(Global, Linear)
     if lin <= mx * my * mz * nf
         tx0, ty0, tz0, fab_idx = _decode_4d(lin, mx, my, mz)
@@ -333,20 +335,25 @@ end
             arr_prev = @inbounds d_prev[fab_idx].arr
             arr_ambi = @inbounds d_ambi[fab_idx].arr
             arr_eta = @inbounds d_eta[fab_idx].arr
+            z0 = zero(FT)
+            one_t = one(FT)
+            half = FT(0.5)
+            qtr = FT(0.25)
+            inv4pi = FT(LP.invFourPI)
 
             @inbounds begin
                 rho_cur = arr_cur[i, j, k, LP.iRho_]
                 rho_prev = arr_prev[i, j, k, LP.iRho_]
                 rho = w_cur * rho_cur + w_prev * rho_prev
-                inv_rho_eff = rho > 0.0 ? (1.0 / max(rho, rho_min)) : 0.0
+                inv_rho_eff = rho > z0 ? (one_t / max(rho, rho_min)) : z0
 
                 if use_pc
                     ui = (w_cur * arr_cur[i, j, k, LP.iMx_] + w_prev * arr_prev[i, j, k, LP.iMx_]) * inv_rho_eff
                     vi = (w_cur * arr_cur[i, j, k, LP.iMy_] + w_prev * arr_prev[i, j, k, LP.iMy_]) * inv_rho_eff
                     wi = (w_cur * arr_cur[i, j, k, LP.iMz_] + w_prev * arr_prev[i, j, k, LP.iMz_]) * inv_rho_eff
                 else
-                    inv_rc = rho_cur > 0.0 ? (1.0 / max(rho_cur, rho_min)) : 0.0
-                    inv_rp = rho_prev > 0.0 ? (1.0 / max(rho_prev, rho_min)) : 0.0
+                    inv_rc = rho_cur > z0 ? (one_t / max(rho_cur, rho_min)) : z0
+                    inv_rp = rho_prev > z0 ? (one_t / max(rho_prev, rho_min)) : z0
                     ui = w_cur * (arr_cur[i, j, k, LP.iMx_] * inv_rc) + w_prev * (arr_prev[i, j, k, LP.iMx_] * inv_rp)
                     vi = w_cur * (arr_cur[i, j, k, LP.iMy_] * inv_rc) + w_prev * (arr_prev[i, j, k, LP.iMy_] * inv_rp)
                     wi = w_cur * (arr_cur[i, j, k, LP.iMz_] * inv_rc) + w_prev * (arr_prev[i, j, k, LP.iMz_] * inv_rp)
@@ -360,7 +367,7 @@ end
                 ez = -(ui * by - vi * bx)
 
                 eta_loc = has_regional_eta ? arr_eta[i, j, k, 1] : eta
-                if eta_loc > 0.0
+                if eta_loc > z0
                     ex += eta_loc * jx; ey += eta_loc * jy; ez += eta_loc * jz
                 end
 
@@ -368,25 +375,25 @@ end
                     ex += arr_ambi[i, j, k, 1]; ey += arr_ambi[i, j, k, 2]; ez += arr_ambi[i, j, k, 3]
                 end
 
-                if rho > 0.0 && use_hall
+                if rho > z0 && use_hall
                     ex += (jy * bz - jz * by) * inv_rho_eff
                     ey += (jz * bx - jx * bz) * inv_rho_eff
                     ez += (jx * by - jy * bx) * inv_rho_eff
                 end
 
-                if do_upwind && (rho > 0.0 || upwind_fixed_speed > 0.0)
+                if do_upwind && (rho > z0 || upwind_fixed_speed > z0)
                     uex = use_hall ? (ui - jx * inv_rho_eff) : ui
                     uey = use_hall ? (vi - jy * inv_rho_eff) : vi
                     uez = use_hall ? (wi - jz * inv_rho_eff) : wi
                     b2 = bx * bx + by * by + bz * bz
                     b_abs = sqrt(b2)
-                    c_fast = sqrt(b2 * inv_rho_eff * LP.invFourPI + cs2_up)
+                    c_fast = sqrt(b2 * inv_rho_eff * inv4pi + cs2_up)
 
                     if upwind_dirs[1]
-                        a_x = upwind_fixed_speed > 0.0 ? upwind_fixed_speed :
-                            (abs(uex) + c_fast + upwind_whistler_coef * 0.25 * b_abs * inv_rho_eff * inv_dx[1])
-                        half_ax = 0.5 * a_x
-                        jy_sum = 0.0; jz_sum = 0.0
+                        a_x = upwind_fixed_speed > z0 ? upwind_fixed_speed :
+                            (abs(uex) + c_fast + upwind_whistler_coef * qtr * b_abs * inv_rho_eff * inv_dx[1])
+                        half_ax = half * a_x
+                        jy_sum = z0; jz_sum = z0
                         for dk in k_min_off:0, dj in -1:0
                             jj = j + dj; kk = k + dk
                             for c in 2:3
@@ -396,7 +403,7 @@ end
                                 bp1 = arr_Bin[i + 1, jj, kk, c]
                                 sL = LP.muscl_slope(lim_type, bm1 - bm2, b0 - bm1)
                                 sR = LP.muscl_slope(lim_type, b0 - bm1, bp1 - b0)
-                                jmp = (b0 - 0.5 * sR) - (bm1 + 0.5 * sL)
+                                jmp = (b0 - half * sR) - (bm1 + half * sL)
                                 c == 2 ? (jy_sum += jmp) : (jz_sum += jmp)
                             end
                         end
@@ -405,10 +412,10 @@ end
                     end
 
                     if upwind_dirs[2]
-                        a_y = upwind_fixed_speed > 0.0 ? upwind_fixed_speed :
-                            (abs(uey) + c_fast + upwind_whistler_coef * 0.25 * b_abs * inv_rho_eff * inv_dx[2])
-                        half_ay = 0.5 * a_y
-                        jx_sum = 0.0; jz_sum = 0.0
+                        a_y = upwind_fixed_speed > z0 ? upwind_fixed_speed :
+                            (abs(uey) + c_fast + upwind_whistler_coef * qtr * b_abs * inv_rho_eff * inv_dx[2])
+                        half_ay = half * a_y
+                        jx_sum = z0; jz_sum = z0
                         for dk in k_min_off:0, di in -1:0
                             ii = i + di; kk = k + dk
                             for c in (1, 3)
@@ -418,7 +425,7 @@ end
                                 bp1 = arr_Bin[ii, j + 1, kk, c]
                                 sL = LP.muscl_slope(lim_type, bm1 - bm2, b0 - bm1)
                                 sR = LP.muscl_slope(lim_type, b0 - bm1, bp1 - b0)
-                                jmp = (b0 - 0.5 * sR) - (bm1 + 0.5 * sL)
+                                jmp = (b0 - half * sR) - (bm1 + half * sL)
                                 c == 1 ? (jx_sum += jmp) : (jz_sum += jmp)
                             end
                         end
@@ -427,10 +434,10 @@ end
                     end
 
                     if upwind_dirs[3]
-                        a_z = upwind_fixed_speed > 0.0 ? upwind_fixed_speed :
-                            (abs(uez) + c_fast + upwind_whistler_coef * 0.25 * b_abs * inv_rho_eff * inv_dx[3])
-                        half_az = 0.5 * a_z
-                        jx_sum = 0.0; jy_sum = 0.0
+                        a_z = upwind_fixed_speed > z0 ? upwind_fixed_speed :
+                            (abs(uez) + c_fast + upwind_whistler_coef * qtr * b_abs * inv_rho_eff * inv_dx[3])
+                        half_az = half * a_z
+                        jx_sum = z0; jy_sum = z0
                         for dj in -1:0, di in -1:0
                             ii = i + di; jj = j + dj
                             for c in 1:2
@@ -440,7 +447,7 @@ end
                                 bp1 = arr_Bin[ii, jj, k + 1, c]
                                 sL = LP.muscl_slope(lim_type, bm1 - bm2, b0 - bm1)
                                 sR = LP.muscl_slope(lim_type, b0 - bm1, bp1 - b0)
-                                jmp = (b0 - 0.5 * sR) - (bm1 + 0.5 * sL)
+                                jmp = (b0 - half * sR) - (bm1 + half * sL)
                                 c == 1 ? (jx_sum += jmp) : (jy_sum += jmp)
                             end
                         end
@@ -471,8 +478,9 @@ end
             arr_E = eE.arr
             arr_h = @inbounds d_h[fab_idx].arr
             arr_eh = @inbounds d_eh[fab_idx].arr
+            inv4pi = oftype(arr_eh[i, j, k, 1], LP.invFourPI)
             @inbounds begin
-                f_loc = arr_eh[i, j, k, 1] * LP.invFourPI
+                f_loc = arr_eh[i, j, k, 1] * inv4pi
                 arr_E[i, j, k, 1] -= f_loc * arr_h[i, j, k, 1]
                 arr_E[i, j, k, 2] -= f_loc * arr_h[i, j, k, 2]
                 arr_E[i, j, k, 3] -= f_loc * arr_h[i, j, k, 3]
@@ -529,10 +537,10 @@ function LP._gpu_assemble_ohm_E!(
         _launch_3d!(
             _assemble_ohm_E_kernel!, backend, mx, my, mz, d_E.n_fabs,
             d_E, d_J, d_B, d_Bin, d_cur, d_prev, d_ambi, d_eta,
-            has_regional_eta, cfg.eta_resistivity, w_cur, w_prev, cfg.rho_min_ohm,
+            has_regional_eta, _FT(cfg.eta_resistivity), _FT(w_cur), _FT(w_prev), _FT(cfg.rho_min_ohm),
             cfg.use_predictor_corrector, cfg.use_hall, do_ambi, cfg.use_upwind,
-            lim_type, cs2_up, cfg.upwind_fixed_speed, cfg.upwind_whistler_coef,
-            inv_dx, upwind_dirs, k_min_off, inv_nt, mx, my, mz, d_E.n_fabs,
+            lim_type, _FT(cs2_up), _FT(cfg.upwind_fixed_speed), _FT(cfg.upwind_whistler_coef),
+            _FT.(inv_dx), upwind_dirs, k_min_off, _FT(inv_nt), mx, my, mz, d_E.n_fabs,
         )
 
         has_regional_eta_h = has_regional_eta && any(rd -> rd.eta_hyper > 0.0, cfg.regional_dissipation)
@@ -568,9 +576,9 @@ end
 # ---------------------------------------------------------------------------
 
 @kernel function _pe_compute_ue_kernel!(
-        d_ue, d_m, d_j, @Const(rho_min::Float64),
+        d_ue, d_m, d_j, @Const(rho_min::FT),
         @Const(mx::Int), @Const(my::Int), @Const(mz::Int), @Const(nf::Int),
-    )
+    ) where {FT <: AbstractFloat}
     lin = @index(Global, Linear)
     if lin <= mx * my * mz * nf
         tx0, ty0, tz0, fab_idx = _decode_4d(lin, mx, my, mz)
@@ -582,15 +590,17 @@ end
             arr_ue = eu.arr
             arr_m = @inbounds d_m[fab_idx].arr
             arr_j = @inbounds d_j[fab_idx].arr
+            z0 = zero(FT)
+            inv4pi = FT(LP.invFourPI)
             @inbounds begin
                 rho = arr_m[i, j, k, LP.iRho_]
-                if rho > 0.0
-                    inv_r = 1.0 / max(rho, rho_min)
-                    arr_ue[i, j, k, 1] = (arr_m[i, j, k, LP.iMx_] - arr_j[i, j, k, 1] * LP.invFourPI) * inv_r
-                    arr_ue[i, j, k, 2] = (arr_m[i, j, k, LP.iMy_] - arr_j[i, j, k, 2] * LP.invFourPI) * inv_r
-                    arr_ue[i, j, k, 3] = (arr_m[i, j, k, LP.iMz_] - arr_j[i, j, k, 3] * LP.invFourPI) * inv_r
+                if rho > z0
+                    inv_r = one(FT) / max(rho, rho_min)
+                    arr_ue[i, j, k, 1] = (arr_m[i, j, k, LP.iMx_] - arr_j[i, j, k, 1] * inv4pi) * inv_r
+                    arr_ue[i, j, k, 2] = (arr_m[i, j, k, LP.iMy_] - arr_j[i, j, k, 2] * inv4pi) * inv_r
+                    arr_ue[i, j, k, 3] = (arr_m[i, j, k, LP.iMz_] - arr_j[i, j, k, 3] * inv4pi) * inv_r
                 else
-                    arr_ue[i, j, k, 1] = 0.0; arr_ue[i, j, k, 2] = 0.0; arr_ue[i, j, k, 3] = 0.0
+                    arr_ue[i, j, k, 1] = z0; arr_ue[i, j, k, 2] = z0; arr_ue[i, j, k, 3] = z0
                 end
             end
         end
@@ -599,11 +609,11 @@ end
 
 @kernel function _pe_advect_compress_kernel!(
         d_pe, d_out, d_ue,
-        @Const(inv_dx_x::Float64), @Const(inv_dx_y::Float64), @Const(inv_dx_z::Float64),
-        @Const(dt::Float64), @Const(gamma_m1::Float64), @Const(pe_min::Float64),
+        @Const(inv_dx_x::FT), @Const(inv_dx_y::FT), @Const(inv_dx_z::FT),
+        @Const(dt::FT), @Const(gamma_m1::FT), @Const(pe_min::FT),
         @Const(lim_type::Int), @Const(pe_compression_exp::Bool), @Const(is_fake_2d::Bool),
         @Const(mx::Int), @Const(my::Int), @Const(mz::Int), @Const(nf::Int),
-    )
+    ) where {FT <: AbstractFloat}
     lin = @index(Global, Linear)
     if lin <= mx * my * mz * nf
         tx0, ty0, tz0, fab_idx = _decode_4d(lin, mx, my, mz)
@@ -615,42 +625,45 @@ end
             arr_pe = ep.arr
             arr_out = @inbounds d_out[fab_idx].arr
             arr_ue = @inbounds d_ue[fab_idx].arr
+            z0 = zero(FT)
+            half = FT(0.5)
+            qtr = FT(0.25)
             @inbounds begin
-                div_flux = 0.0; div_ue = 0.0
-                if inv_dx_x > 0.0
-                    ue_L = is_fake_2d ? 0.5 * (arr_ue[i, j, k, 1] + arr_ue[i, j + 1, k, 1]) :
-                        0.25 * (arr_ue[i, j, k, 1] + arr_ue[i, j + 1, k, 1] + arr_ue[i, j, k + 1, 1] + arr_ue[i, j + 1, k + 1, 1])
-                    ue_R = is_fake_2d ? 0.5 * (arr_ue[i + 1, j, k, 1] + arr_ue[i + 1, j + 1, k, 1]) :
-                        0.25 * (arr_ue[i + 1, j, k, 1] + arr_ue[i + 1, j + 1, k, 1] + arr_ue[i + 1, j, k + 1, 1] + arr_ue[i + 1, j + 1, k + 1, 1])
+                div_flux = z0; div_ue = z0
+                if inv_dx_x > z0
+                    ue_L = is_fake_2d ? half * (arr_ue[i, j, k, 1] + arr_ue[i, j + 1, k, 1]) :
+                        qtr * (arr_ue[i, j, k, 1] + arr_ue[i, j + 1, k, 1] + arr_ue[i, j, k + 1, 1] + arr_ue[i, j + 1, k + 1, 1])
+                    ue_R = is_fake_2d ? half * (arr_ue[i + 1, j, k, 1] + arr_ue[i + 1, j + 1, k, 1]) :
+                        qtr * (arr_ue[i + 1, j, k, 1] + arr_ue[i + 1, j + 1, k, 1] + arr_ue[i + 1, j, k + 1, 1] + arr_ue[i + 1, j + 1, k + 1, 1])
                     s_c = LP.muscl_slope(lim_type, arr_pe[i, j, k, 1] - arr_pe[i - 1, j, k, 1], arr_pe[i + 1, j, k, 1] - arr_pe[i, j, k, 1])
                     s_l = LP.muscl_slope(lim_type, arr_pe[i - 1, j, k, 1] - arr_pe[i - 2, j, k, 1], arr_pe[i, j, k, 1] - arr_pe[i - 1, j, k, 1])
                     s_r = LP.muscl_slope(lim_type, arr_pe[i + 1, j, k, 1] - arr_pe[i, j, k, 1], arr_pe[i + 2, j, k, 1] - arr_pe[i + 1, j, k, 1])
-                    f_L = ue_L >= 0.0 ? ue_L * max(pe_min, arr_pe[i - 1, j, k, 1] + 0.5 * s_l) : ue_L * max(pe_min, arr_pe[i, j, k, 1] - 0.5 * s_c)
-                    f_R = ue_R >= 0.0 ? ue_R * max(pe_min, arr_pe[i, j, k, 1] + 0.5 * s_c) : ue_R * max(pe_min, arr_pe[i + 1, j, k, 1] - 0.5 * s_r)
+                    f_L = ue_L >= z0 ? ue_L * max(pe_min, arr_pe[i - 1, j, k, 1] + half * s_l) : ue_L * max(pe_min, arr_pe[i, j, k, 1] - half * s_c)
+                    f_R = ue_R >= z0 ? ue_R * max(pe_min, arr_pe[i, j, k, 1] + half * s_c) : ue_R * max(pe_min, arr_pe[i + 1, j, k, 1] - half * s_r)
                     div_flux += (f_R - f_L) * inv_dx_x
                     div_ue += (ue_R - ue_L) * inv_dx_x
                 end
-                if inv_dx_y > 0.0
-                    ue_L = is_fake_2d ? 0.5 * (arr_ue[i, j, k, 2] + arr_ue[i + 1, j, k, 2]) :
-                        0.25 * (arr_ue[i, j, k, 2] + arr_ue[i + 1, j, k, 2] + arr_ue[i, j, k + 1, 2] + arr_ue[i + 1, j, k + 1, 2])
-                    ue_R = is_fake_2d ? 0.5 * (arr_ue[i, j + 1, k, 2] + arr_ue[i + 1, j + 1, k, 2]) :
-                        0.25 * (arr_ue[i, j + 1, k, 2] + arr_ue[i + 1, j + 1, k, 2] + arr_ue[i, j + 1, k + 1, 2] + arr_ue[i + 1, j + 1, k + 1, 2])
+                if inv_dx_y > z0
+                    ue_L = is_fake_2d ? half * (arr_ue[i, j, k, 2] + arr_ue[i + 1, j, k, 2]) :
+                        qtr * (arr_ue[i, j, k, 2] + arr_ue[i + 1, j, k, 2] + arr_ue[i, j, k + 1, 2] + arr_ue[i + 1, j, k + 1, 2])
+                    ue_R = is_fake_2d ? half * (arr_ue[i, j + 1, k, 2] + arr_ue[i + 1, j + 1, k, 2]) :
+                        qtr * (arr_ue[i, j + 1, k, 2] + arr_ue[i + 1, j + 1, k, 2] + arr_ue[i, j + 1, k + 1, 2] + arr_ue[i + 1, j + 1, k + 1, 2])
                     s_c = LP.muscl_slope(lim_type, arr_pe[i, j, k, 1] - arr_pe[i, j - 1, k, 1], arr_pe[i, j + 1, k, 1] - arr_pe[i, j, k, 1])
                     s_l = LP.muscl_slope(lim_type, arr_pe[i, j - 1, k, 1] - arr_pe[i, j - 2, k, 1], arr_pe[i, j, k, 1] - arr_pe[i, j - 1, k, 1])
                     s_r = LP.muscl_slope(lim_type, arr_pe[i, j + 1, k, 1] - arr_pe[i, j, k, 1], arr_pe[i, j + 2, k, 1] - arr_pe[i, j + 1, k, 1])
-                    f_L = ue_L >= 0.0 ? ue_L * max(pe_min, arr_pe[i, j - 1, k, 1] + 0.5 * s_l) : ue_L * max(pe_min, arr_pe[i, j, k, 1] - 0.5 * s_c)
-                    f_R = ue_R >= 0.0 ? ue_R * max(pe_min, arr_pe[i, j, k, 1] + 0.5 * s_c) : ue_R * max(pe_min, arr_pe[i, j + 1, k, 1] - 0.5 * s_r)
+                    f_L = ue_L >= z0 ? ue_L * max(pe_min, arr_pe[i, j - 1, k, 1] + half * s_l) : ue_L * max(pe_min, arr_pe[i, j, k, 1] - half * s_c)
+                    f_R = ue_R >= z0 ? ue_R * max(pe_min, arr_pe[i, j, k, 1] + half * s_c) : ue_R * max(pe_min, arr_pe[i, j + 1, k, 1] - half * s_r)
                     div_flux += (f_R - f_L) * inv_dx_y
                     div_ue += (ue_R - ue_L) * inv_dx_y
                 end
-                if inv_dx_z > 0.0
-                    ue_L = 0.25 * (arr_ue[i, j, k, 3] + arr_ue[i + 1, j, k, 3] + arr_ue[i, j + 1, k, 3] + arr_ue[i + 1, j + 1, k, 3])
-                    ue_R = 0.25 * (arr_ue[i, j, k + 1, 3] + arr_ue[i + 1, j, k + 1, 3] + arr_ue[i, j + 1, k + 1, 3] + arr_ue[i + 1, j + 1, k + 1, 3])
+                if inv_dx_z > z0
+                    ue_L = qtr * (arr_ue[i, j, k, 3] + arr_ue[i + 1, j, k, 3] + arr_ue[i, j + 1, k, 3] + arr_ue[i + 1, j + 1, k, 3])
+                    ue_R = qtr * (arr_ue[i, j, k + 1, 3] + arr_ue[i + 1, j, k + 1, 3] + arr_ue[i, j + 1, k + 1, 3] + arr_ue[i + 1, j + 1, k + 1, 3])
                     s_c = LP.muscl_slope(lim_type, arr_pe[i, j, k, 1] - arr_pe[i, j, k - 1, 1], arr_pe[i, j, k + 1, 1] - arr_pe[i, j, k, 1])
                     s_l = LP.muscl_slope(lim_type, arr_pe[i, j, k - 1, 1] - arr_pe[i, j, k - 2, 1], arr_pe[i, j, k, 1] - arr_pe[i, j, k - 1, 1])
                     s_r = LP.muscl_slope(lim_type, arr_pe[i, j, k + 1, 1] - arr_pe[i, j, k, 1], arr_pe[i, j, k + 2, 1] - arr_pe[i, j, k + 1, 1])
-                    f_L = ue_L >= 0.0 ? ue_L * max(pe_min, arr_pe[i, j, k - 1, 1] + 0.5 * s_l) : ue_L * max(pe_min, arr_pe[i, j, k, 1] - 0.5 * s_c)
-                    f_R = ue_R >= 0.0 ? ue_R * max(pe_min, arr_pe[i, j, k, 1] + 0.5 * s_c) : ue_R * max(pe_min, arr_pe[i, j, k + 1, 1] - 0.5 * s_r)
+                    f_L = ue_L >= z0 ? ue_L * max(pe_min, arr_pe[i, j, k - 1, 1] + half * s_l) : ue_L * max(pe_min, arr_pe[i, j, k, 1] - half * s_c)
+                    f_R = ue_R >= z0 ? ue_R * max(pe_min, arr_pe[i, j, k, 1] + half * s_c) : ue_R * max(pe_min, arr_pe[i, j, k + 1, 1] - half * s_r)
                     div_flux += (f_R - f_L) * inv_dx_z
                     div_ue += (ue_R - ue_L) * inv_dx_z
                 end
@@ -667,9 +680,9 @@ end
 end
 
 @kernel function _pe_compute_te_kernel!(
-        d_te, d_pe, d_rho, @Const(rho_min::Float64), @Const(pe_min::Float64),
+        d_te, d_pe, d_rho, @Const(rho_min::FT), @Const(pe_min::FT),
         @Const(mx::Int), @Const(my::Int), @Const(mz::Int), @Const(nf::Int),
-    )
+    ) where {FT <: AbstractFloat}
     lin = @index(Global, Linear)
     if lin <= mx * my * mz * nf
         tx0, ty0, tz0, fab_idx = _decode_4d(lin, mx, my, mz)
@@ -689,9 +702,9 @@ end
 end
 
 @kernel function _pe_heat_flux_kernel!(
-        d_q, d_te, d_b, @Const(kappa0::Float64), @Const(pe_min::Float64), @Const(f_align::Float64),
+        d_q, d_te, d_b, @Const(kappa0::FT), @Const(pe_min::FT), @Const(f_align::FT),
         @Const(mx::Int), @Const(my::Int), @Const(mz::Int), @Const(nf::Int),
-    )
+    ) where {FT <: AbstractFloat}
     lin = @index(Global, Linear)
     if lin <= mx * my * mz * nf
         tx0, ty0, tz0, fab_idx = _decode_4d(lin, mx, my, mz)
@@ -705,16 +718,17 @@ end
             arr_b = @inbounds d_b[fab_idx].arr
             @inbounds begin
                 te_n = max(arr_te[i, j, k, 1], pe_min)
-                kappa = kappa0 * te_n^2.5
+                kappa = kappa0 * te_n^FT(2.5)
                 gx = arr_q[i, j, k, 1]; gy = arr_q[i, j, k, 2]; gz = arr_q[i, j, k, 3]
-                if f_align > 0.0
+                if f_align > zero(FT)
                     bx = arr_b[i, j, k, 1]; by = arr_b[i, j, k, 2]; bz = arr_b[i, j, k, 3]
                     b2 = bx * bx + by * by + bz * bz
-                    if b2 > 1.0e-30
+                    if b2 > FT(1.0e-30)
                         bdotg = (bx * gx + by * gy + bz * gz) / b2
-                        gx = (1.0 - f_align) * gx + f_align * bdotg * bx
-                        gy = (1.0 - f_align) * gy + f_align * bdotg * by
-                        gz = (1.0 - f_align) * gz + f_align * bdotg * bz
+                        om_f = one(FT) - f_align
+                        gx = om_f * gx + f_align * bdotg * bx
+                        gy = om_f * gy + f_align * bdotg * by
+                        gz = om_f * gz + f_align * bdotg * bz
                     end
                 end
                 arr_q[i, j, k, 1] = -kappa * gx
@@ -726,9 +740,9 @@ end
 end
 
 @kernel function _pe_apply_heat_div_kernel!(
-        d_pe, d_dq, @Const(gamma_m1_dt_c::Float64), @Const(pe_min::Float64),
+        d_pe, d_dq, @Const(gamma_m1_dt_c::FT), @Const(pe_min::FT),
         @Const(mx::Int), @Const(my::Int), @Const(mz::Int), @Const(nf::Int),
-    )
+    ) where {FT <: AbstractFloat}
     lin = @index(Global, Linear)
     if lin <= mx * my * mz * nf
         tx0, ty0, tz0, fab_idx = _decode_4d(lin, mx, my, mz)
@@ -746,11 +760,11 @@ end
 
 @kernel function _pe_ohmic_ei_heating_kernel!(
         d_pe, d_j, d_eta, d_m, d_r,
-        @Const(ei_rate::Float64), @Const(gamma_m1_dt::Float64),
-        @Const(rho_min::Float64), @Const(pe_min::Float64),
-        @Const(is_fake_2d::Bool), @Const(node_avg_w::Float64),
+        @Const(ei_rate::FT), @Const(gamma_m1_dt::FT),
+        @Const(rho_min::FT), @Const(pe_min::FT),
+        @Const(is_fake_2d::Bool), @Const(node_avg_w::FT),
         @Const(mx::Int), @Const(my::Int), @Const(mz::Int), @Const(nf::Int),
-    )
+    ) where {FT <: AbstractFloat}
     lin = @index(Global, Linear)
     if lin <= mx * my * mz * nf
         tx0, ty0, tz0, fab_idx = _decode_4d(lin, mx, my, mz)
@@ -764,26 +778,28 @@ end
             arr_eta = @inbounds d_eta[fab_idx].arr
             arr_m = @inbounds d_m[fab_idx].arr
             arr_r = @inbounds d_r[fab_idx].arr
+            z0 = zero(FT)
+            inv4pi = FT(LP.invFourPI)
             @inbounds begin
-                jx = 0.0; jy = 0.0; jz = 0.0; eta_c = 0.0; p_iso_sum = 0.0
+                jx = z0; jy = z0; jz = z0; eta_c = z0; p_iso_sum = z0
                 kmax = is_fake_2d ? 0 : 1
                 for dk in 0:kmax, dj in 0:1, di in 0:1
                     ni = i + di; nj = j + dj; nk = is_fake_2d ? 0 : (k + dk)
                     jx += arr_j[ni, nj, nk, 1]; jy += arr_j[ni, nj, nk, 2]; jz += arr_j[ni, nj, nk, 3]
                     eta_c += arr_eta[ni, nj, nk, 1]
-                    if ei_rate > 0.0
+                    if ei_rate > z0
                         p_iso_sum += arr_m[ni, nj, nk, LP.iPxx_] + arr_m[ni, nj, nk, LP.iPyy_] + arr_m[ni, nj, nk, LP.iPzz_]
                     end
                 end
-                jx *= node_avg_w * LP.invFourPI
-                jy *= node_avg_w * LP.invFourPI
-                jz *= node_avg_w * LP.invFourPI
+                jx *= node_avg_w * inv4pi
+                jy *= node_avg_w * inv4pi
+                jz *= node_avg_w * inv4pi
                 eta_c *= node_avg_w
                 h_ohm = eta_c * (jx * jx + jy * jy + jz * jz)
-                h_coll = 0.0
-                if ei_rate > 0.0
+                h_coll = z0
+                if ei_rate > z0
                     ne = max(arr_r[i, j, k, 1], rho_min)
-                    pi_iso = (p_iso_sum * node_avg_w) / 3.0
+                    pi_iso = (p_iso_sum * node_avg_w) / FT(3.0)
                     ti = pi_iso / ne
                     te = max(arr_pe[i, j, k, 1], pe_min) / ne
                     h_coll = ei_rate * ne * (ti - te)
@@ -824,7 +840,7 @@ function LP._gpu_update_Pe_hybrid!(sim::LP.HybridSimulation, dt::Float64)::Nothi
             mxu = Int(d_ue.max_valid_dims[1]); myu = Int(d_ue.max_valid_dims[2]); mzu = Int(d_ue.max_valid_dims[3])
             _launch_3d!(
                 _pe_compute_ue_kernel!, backend, mxu, myu, mzu, d_ue.n_fabs,
-                d_ue, d_m, d_j, rho_min, mxu, myu, mzu, d_ue.n_fabs,
+                d_ue, d_m, d_j, _FT(rho_min), mxu, myu, mzu, d_ue.n_fabs,
             )
             LP.apply_pe_zero_gradient_bc!(grid, lev, nUe)
 
@@ -835,8 +851,8 @@ function LP._gpu_update_Pe_hybrid!(sim::LP.HybridSimulation, dt::Float64)::Nothi
             mx = Int(d_pe.max_valid_dims[1]); my = Int(d_pe.max_valid_dims[2]); mz = Int(d_pe.max_valid_dims[3])
             _launch_3d!(
                 _pe_advect_compress_kernel!, backend, mx, my, mz, d_pe.n_fabs,
-                d_pe, d_out, d_ue, inv_dx_x, inv_dx_y, inv_dx_z,
-                dt, gamma_m1, pe_min, lim_type, cfg.pe_compression_exp, is_fake_2d,
+                d_pe, d_out, d_ue, _FT(inv_dx_x), _FT(inv_dx_y), _FT(inv_dx_z),
+                _FT(dt), _FT(gamma_m1), _FT(pe_min), lim_type, cfg.pe_compression_exp, is_fake_2d,
                 mx, my, mz, d_pe.n_fabs,
             )
             AMReX.copy!(cPe_st, cPe_new, 0, 0, 1, 0)
@@ -854,7 +870,7 @@ function LP._gpu_update_Pe_hybrid!(sim::LP.HybridSimulation, dt::Float64)::Nothi
                 for _ in 1:n_sub_c
                     _launch_3d!(
                         _pe_compute_te_kernel!, backend, mx, my, mz, d_te.n_fabs,
-                        d_te, d_pe, d_rho, rho_min, pe_min, mx, my, mz, d_te.n_fabs,
+                        d_te, d_pe, d_rho, _FT(rho_min), _FT(pe_min), mx, my, mz, d_te.n_fabs,
                     )
                     LP.apply_pe_zero_gradient_bc!(grid, lev, cTe)
                     LP.grad_center_to_node!(cTe, nUe, inv_dx; is_fake_2d = is_fake_2d)
@@ -867,13 +883,13 @@ function LP._gpu_update_Pe_hybrid!(sim::LP.HybridSimulation, dt::Float64)::Nothi
                     d_b_n = _get_desc(sim.node_B_stage[lev + 1])
                     _launch_3d!(
                         _pe_heat_flux_kernel!, backend, mxu, myu, mzu, d_ue.n_fabs,
-                        d_ue, d_te_n, d_b_n, cfg.heat_cond_kappa0, pe_min, f_align, mxu, myu, mzu, d_ue.n_fabs,
+                        d_ue, d_te_n, d_b_n, _FT(cfg.heat_cond_kappa0), _FT(pe_min), _FT(f_align), mxu, myu, mzu, d_ue.n_fabs,
                     )
                     LP.apply_pe_zero_gradient_bc!(grid, lev, nUe)
                     LP.div_node_to_center!(nUe, cPe_new, inv_dx; is_fake_2d = is_fake_2d)
                     _launch_3d!(
                         _pe_apply_heat_div_kernel!, backend, mx, my, mz, d_pe.n_fabs,
-                        d_pe, d_out, gamma_m1 * dt_c, pe_min, mx, my, mz, d_pe.n_fabs,
+                        d_pe, d_out, _FT(gamma_m1 * dt_c), _FT(pe_min), mx, my, mz, d_pe.n_fabs,
                     )
                 end
             end
@@ -887,7 +903,7 @@ function LP._gpu_update_Pe_hybrid!(sim::LP.HybridSimulation, dt::Float64)::Nothi
                 _launch_3d!(
                     _pe_ohmic_ei_heating_kernel!, backend, mx, my, mz, d_pe.n_fabs,
                     d_pe, d_j, d_eta, d_m, d_r,
-                    cfg.ei_collision_rate, gamma_m1 * dt, rho_min, pe_min, is_fake_2d, node_avg_w,
+                    _FT(cfg.ei_collision_rate), _FT(gamma_m1 * dt), _FT(rho_min), _FT(pe_min), is_fake_2d, _FT(node_avg_w),
                     mx, my, mz, d_pe.n_fabs,
                 )
             end
@@ -903,9 +919,9 @@ end
 # ---------------------------------------------------------------------------
 
 @kernel function _hyp_update_phi_kernel!(
-        d_phi, d_db, @Const(coef::Float64), @Const(decay::Float64),
+        d_phi, d_db, @Const(coef::FT), @Const(decay::FT),
         @Const(mx::Int), @Const(my::Int), @Const(mz::Int), @Const(nf::Int),
-    )
+    ) where {FT <: AbstractFloat}
     lin = @index(Global, Linear)
     if lin <= mx * my * mz * nf
         tx0, ty0, tz0, fab_idx = _decode_4d(lin, mx, my, mz)
@@ -922,9 +938,9 @@ end
 end
 
 @kernel function _hyp_correct_B_kernel!(
-        d_b, d_phi, @Const(hdt_idx::Float64), @Const(hdt_idy::Float64), @Const(hdt_idz::Float64),
+        d_b, d_phi, @Const(hdt_idx::FT), @Const(hdt_idy::FT), @Const(hdt_idz::FT),
         @Const(is_fake_2d::Bool), @Const(mx::Int), @Const(my::Int), @Const(mz::Int), @Const(nf::Int),
-    )
+    ) where {FT <: AbstractFloat}
     lin = @index(Global, Linear)
     if lin <= mx * my * mz * nf
         tx0, ty0, tz0, fab_idx = _decode_4d(lin, mx, my, mz)
@@ -967,12 +983,12 @@ function LP._gpu_solve_hyp_divB!(sim::LP.HybridSimulation, dt::Float64)::Nothing
             mx = Int(d_phi.max_valid_dims[1]); my = Int(d_phi.max_valid_dims[2]); mz = Int(d_phi.max_valid_dims[3])
             _launch_3d!(
                 _hyp_update_phi_kernel!, backend, mx, my, mz, d_phi.n_fabs,
-                d_phi, d_db, coef, decay, mx, my, mz, d_phi.n_fabs,
+                d_phi, d_db, _FT(coef), _FT(decay), mx, my, mz, d_phi.n_fabs,
             )
             LP.apply_pe_zero_gradient_bc!(grid, lev, cPhi)
             _launch_3d!(
                 _hyp_correct_B_kernel!, backend, mx, my, mz, d_b.n_fabs,
-                d_b, d_phi, 0.5 * dt * inv_dx[1], 0.5 * dt * inv_dx[2], 0.5 * dt * inv_dx[3],
+                d_b, d_phi, _FT(0.5 * dt * inv_dx[1]), _FT(0.5 * dt * inv_dx[2]), _FT(0.5 * dt * inv_dx[3]),
                 is_fake_2d, mx, my, mz, d_b.n_fabs,
             )
             LP.apply_center_B_bc!(grid, lev, cB, sim.field_bc; time = sim.time)

@@ -655,17 +655,18 @@ end
 Evaluate limited 2nd-order MUSCL slope from left difference `dL` and right difference `dR`
 (`lim_type == 1`: minmod, `2`: van Leer, `3`: monotonized central).
 """
-@inline function muscl_slope(lim_type::Int, dL::Float64, dR::Float64)::Float64
-    if lim_type == 0 || dL * dR <= 0.0
-        return 0.0
+@inline function muscl_slope(lim_type::Int, dL::T, dR::T)::T where {T <: AbstractFloat}
+    z0 = zero(T)
+    if lim_type == 0 || dL * dR <= z0
+        return z0
     elseif lim_type == 1 # minmod
-        return dL > 0.0 ? min(dL, dR) : max(dL, dR)
+        return dL > z0 ? min(dL, dR) : max(dL, dR)
     elseif lim_type == 2 # van Leer
-        return 2.0 * dL * dR / (dL + dR)
+        return T(2) * dL * dR / (dL + dR)
     elseif lim_type == 3 # monotonized central (MC)
-        c = 0.5 * (dL + dR)
-        s = dL > 0.0 ? 1.0 : -1.0
-        return s * min(2.0 * abs(dL), min(2.0 * abs(dR), abs(c)))
+        c = T(0.5) * (dL + dR)
+        s = dL > z0 ? one(T) : -one(T)
+        return s * min(T(2) * abs(dL), min(T(2) * abs(dR), abs(c)))
     end
-    return 0.0
+    return z0
 end

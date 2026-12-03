@@ -256,11 +256,13 @@ end
 Evaluate electron pressure `Pe` from density `rho` matching `PicHybrid.cpp`.
 """
 @inline function polytropic_closure(
-        rho::Float64, p0::Float64, inv_rho0::Float64, gamma::Float64, Te::Float64
-    )::Float64
-    if rho <= 0.0
-        return 0.0
-    elseif abs(gamma - 1.0) <= 1.0e-6 || inv_rho0 <= 0.0
+        rho::T, p0::T, inv_rho0::T, gamma::T, Te::T,
+    )::T where {T <: AbstractFloat}
+    z0 = zero(T)
+    o1 = one(T)
+    if rho <= z0
+        return z0
+    elseif abs(gamma - o1) <= T(1.0e-6) || inv_rho0 <= z0
         return rho * Te
     else
         return p0 * (rho * inv_rho0)^gamma

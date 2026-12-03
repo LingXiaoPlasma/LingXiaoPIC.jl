@@ -930,6 +930,7 @@ function _run_stage43_parity_suite()
 end
 
 @testset "LingXiaoPIC Stage 4.1 + 4.2 + 4.3 GPU Backend" begin
+    is_sp = AMReX.AMREX_REAL_TYPE === Float32
     if haskey(ENV, "LINGXIAO_PIC_GPU_PARITY_OUT")
         res = Dict{String, Any}(
             "stage41" => _run_stage41_parity_suite(),
@@ -948,7 +949,11 @@ end
             ref41 = haskey(ref, "stage41") ? ref["stage41"] : ref
             for k in sort!(collect(keys(ref41)))
                 @testset "$k" begin
-                    _compare_values(k, got41[k], ref41[k])
+                    _compare_values(
+                        k, got41[k], ref41[k];
+                        rtol = is_sp ? 1.0e-3 : 1.0e-11,
+                        atol = is_sp ? 1.0e-4 : 1.0e-12,
+                    )
                 end
             end
         end
@@ -961,8 +966,8 @@ end
                     @testset "$k" begin
                         _compare_values(
                             k, got42[k], ref42[k];
-                            rtol = is_cc ? 1.0e-9 : 1.0e-10,
-                            atol = is_cc ? 1.0e-10 : 1.0e-11,
+                            rtol = is_sp ? (is_cc ? 5.0e-3 : 1.0e-3) : (is_cc ? 1.0e-9 : 1.0e-10),
+                            atol = is_sp ? (is_cc ? 5.0e-4 : 1.0e-4) : (is_cc ? 1.0e-10 : 1.0e-11),
                         )
                     end
                 end
@@ -974,7 +979,11 @@ end
                 ref43 = ref["stage43"]
                 for k in sort!(collect(keys(ref43)))
                     @testset "$k" begin
-                        _compare_values(k, got43[k], ref43[k]; rtol = 1.0e-11, atol = 1.0e-12)
+                        _compare_values(
+                            k, got43[k], ref43[k];
+                            rtol = is_sp ? 1.0e-3 : 1.0e-11,
+                            atol = is_sp ? 1.0e-4 : 1.0e-12,
+                        )
                     end
                 end
             end
@@ -1011,7 +1020,7 @@ end
             step_implicit_pic!(isim_ec, 0.05)
         end
         e1 = calc_B_energy(g_inv, isim_ec.center_B) + calc_E_energy(g_inv, isim_ec.node_E) + isim_ec.total_plasma_energy
-        @test abs(e1 - e0) / max(e0, 1.0e-30) < 1.0e-11
+        @test abs(e1 - e0) / max(e0, 1.0e-30) < (is_sp ? 1.0e-4 : 1.0e-11)
 
         # 2. Mode 2 Charge-conserving Gauss's law preservation div(E) - 4*pi*rho_q
         isim_cc_inv = ImplicitPICSimulation(
@@ -1033,9 +1042,9 @@ end
         div_node_to_center!(isim_cc_inv.node_E[1], isim_cc_inv.center_div_E[1], inv_cell_size(g_inv, 0); is_fake_2d = true)
         average_node_to_center!(isim_cc_inv.node_net_charge[1], isim_cc_inv.center_divE_rhs[1]; is_fake_2d = true)
         r_after = maximum(abs.(_dump_mf(isim_cc_inv.center_div_E[1]) .- LingXiaoPIC.fourPI .* _dump_mf(isim_cc_inv.center_divE_rhs[1])))
-        @test isim_cc_inv.last_nl_rnorm < 1.0e-10
-        @test abs(r_after - r_before) < 1.0e-10
-        @test abs(e1_cc - e0_cc) / max(e0_cc, 1.0e-30) < 1.0e-10
+        @test isim_cc_inv.last_nl_rnorm < (is_sp ? 1.0e-3 : 1.0e-10)
+        @test abs(r_after - r_before) < (is_sp ? 1.0e-3 : 1.0e-10)
+        @test abs(e1_cc - e0_cc) / max(e0_cc, 1.0e-30) < (is_sp ? 1.0e-3 : 1.0e-10)
     end
 
     @testset "Stage 4.2 Binary Coulomb Collisions GPU Physics" begin
@@ -1058,10 +1067,10 @@ end
             end
             @test n_pairs > 0
             st1 = _owned_moment_totals(sp, g)
-            @test isapprox(st1.mom[1], st0.mom[1]; atol = 1.0e-12)
-            @test isapprox(st1.mom[2], st0.mom[2]; atol = 1.0e-12)
-            @test isapprox(st1.mom[3], st0.mom[3]; atol = 1.0e-12)
-            @test isapprox(st1.ke, st0.ke; rtol = 1.0e-12)
+            @test isapprox(st1.mom[1], st0.mom[1]; atol = is_sp ? 1.0e-4 : 1.0e-12)
+            @test isapprox(st1.mom[2], st0.mom[2]; atol = is_sp ? 1.0e-4 : 1.0e-12)
+            @test isapprox(st1.mom[3], st0.mom[3]; atol = is_sp ? 1.0e-4 : 1.0e-12)
+            @test isapprox(st1.ke, st0.ke; rtol = is_sp ? 1.0e-4 : 1.0e-12)
             @test st1.pdiag[1] < st0.pdiag[1]
             @test st1.pdiag[2] > st0.pdiag[2]
             @test st1.pdiag[3] > st0.pdiag[3]
@@ -1089,9 +1098,9 @@ end
             sa1 = _owned_moment_totals(sp_a, g2)
             sb1 = _owned_moment_totals(sp_b, g2)
             for c in 1:3
-                @test isapprox(sa1.mom[c] + sb1.mom[c], sa0.mom[c] + sb0.mom[c]; atol = 1.0e-12)
+                @test isapprox(sa1.mom[c] + sb1.mom[c], sa0.mom[c] + sb0.mom[c]; atol = is_sp ? 1.0e-4 : 1.0e-12)
             end
-            @test isapprox(sa1.ke + sb1.ke, sa0.ke + sb0.ke; rtol = 1.0e-12)
+            @test isapprox(sa1.ke + sb1.ke, sa0.ke + sb0.ke; rtol = is_sp ? 1.0e-4 : 1.0e-12)
             @test sa1.ke < sa0.ke && sb1.ke > sb0.ke
         end
     end
@@ -1134,7 +1143,7 @@ end
             @test Int(AMReX.total_number_of_particles(sp_ion.pc)) == ni0 + res_iz.collided
             @test Int(AMReX.total_number_of_particles(sp_ele.pc)) == ne0 + res_iz.collided
             q1_net = _owned_moment_totals(sp_ion, g).rho + _owned_moment_totals(sp_ele, g).rho
-            @test isapprox(q1_net, q0_net; atol = 1.0e-12)
+            @test isapprox(q1_net, q0_net; atol = is_sp ? 1.0e-5 : 1.0e-12)
         end
 
         # Excitation threshold + charge exchange (same-species and cross-species)
@@ -1237,7 +1246,7 @@ end
             sim_io2 = HybridSimulation(g_io2, [sp_io]; solver_cfg = HybridSolverConfig(electron_temperature = 0.01))
             load_checkpoint!(sim_io2, ckpt_dir)
             @test Int(AMReX.total_number_of_particles(sim_io2.species[1].pc)) == np_orig
-            @test isapprox(calc_B_energy(g_io2, sim_io2.center_B), eb_orig; rtol = 1.0e-12)
+            @test isapprox(calc_B_energy(g_io2, sim_io2.center_B), eb_orig; rtol = is_sp ? 1.0e-6 : 1.0e-12)
         end
 
         # 2. Split & Merge exact conservation (2D & 3D)
@@ -1260,21 +1269,21 @@ end
             @test n_sp == n0
             @test Int(AMReX.total_number_of_particles(sp_sm.pc)) == 2 * n0
             inv1 = _gpu_particle_invariants(sp_sm, g_sm)
-            @test isapprox(inv1.mass, inv0.mass; rtol = 1.0e-13)
-            @test isapprox(inv1.px, inv0.px; atol = 1.0e-12)
-            @test isapprox(inv1.py, inv0.py; atol = 1.0e-12)
-            @test isapprox(inv1.pz, inv0.pz; atol = 1.0e-12)
-            @test isapprox(inv1.ke, inv0.ke; rtol = 1.0e-12)
+            @test isapprox(inv1.mass, inv0.mass; rtol = is_sp ? 1.0e-5 : 1.0e-13)
+            @test isapprox(inv1.px, inv0.px; atol = is_sp ? 1.0e-5 : 1.0e-12)
+            @test isapprox(inv1.py, inv0.py; atol = is_sp ? 1.0e-5 : 1.0e-12)
+            @test isapprox(inv1.pz, inv0.pz; atol = is_sp ? 1.0e-5 : 1.0e-12)
+            @test isapprox(inv1.ke, inv0.ke; rtol = is_sp ? 1.0e-5 : 1.0e-12)
 
             n_mg = merge_particles!(sp_sm, g_sm, SplitMergeConfig(enable_split = false, enable_merge = true, merge_limit = 1.0, n_part_combine = 6, n_part_new = 5); rng = MersenneTwister(4322))
             @test n_mg > 0
             @test Int(AMReX.total_number_of_particles(sp_sm.pc)) == 2 * n0 - n_mg
             inv2 = _gpu_particle_invariants(sp_sm, g_sm)
-            @test isapprox(inv2.mass, inv0.mass; rtol = 1.0e-12)
-            @test isapprox(inv2.px, inv0.px; atol = 1.0e-11)
-            @test isapprox(inv2.py, inv0.py; atol = 1.0e-11)
-            @test isapprox(inv2.pz, inv0.pz; atol = 1.0e-11)
-            @test isapprox(inv2.ke, inv0.ke; rtol = 1.0e-11)
+            @test isapprox(inv2.mass, inv0.mass; rtol = is_sp ? 1.0e-5 : 1.0e-12)
+            @test isapprox(inv2.px, inv0.px; atol = is_sp ? 1.0e-5 : 1.0e-11)
+            @test isapprox(inv2.py, inv0.py; atol = is_sp ? 1.0e-5 : 1.0e-11)
+            @test isapprox(inv2.pz, inv0.pz; atol = is_sp ? 1.0e-5 : 1.0e-11)
+            @test isapprox(inv2.ke, inv0.ke; rtol = is_sp ? 1.0e-5 : 1.0e-11)
         end
 
         # 3. Reactions (ChemistryReaction + apply_reactions! + TwoWay GriddedNeutralField + IonosphereEmission)
@@ -1318,8 +1327,8 @@ end
         @test cnt_em[1] > 0 && cnt_em[1] == cnt_em[2]
         inv_ei = _gpu_particle_invariants(esim_em.species[1], g_em2)
         inv_ee = _gpu_particle_invariants(esim_em.species[2], g_em2)
-        @test isapprox(inv_ei.mass, 2.0 * dt_em * 16.0; rtol = 1.0e-10)
-        @test isapprox(inv_ei.charge + inv_ee.charge, 0.0; atol = 1.0e-10)
+        @test isapprox(inv_ei.mass, 2.0 * dt_em * 16.0; rtol = is_sp ? 1.0e-5 : 1.0e-10)
+        @test isapprox(inv_ei.charge + inv_ee.charge, 0.0; atol = is_sp ? 1.0e-5 : 1.0e-10)
 
         # 4. TestParticleTracker init_test_particles_from_pic! & relativistic gyromotion
         tp_rel = TestParticleTracker(g_rx2; charge = 1.0, mass = 1.0, relativistic = true, record_history = true)
@@ -1330,7 +1339,7 @@ end
         end
         st_r = last(tp_rel.trajectories[pids_r[1]])
         gamma1 = sqrt(1.0 + st_r.ux^2 + st_r.uy^2 + st_r.uz^2)
-        @test isapprox(gamma1, gamma0; rtol = 1.0e-12)
+        @test isapprox(gamma1, gamma0; rtol = is_sp ? 1.0e-5 : 1.0e-12)
 
         tp_from_pic = TestParticleTracker(g_rx2; charge = 1.0, mass = 1.0, record_history = false)
         ids_fp = init_test_particles_from_pic!(tp_from_pic, hsim_2w.species[1], g_rx2; stride = 4, max_particles = 16)

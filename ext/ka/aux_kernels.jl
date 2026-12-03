@@ -458,12 +458,12 @@ end
         if AMReX.is_valid_idcpu(soa.idcpu[p])
             inside = true
             if region !== nothing
-                zp = is_fake_2d ? 0.0 : soa.pz[p]
-                inside = LP.contains_point(region, soa.px[p], soa.py[p], zp)
+                zp = is_fake_2d ? 0.0 : Float64(soa.pz[p])
+                inside = LP.contains_point(region, Float64(soa.px[p]), Float64(soa.py[p]), zp)
             end
             if inside
                 val = _vdf_scalar_dev(
-                    comp_code, soa.real[LP.iup_][p], soa.real[LP.ivp_][p], soa.real[LP.iwp_][p], relativistic,
+                    comp_code, Float64(soa.real[LP.iup_][p]), Float64(soa.real[LP.ivp_][p]), Float64(soa.real[LP.iwp_][p]), relativistic,
                 )
                 val < mn && (mn = val)
                 val > mx && (mx = val)
@@ -502,17 +502,17 @@ end
         if AMReX.is_valid_idcpu(soa.idcpu[p])
             inside = true
             if region !== nothing
-                zp = is_fake_2d ? 0.0 : soa.pz[p]
-                inside = LP.contains_point(region, soa.px[p], soa.py[p], zp)
+                zp = is_fake_2d ? 0.0 : Float64(soa.pz[p])
+                inside = LP.contains_point(region, Float64(soa.px[p]), Float64(soa.py[p]), zp)
             end
             if inside
                 val = _vdf_scalar_dev(
-                    comp_code, soa.real[LP.iup_][p], soa.real[LP.ivp_][p], soa.real[LP.iwp_][p], relativistic,
+                    comp_code, Float64(soa.real[LP.iup_][p]), Float64(soa.real[LP.ivp_][p]), Float64(soa.real[LP.iwp_][p]), relativistic,
                 )
                 if v_lo <= val <= v_hi
                     idx = unsafe_trunc(Int, floor((val - v_lo) * inv_dv)) + 1
                     idx = clamp(idx, 1, nbins)
-                    w = abs(soa.real[LP.iqp_][p])
+                    w = Float64(abs(soa.real[LP.iqp_][p]))
                     Atomix.@atomic d_hist[idx] += w
                     Atomix.@atomic d_hist[nbins + 1] += w
                 end
@@ -681,13 +681,13 @@ end
         if AMReX.is_valid_idcpu(soa.idcpu[p])
             inside = true
             if region !== nothing
-                zp = is_fake_2d ? 0.0 : soa.pz[p]
-                inside = LP.contains_point(region, soa.px[p], soa.py[p], zp)
+                zp = is_fake_2d ? 0.0 : Float64(soa.pz[p])
+                inside = LP.contains_point(region, Float64(soa.px[p]), Float64(soa.py[p]), zp)
             end
             if inside
-                up = soa.real[LP.iup_][p]
-                vp = soa.real[LP.ivp_][p]
-                wp = soa.real[LP.iwp_][p]
+                up = Float64(soa.real[LP.iup_][p])
+                vp = Float64(soa.real[LP.ivp_][p])
+                wp = Float64(soa.real[LP.iwp_][p])
                 v1 = _vdf_scalar_dev(c1, up, vp, wp, relativistic)
                 v2 = _vdf_scalar_dev(c2, up, vp, wp, relativistic)
                 v1 < mn1 && (mn1 = v1); v1 > mx1 && (mx1 = v1)
@@ -733,19 +733,19 @@ end
         if AMReX.is_valid_idcpu(soa.idcpu[p])
             inside = true
             if region !== nothing
-                zp = is_fake_2d ? 0.0 : soa.pz[p]
-                inside = LP.contains_point(region, soa.px[p], soa.py[p], zp)
+                zp = is_fake_2d ? 0.0 : Float64(soa.pz[p])
+                inside = LP.contains_point(region, Float64(soa.px[p]), Float64(soa.py[p]), zp)
             end
             if inside
-                up = soa.real[LP.iup_][p]
-                vp = soa.real[LP.ivp_][p]
-                wp = soa.real[LP.iwp_][p]
+                up = Float64(soa.real[LP.iup_][p])
+                vp = Float64(soa.real[LP.ivp_][p])
+                wp = Float64(soa.real[LP.iwp_][p])
                 v1 = _vdf_scalar_dev(c1, up, vp, wp, relativistic)
                 v2 = _vdf_scalar_dev(c2, up, vp, wp, relativistic)
                 if (r1_lo <= v1 <= r1_hi) && (r2_lo <= v2 <= r2_hi)
                     ix = clamp(unsafe_trunc(Int, floor((v1 - r1_lo) * inv_d1)) + 1, 1, nx)
                     iy = clamp(unsafe_trunc(Int, floor((v2 - r2_lo) * inv_d2)) + 1, 1, ny)
-                    w = abs(soa.real[LP.iqp_][p])
+                    w = Float64(abs(soa.real[LP.iqp_][p]))
                     Atomix.@atomic d_hist[ix + (iy - 1) * nx] += w
                     Atomix.@atomic d_hist[ncells + 1] += w
                 end
@@ -926,10 +926,10 @@ end
     stride = ng * 256
     @inbounds while p <= np
         if AMReX.is_valid_idcpu(soa.idcpu[p])
-            xp = soa.px[p]; yp = soa.py[p]; zp = is_fake_2d ? 0.0 : soa.pz[p]
+            xp = Float64(soa.px[p]); yp = Float64(soa.py[p]); zp = is_fake_2d ? 0.0 : Float64(soa.pz[p])
             inside = region !== nothing ? LP.contains_point(region, xp, yp, zp) : true
             if inside
-                up = soa.real[LP.iup_][p]; vp = soa.real[LP.ivp_][p]; wp = soa.real[LP.iwp_][p]
+                up = Float64(soa.real[LP.iup_][p]); vp = Float64(soa.real[LP.ivp_][p]); wp = Float64(soa.real[LP.iwp_][p])
                 vx, vy, vz = LP._particle_vel_3d(up, vp, wp, relativistic)
                 (i0, j0, k0), _, w_cic = LP.find_node_interpolation_cic(xp, yp, zp, plo, inv_dx, is_fake_2d)
                 bx, by, bz = LP.interpolate_node_vector_cic(B_arr, i0, j0, k0, w_cic, is_fake_2d)
@@ -976,10 +976,10 @@ end
     p = @index(Global, Linear)
     @inbounds if p <= np
         if AMReX.is_valid_idcpu(soa.idcpu[p])
-            xp = soa.px[p]; yp = soa.py[p]; zp = is_fake_2d ? 0.0 : soa.pz[p]
+            xp = Float64(soa.px[p]); yp = Float64(soa.py[p]); zp = is_fake_2d ? 0.0 : Float64(soa.pz[p])
             inside = region !== nothing ? LP.contains_point(region, xp, yp, zp) : true
             if inside
-                up = soa.real[LP.iup_][p]; vp = soa.real[LP.ivp_][p]; wp = soa.real[LP.iwp_][p]
+                up = Float64(soa.real[LP.iup_][p]); vp = Float64(soa.real[LP.ivp_][p]); wp = Float64(soa.real[LP.iwp_][p])
                 vx, vy, vz = LP._particle_vel_3d(up, vp, wp, relativistic)
                 (i0, j0, k0), _, w_cic = LP.find_node_interpolation_cic(xp, yp, zp, plo, inv_dx, is_fake_2d)
                 bx, by, bz = LP.interpolate_node_vector_cic(B_arr, i0, j0, k0, w_cic, is_fake_2d)
@@ -990,7 +990,7 @@ end
                 if (par_lo <= vpar <= par_hi) && (perp_lo <= vperp <= perp_hi)
                     ip = clamp(unsafe_trunc(Int, floor((vpar - par_lo) * inv_dpar)) + 1, 1, npar)
                     iq = clamp(unsafe_trunc(Int, floor((vperp - perp_lo) * inv_dperp)) + 1, 1, nperp)
-                    w = abs(soa.real[LP.iqp_][p])
+                    w = Float64(abs(soa.real[LP.iqp_][p]))
                     Atomix.@atomic d_hist[ip + (iq - 1) * npar] += w
                     Atomix.@atomic d_hist[ncells + 1] += w
                 end
@@ -1383,8 +1383,9 @@ end
     p = @index(Global, Linear)
     @inbounds if p <= np
         if AMReX.is_valid_idcpu(soa.idcpu[p])
-            xp = soa.px[p]; yp = soa.py[p]; zp = soa.pz[p]
-            ux = soa.real[LP.iup_][p]; uy = soa.real[LP.ivp_][p]; uz = soa.real[LP.iwp_][p]
+            PT = eltype(soa.px)
+            xp = Float64(soa.px[p]); yp = Float64(soa.py[p]); zp = Float64(soa.pz[p])
+            ux = Float64(soa.real[LP.iup_][p]); uy = Float64(soa.real[LP.ivp_][p]); uz = Float64(soa.real[LP.iwp_][p])
 
             ex, ey, ez = 0.0, 0.0, 0.0
             bx, by, bz = 0.0, 0.0, 0.0
@@ -1439,7 +1440,7 @@ end
                 LP.apply_particle_domain_bc!(
                     soa.px, soa.py, soa.pz,
                     soa.real[LP.iup_], soa.real[LP.ivp_], soa.real[LP.iwp_],
-                    soa.idcpu, p, plo, phi, is_per, pbc, is_fake_2d,
+                    soa.idcpu, p, PT.(plo), PT.(phi), is_per, pbc, is_fake_2d,
                 )
                 if record_history && AMReX.is_valid_idcpu(soa.idcpu[p])
                     d_mu[p] = LP.calc_magnetic_moment(
@@ -1479,7 +1480,7 @@ function LP._gpu_step_test_particles!(
     can_gpu = (!has_E_fn || isbitstype(typeof(E_fn))) && (!has_B_fn || isbitstype(typeof(B_fn)))
 
     if !can_gpu
-        dummy_arr = AMReX.Array4View{Float64}(Ptr{Float64}(C_NULL), (0, 0, 0), (0, 0, 0, 0))
+        dummy_arr = AMReX.Array4View{_FT}(Ptr{_FT}(C_NULL), (0, 0, 0), (0, 0, 0, 0))
         _with_ext_stream(; sync_on_exit = true) do
             for lev in 0:(nlev - 1)
                 plo = LP.prob_lo(grid, lev)
