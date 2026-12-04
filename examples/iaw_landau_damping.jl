@@ -19,7 +19,7 @@
 #
 # Run standalone via:
 # ```bash
-# julia --project=docs examples/06_iaw_landau_damping.jl
+# julia --project=docs examples/iaw_landau_damping.jl
 # ```
 
 using AMReX

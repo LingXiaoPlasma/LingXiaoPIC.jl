@@ -23,7 +23,7 @@
 #
 # Run standalone via:
 # ```bash
-# julia --project=docs examples/07_pcai_instability.jl
+# julia --project=docs examples/pcai_instability.jl
 # ```
 
 using AMReX

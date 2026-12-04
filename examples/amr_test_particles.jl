@@ -15,7 +15,7 @@
 #
 # Run standalone via:
 # ```bash
-# julia --project=docs examples/05_amr_test_particles.jl
+# julia --project=docs examples/amr_test_particles.jl
 # ```
 
 using AMReX

@@ -11,13 +11,15 @@ const EXAMPLES_OUT = joinpath(@__DIR__, "src", "examples")
 mkpath(EXAMPLES_OUT)
 
 const DEMO_SCRIPTS = [
-    "01_waves_dispersion.jl",
-    "02_gem_reconnection.jl",
-    "03_instabilities_shocks.jl",
-    "04_planetary_interaction.jl",
-    "05_amr_test_particles.jl",
-    "06_iaw_landau_damping.jl",
-    "07_pcai_instability.jl",
+    "waves_dispersion.jl",
+    "gem_reconnection.jl",
+    "instabilities_shocks.jl",
+    "planetary_interaction.jl",
+    "amr_test_particles.jl",
+    "iaw_landau_damping.jl",
+    "pcai_instability.jl",
+    "hfa_beam_td.jl",
+    "hfa_planar_shock.jl",
 ]
 
 for script in DEMO_SCRIPTS
@@ -51,13 +53,15 @@ try
                 "Grid, Staggered Operators & BCs" => "grid_operators_bc.md",
             ],
             "Examples & Demos" => [
-                "Waves & Dispersion" => "examples/01_waves_dispersion.md",
-                "GEM Magnetic Reconnection" => "examples/02_gem_reconnection.md",
-                "Kinetic Instabilities & Shocks" => "examples/03_instabilities_shocks.md",
-                "Planetary Magnetosphere & Exosphere" => "examples/04_planetary_interaction.md",
-                "Multi-Level AMR & Test Particles" => "examples/05_amr_test_particles.md",
-                "Ion Acoustic Wave & Landau Damping" => "examples/06_iaw_landau_damping.md",
-                "Proton Cyclotron Anisotropy (PCAI)" => "examples/07_pcai_instability.md",
+                "Waves & Dispersion" => "examples/waves_dispersion.md",
+                "GEM Magnetic Reconnection" => "examples/gem_reconnection.md",
+                "Kinetic Instabilities & Shocks" => "examples/instabilities_shocks.md",
+                "Planetary Magnetosphere & Exosphere" => "examples/planetary_interaction.md",
+                "Multi-Level AMR & Test Particles" => "examples/amr_test_particles.md",
+                "Ion Acoustic Wave & Landau Damping" => "examples/iaw_landau_damping.md",
+                "Proton Cyclotron Anisotropy (PCAI)" => "examples/pcai_instability.md",
+                "Hot Flow Anomaly (Beam + TD)" => "examples/hfa_beam_td.md",
+                "Hot Flow Anomaly (Planar Shock + TD)" => "examples/hfa_planar_shock.md",
             ],
             "Physics & Solvers" => [
                 "Hybrid-PIC Solver" => "hybrid_pic.md",

@@ -14,7 +14,7 @@
 #
 # Run standalone via:
 # ```bash
-# julia --project=docs examples/03_instabilities_shocks.jl
+# julia --project=docs examples/instabilities_shocks.jl
 # ```
 
 using AMReX

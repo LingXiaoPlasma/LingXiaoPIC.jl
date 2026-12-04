@@ -16,7 +16,7 @@
 #
 # Run standalone via:
 # ```bash
-# julia --project=docs examples/02_gem_reconnection.jl
+# julia --project=docs examples/gem_reconnection.jl
 # ```
 
 using AMReX

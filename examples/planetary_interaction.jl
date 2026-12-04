@@ -18,7 +18,7 @@
 #
 # Run standalone via:
 # ```bash
-# julia --project=docs examples/04_planetary_interaction.jl
+# julia --project=docs examples/planetary_interaction.jl
 # ```
 
 using AMReX

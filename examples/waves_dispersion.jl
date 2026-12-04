@@ -11,7 +11,7 @@
 #
 # You can run this script directly from the terminal:
 # ```bash
-# julia --project=docs examples/01_waves_dispersion.jl
+# julia --project=docs examples/waves_dispersion.jl
 # ```
 
 using AMReX

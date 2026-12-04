@@ -96,13 +96,15 @@ AMReX.amrex_finalize()
 
 Self-contained [`Literate.jl`](https://github.com/fredrikekre/Literate.jl) + [`CairoMakie.jl`](https://docs.makie.org/) demonstration scripts are available in [`examples/`](examples/):
 
-- `examples/01_waves_dispersion.jl` — Whistler, Alfvén, and light wave dispersion
-- `examples/02_gem_reconnection.jl` — GEM challenge magnetic reconnection
-- `examples/03_instabilities_shocks.jl` — Two-stream instability and shock formation
-- `examples/04_planetary_interaction.jl` — Planetary magnetosphere, intrinsic dipole/crustal field, and exospheric pickup ions
-- `examples/05_amr_test_particles.jl` — Multi-level AMR particle splitting/merging and guiding-center test particle tracing
-- `examples/06_iaw_landau_damping.jl` — Ion acoustic wave (IAW) Landau damping
-- `examples/07_pcai_instability.jl` — Proton cyclotron anisotropy instability (PCAI)
+- `examples/waves_dispersion.jl` — Whistler, Alfvén, and light wave dispersion
+- `examples/gem_reconnection.jl` — GEM challenge magnetic reconnection
+- `examples/instabilities_shocks.jl` — Two-stream instability and shock formation
+- `examples/planetary_interaction.jl` — Planetary magnetosphere, intrinsic dipole/crustal field, and exospheric pickup ions
+- `examples/amr_test_particles.jl` — Multi-level AMR particle splitting/merging and guiding-center test particle tracing
+- `examples/iaw_landau_damping.jl` — Ion acoustic wave (IAW) Landau damping
+- `examples/pcai_instability.jl` — Proton cyclotron anisotropy instability (PCAI)
+- `examples/hfa_beam_td.jl` — 2D Hot Flow Anomaly driven by a foreshock proton beam interacting with a thick tangential discontinuity (Vu et al. 2022)
+- `examples/hfa_planar_shock.jl` — 2D Hot Flow Anomaly from a moving thick tangential discontinuity interacting with a reflecting planar shock (Vu et al. 2022)
 
 ## Running the Test Suite
 

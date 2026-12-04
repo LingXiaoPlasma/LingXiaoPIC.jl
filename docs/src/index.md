@@ -12,7 +12,7 @@ hero:
       link: /getting_started
     - theme: brand
       text: Runnable Demos
-      link: /examples/01_waves_dispersion
+      link: /examples/waves_dispersion
     - theme: alt
       text: Hybrid-PIC Guide
       link: /hybrid_pic
