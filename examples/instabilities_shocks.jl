@@ -9,8 +9,7 @@
 #    electrostatic wave growth and phase-space $(x, u_x)$ vortex trapping.
 # 2. **Magnetized Compressional Shocktube (`HybridSimulation`)**:
 #    Evolves a high-density, compressed magnetic structure in Hybrid-PIC using 2nd-order
-#    MUSCL-Rusanov upwind dissipation (`use_upwind = true`, `upwind_limiter_theta = 1.5`)
-#    and hyper-resistive current-sheet smoothing.
+#    MUSCL-Rusanov upwind dissipation (`use_upwind = true`, `upwind_limiter_theta = 1.5`).
 #
 # Run standalone via:
 # ```bash
@@ -146,7 +145,6 @@ h_cfg = HybridSolverConfig(
     use_upwind = true,
     upwind_limiter_theta = 1.5,
     electron_temperature = 0.05,
-    eta_hyper = 1.0e-4,
 )
 
 sim_sh = HybridSimulation(grid_sh, [sp_sh]; solver_cfg = h_cfg)

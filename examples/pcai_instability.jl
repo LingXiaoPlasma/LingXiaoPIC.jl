@@ -72,7 +72,8 @@ opt_pcai = HybridOptions(;
     use_hall = true,
     smooth_moments = true,
     n_smooth_moments = 1,
-    use_upwind = false,
+    use_upwind = true,
+    upwind_limiter_theta = 1.5,
 )
 
 sim_pcai = HybridSimulation(grid_pcai, [sp_pcai]; units = us, options = opt_pcai)

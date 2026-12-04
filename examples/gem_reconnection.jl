@@ -13,6 +13,8 @@
 #   and evolving the double current sheet from its initial state ($t = 0.63\,\Omega_{ci}^{-1} \approx 0.10\,T_{ci}$)
 #   into the nonlinear reconnection regime ($t = 12.0\,\Omega_{ci}^{-1} \approx 1.91\,T_{ci}$),
 #   forming magnetic islands (plasmoids) and the signature **quadrupolar Hall magnetic field** $B_z(x, y)$.
+# - Stabilizing the magnetic field advance with pure 2nd-order MUSCL-Rusanov upwind diffusion
+#   (`use_upwind = true`, `upwind_limiter_theta = 1.5`) without explicit resistivity or hyper-resistivity.
 #
 # Run standalone via:
 # ```bash
@@ -90,13 +92,9 @@ solver_cfg = HybridSolverConfig(
     use_hall = true,
     electron_temperature = Te,
     electron_gamma = 1.0,
-    eta_resistivity = 2.0e-4,
-    eta_hyper = 1.0e-4,
     rho_min_ohm = 0.05,
     smooth_moments = true,
     n_smooth_moments = 2,
-    smooth_E = true,
-    n_smooth_E = 1,
     use_upwind = true,
     upwind_limiter_theta = 1.5,
 )

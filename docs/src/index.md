@@ -22,7 +22,7 @@ hero:
 
 features:
   - title: Hybrid-PIC & Generalized Ohm's Law
-    details: Kinetic ion macro-particles coupled to a massless fluid electron closure with Predictor-Corrector RK4/SSPRK3 magnetic sub-cycling, Hall, ambipolar pressure, resistive, and hyper-resistive terms.
+    details: Kinetic ion macro-particles coupled to a massless fluid electron closure with Predictor-Corrector RK4/SSPRK3 magnetic sub-cycling, Hall, ambipolar pressure, and MUSCL-Rusanov upwind diffusion (plus optional resistive/hyper-resistive terms for compatibility and comparison).
   - title: Semi-Implicit (θ-Scheme) Full-PIC
     details: Unconditionally stable θ-implicit Maxwell field solver with Esirkepov charge-conserving current deposition, 81/243-component nodal mass matrix, matrix-free Krylov.jl GMRES/BiCGSTAB, and accurate div(E) cleaning.
   - title: Block-Structured AMR & Exact Resampling

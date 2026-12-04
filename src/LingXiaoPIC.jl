@@ -10,8 +10,8 @@ Provides:
 - Pure-SoA `PicParticles` with non-relativistic & relativistic Boris pushers, 14-moment
   deposition, and Esirkepov charge-conserving current deposition.
 - Hybrid-PIC solver (`HybridSimulation`) with Predictor-Corrector magnetic sub-cycling,
-  generalized Ohm's law (convective, Hall, ambipolar electron pressure, resistive &
-  hyper-resistive dissipation), and internal body obstacles.
+  generalized Ohm's law (convective, Hall, ambipolar electron pressure, MUSCL-Rusanov upwind
+  diffusion, and optional resistive/hyper-resistive dissipation), and internal body obstacles.
 - Semi-implicit ($\theta$-scheme) full-PIC solver (`ImplicitPICSimulation`) with particle
   mass matrix $M_{ij}$, matrix-free `Krylov.jl` GMRES/BiCGSTAB solvers, and accurate
   $\nabla\cdot\mathbf{E}$ cleaning.

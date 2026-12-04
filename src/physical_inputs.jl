@@ -128,8 +128,9 @@ PICGrid(us::AbstractUnitSystem, d::Domain; kwargs...) = PICGrid(to_config(us, d)
 
 Physical options for [`HybridSimulation`](@ref): electron temperature `Te` (K or eV),
 reference plasma number density `n_ref` for the polytropic electron closure (proton-mass
-weighted), resistivity `eta` [Ω·m], hyper-resistivity `eta_hyper` [Ω·m³], and a fixed
-upwind speed. All other keywords are dimensionless and forwarded to
+weighted), resistivity `eta` [Ω·m], hyper-resistivity `eta_hyper` [Ω·m³] (retained for
+backward compatibility and comparison; prefer `use_upwind = true` in almost all cases), and
+a fixed upwind speed. All other keywords are dimensionless and forwarded to
 [`HybridSolverConfig`](@ref).
 """
 struct HybridOptions{K}

@@ -246,9 +246,11 @@ end
 
 Numerical parameters for the `HybridSimulation` solver, including RK4/SSPRK3 Faraday sub-cycling,
 Hall and ambipolar electron pressure terms, electron pressure fluid evolution (advection,
-Spitzer/field-aligned heat conduction, e–i heating), resistive ($\eta$) and hyper-resistive ($\eta_H$)
-dissipation (global and regional), hyperbolic $\nabla\cdot\mathbf{B}$ cleaning, and MUSCL upwind
-magnetic dissipation.
+Spitzer/field-aligned heat conduction, e–i heating), MUSCL-Rusanov upwind magnetic diffusion
+(`use_upwind = true`, preferred over hyper-resistivity in almost all cases), hyperbolic
+$\nabla\cdot\mathbf{B}$ cleaning, and resistive ($\eta$) / hyper-resistive ($\eta_H$)
+dissipation (global and regional; `eta_hyper` is retained for backward compatibility and
+comparison).
 """
 Base.@kwdef struct HybridSolverConfig
     use_rk4::Bool = true              # true: RK4, false: SSPRK3

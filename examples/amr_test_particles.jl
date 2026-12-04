@@ -51,7 +51,13 @@ sp_amr = SpeciesConfig(
 )
 sim_amr = HybridSimulation(
     grid_amr, [sp_amr];
-    solver_cfg = HybridSolverConfig(use_rk4 = true, n_subcycle = 2, use_hall = true)
+    solver_cfg = HybridSolverConfig(
+        use_rk4 = true,
+        n_subcycle = 2,
+        use_hall = true,
+        use_upwind = true,
+        upwind_limiter_theta = 1.5,
+    ),
 )
 init_particles_maxwellian!(sim_amr.species[1], grid_amr; rng = MersenneTwister(1200))
 init_hybrid_fields!(

@@ -8,7 +8,7 @@ In the **Hybrid-PIC** model ([`HybridSimulation`](@ref)), ions (and optional hea
 
 The nodal electric field $\mathbf{E}$ is evaluated from the generalized Ohm's law ([`assemble_ohm_E!`](@ref)):
 
-$$\mathbf{E} = -\mathbf{u}_i \times \mathbf{B} + \frac{1}{\rho_{\text{eff}}}\mathbf{J} \times \mathbf{B} - \frac{\nabla p_e}{\rho_{\text{eff}}} + \eta \mathbf{J} - \eta_H \nabla^2 \mathbf{J}$$
+$$\mathbf{E} = -\mathbf{u}_i \times \mathbf{B} + \frac{1}{\rho_{\text{eff}}}\mathbf{J} \times \mathbf{B} - \frac{\nabla p_e}{\rho_{\text{eff}}} + \mathbf{E}_{\text{upwind}} + \eta \mathbf{J} - \eta_H \nabla^2 \mathbf{J}$$
 
 where:
 - $\mathbf{J} = \frac{1}{4\pi}\nabla \times \mathbf{B}$ is the total current density (in Gaussian-normalized FLEKS units where $4\pi$ is absorbed via `invFourPI`),
@@ -16,15 +16,16 @@ where:
 - $-\mathbf{u}_i \times \mathbf{B}$ is the convective (ideal MHD) electric field,
 - $\frac{1}{\rho_{\text{eff}}}\mathbf{J} \times \mathbf{B}$ is the **Hall term** (`use_hall = true`), which decouples ions and electrons at ion inertial scales $d_i$ and supports dispersive Whistler waves,
 - $-\frac{\nabla p_e}{\rho_{\text{eff}}}$ is the **ambipolar electron pressure gradient** ([`compute_ambipolar_E!`](@ref)), supporting either an adiabatic/isothermal polytropic closure $p_e = p_{e0}(\rho/\rho_0)^{\gamma_e}$ or a full advection-compression PDE for $p_e$ (`use_electron_pressure_eq = true`) discretized with 2nd-order MUSCL-Rusanov fluxes,
-- $\eta \mathbf{J}$ and $-\eta_H \nabla^2 \mathbf{J}$ provide resistive (`eta_resistivity`) and hyper-resistive (`eta_hyper`) current sheet dissipation.
+- $\mathbf{E}_{\text{upwind}}$ is the **2nd-order MUSCL-Rusanov upwind diffusion** (`use_upwind = true`, `upwind_limiter_theta`), the **recommended** magnetic stabilization mechanism in almost all cases: it scales with local characteristic wave speed rather than $k^4$, avoids the severe $\Delta t \propto \Delta x^4$ explicit stability penalty, and preserves discrete $\nabla\cdot\mathbf{B} = 0$ to machine precision through Faraday's curl,
+- $\eta \mathbf{J}$ (`eta_resistivity`) provides physical resistive diffusion, and $-\eta_H \nabla^2 \mathbf{J}$ (`eta_hyper`) provides hyper-resistive current sheet dissipation, retained only for backward compatibility and comparison purposes.
 
 ### Faraday's Law & Magnetic Sub-Cycling
 
 The cell-centered magnetic field $\mathbf{B}_c$ is advanced via Faraday's law:
 
-$$\frac{\partial \mathbf{B}_c}{\partial t} = -\nabla \times \mathbf{E}_n + \mathbf{D}_{\text{upwind}}(\mathbf{B}_c)$$
+$$\frac{\partial \mathbf{B}_c}{\partial t} = -\nabla \times \mathbf{E}_n$$
 
-using either classical 4-stage Runge-Kutta (`use_rk4 = true`) or 3-stage Strong-Stability-Preserving Runge-Kutta (`use_rk4 = false`, SSPRK3), sub-cycled `n_subcycle` times per ion particle step $\Delta t$ ([`update_B_hybrid!`](@ref)).
+where $\mathbf{E}_n$ includes the generalized Ohm's law terms above (including $\mathbf{E}_{\text{upwind}}$ when `use_upwind = true`, ensuring $\nabla\cdot\mathbf{B}_c = 0$ is preserved identically), using either classical 4-stage Runge-Kutta (`use_rk4 = true`) or 3-stage Strong-Stability-Preserving Runge-Kutta (`use_rk4 = false`, SSPRK3), sub-cycled `n_subcycle` times per ion particle step $\Delta t$ ([`update_B_hybrid!`](@ref)).
 
 ### Predictor-Corrector Time Integration
 

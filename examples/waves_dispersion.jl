@@ -62,7 +62,7 @@ h_cfg = HybridSolverConfig(
     n_subcycle = 4,
     use_predictor_corrector = true,
     use_hall = true,
-    use_upwind = false,
+    use_upwind = false, # Disabled here to measure undamped linear Whistler dispersion
 )
 
 sim_w = HybridSimulation(grid_w, [ion_w]; solver_cfg = h_cfg)
