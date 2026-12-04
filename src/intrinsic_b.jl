@@ -17,6 +17,25 @@ struct DipoleB0 <: AbstractMagneticField
 end
 
 """
+    LineDipoleB0(center, moment; r_min = 0.0)
+
+Analytic 2D line dipole in the ``x``-``y`` plane in code units:
+``\\mathbf B = [2(\\mathbf m_{2D}\\cdot\\hat{\\mathbf r})\\hat{\\mathbf r} - \\mathbf m_{2D}]/r^2``
+(derived from ``A_z = (m_x r_y - m_y r_x)/r^2``), with ``B_z = 0`` and ``r`` measured in
+``(x, y)`` from `center` and clamped below by `r_min`.
+"""
+struct LineDipoleB0 <: AbstractMagneticField
+    center::SVector{2, Float64}
+    moment::SVector{2, Float64}
+    r_min::Float64
+end
+LineDipoleB0(center, moment; r_min::Real = 0.0) = LineDipoleB0(
+    SVector{2, Float64}(Float64(center[1]), Float64(center[2])),
+    SVector{2, Float64}(Float64(moment[1]), Float64(moment[2])),
+    Float64(r_min),
+)
+
+"""
     CrustalB0
 
 Crustal spherical-harmonic field (Schmidt semi-normalized, BATSRUS `ModUserMars`
@@ -59,12 +78,12 @@ end
 """
     IntrinsicBField(; dipole=nothing, crustal=nothing, extra=nothing)
 
-Static intrinsic field: sum of an optional [`DipoleB0`](@ref), an optional
-[`CrustalB0`](@ref), and an optional extra `MagnetostaticsCore.AbstractMagneticField`.
+Static intrinsic field: sum of an optional [`DipoleB0`](@ref) or [`LineDipoleB0`](@ref),
+an optional [`CrustalB0`](@ref), and an optional extra `MagnetostaticsCore.AbstractMagneticField`.
 Parametrized on the component types so every combination is type-stable.
 """
 struct IntrinsicBField{
-        D <: Union{Nothing, DipoleB0},
+        D <: Union{Nothing, DipoleB0, LineDipoleB0},
         C <: Union{Nothing, CrustalB0},
         E <: Union{Nothing, AbstractMagneticField},
     } <: AbstractMagneticField
@@ -94,6 +113,36 @@ Allocation-free analytic dipole evaluation (returns zero at the center).
     mdotr = m[1] * rh[1] + m[2] * rh[2] + m[3] * rh[3]
     return (3.0 * mdotr * rh - m) * (inv_r * inv_r * inv_r)
 end
+
+"""
+    eval_line_dipole_b(d::LineDipoleB0, x, y, z = 0.0) -> SVector{3, Float64}
+
+Allocation-free 2D line-dipole evaluation in the ``x``-``y`` plane (returns zero at `center`
+when `r_min <= 0`).
+"""
+@inline function eval_line_dipole_b(d::LineDipoleB0, x::Float64, y::Float64, z::Float64 = 0.0)
+    rx = x - d.center[1]
+    ry = y - d.center[2]
+    r2 = rx * rx + ry * ry
+    rmin2 = d.r_min * d.r_min
+    r2_eff = max(r2, rmin2)
+    r2_eff <= 0.0 && return zero(SVector{3, Float64})
+    inv_r2 = 1.0 / r2_eff
+    mdotr = d.moment[1] * rx + d.moment[2] * ry
+    factor = 2.0 * mdotr * inv_r2
+    return SVector(
+        (factor * rx - d.moment[1]) * inv_r2,
+        (factor * ry - d.moment[2]) * inv_r2,
+        0.0,
+    )
+end
+@inline eval_line_dipole_b(d::LineDipoleB0, x::Real, y::Real, z::Real = 0.0) =
+    eval_line_dipole_b(d, Float64(x), Float64(y), Float64(z))
+
+@inline _eval_dipole_component(d::DipoleB0, x::Float64, y::Float64, z::Float64) =
+    eval_dipole_b(d, x, y, z)
+@inline _eval_dipole_component(d::LineDipoleB0, x::Float64, y::Float64, z::Float64) =
+    eval_line_dipole_b(d, x, y, z)
 
 """
     eval_crustal_b(c::CrustalB0, x, y, z) -> SVector{3, Float64}
@@ -195,7 +244,7 @@ Total intrinsic field at a point (code units).
 """
 @inline function eval_b0(f::IntrinsicBField, x::Float64, y::Float64, z::Float64)
     b = zero(SVector{3, Float64})
-    f.dipole !== nothing && (b += eval_dipole_b(f.dipole, x, y, z))
+    f.dipole !== nothing && (b += _eval_dipole_component(f.dipole, x, y, z))
     f.crustal !== nothing && (b += eval_crustal_b(f.crustal, x, y, z))
     f.extra !== nothing && (b += SVector{3, Float64}(f.extra(x, y, z)))
     return b
@@ -205,6 +254,8 @@ end
 
 @inline (f::DipoleB0)(x::Real, y::Real, z::Real) =
     eval_dipole_b(f, Float64(x), Float64(y), Float64(z))
+@inline (f::LineDipoleB0)(x::Real, y::Real, z::Real) =
+    eval_line_dipole_b(f, Float64(x), Float64(y), Float64(z))
 @inline (f::CrustalB0)(x::Real, y::Real, z::Real) =
     eval_crustal_b(f, Float64(x), Float64(y), Float64(z))
 @inline (f::IntrinsicBField)(x::Real, y::Real, z::Real) =
@@ -212,7 +263,7 @@ end
 
 _b0_center_z(::AbstractMagneticField) = 0.0
 _b0_center_z(f::IntrinsicBField) =
-    f.dipole !== nothing ? f.dipole.center[3] : (f.crustal !== nothing ? f.crustal.center[3] : 0.0)
+    f.dipole isa DipoleB0 ? f.dipole.center[3] : (f.crustal !== nothing ? f.crustal.center[3] : 0.0)
 
 # read_crustal_coefficients is imported from LingXiaoIO
 
@@ -260,6 +311,41 @@ function to_config(us::AbstractUnitSystem, d::DipoleField)::DipoleB0
     beq = to_code(us, :magnetic_field, d.B_eq)
     rref = to_code(us, :length, d.r_ref)
     return DipoleB0(c, beq * rref^3 * dipole_axis(d.theta_deg, d.phi_deg))
+end
+
+"""
+    LineDipoleField(; B_eq, r_ref, angle_deg = 90.0, center = (0, 0), moment = nothing, r_min = nothing)
+
+Physical 2D line-dipole spec: equatorial field strength `B_eq` at reference radius `r_ref`
+in the ``x``-``y`` plane, with 2D dipole orientation `(cosd(angle_deg), sind(angle_deg))` and
+optional core regularization `r_min`. Alternatively give the code-unit 2D `moment` directly
+(`NormalizedUnits` only).
+"""
+Base.@kwdef struct LineDipoleField{B, R, RM, C, M}
+    B_eq::B = nothing
+    r_ref::R = nothing
+    angle_deg::Float64 = 90.0
+    center::C = (0.0, 0.0)
+    moment::M = nothing
+    r_min::RM = nothing
+end
+
+function to_config(us::AbstractUnitSystem, d::LineDipoleField)::LineDipoleB0
+    cx = Float64(to_code(us, :length, d.center[1]))
+    cy = Float64(to_code(us, :length, d.center[2]))
+    c = SVector(cx, cy)
+    rmin = d.r_min === nothing ? 0.0 : Float64(to_code(us, :length, d.r_min))
+    if d.moment !== nothing
+        us isa NormalizedUnits || throw(ArgumentError("LineDipoleField: `moment` is code-unit only; give B_eq and r_ref"))
+        m2 = SVector{2, Float64}(Float64(d.moment[1]), Float64(d.moment[2]))
+        return LineDipoleB0(c, m2, rmin)
+    end
+    (d.B_eq === nothing || d.r_ref === nothing) &&
+        throw(ArgumentError("LineDipoleField: give B_eq and r_ref (or `moment` under NormalizedUnits)"))
+    beq = Float64(to_code(us, :magnetic_field, d.B_eq))
+    rref = Float64(to_code(us, :length, d.r_ref))
+    m_dir = SVector(cosd(d.angle_deg), sind(d.angle_deg))
+    return LineDipoleB0(c, beq * rref^2 * m_dir, rmin)
 end
 
 """

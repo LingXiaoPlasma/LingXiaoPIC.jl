@@ -52,6 +52,7 @@ mutable struct ExplicitPICSimulation <: AbstractTimedObject
     disc_bc::Union{Nothing, DiscontinuityBC}
     wave_bc::Union{Nothing, WaveBoundaryManager}
     const has_inflow_injection::Bool
+    const has_open_injection::Bool
     const bc_rng::MersenneTwister
     time::Float64
     step::Int
@@ -84,6 +85,7 @@ function ExplicitPICSimulation(
         @warn "ExplicitPICSimulation: `disc_bc` was provided without any `BC_INFLOW` or `PBC_INFLOW` boundary face."
     end
     has_inflow_inj = (disc_resolved !== nothing || inflow_cfg !== nothing) && _has_inflow_pbc(part_bc, grid.is_fake_2d)
+    has_open_inj = _has_open_pbc(part_bc, grid.is_fake_2d)
     rng_main = _make_bc_rng(bc_rng)
 
     nlev = n_levels(grid)
@@ -100,7 +102,7 @@ function ExplicitPICSimulation(
         cmf(3), nmf(3), nmf(3),
         cmf(3), nmf(3), nmf(3), nmf(1),
         node_plasma, zeros(Float64, nspec), 0.0,
-        cpml, inflow_cfg, disc_resolved, wave_bc, has_inflow_inj, rng_main,
+        cpml, inflow_cfg, disc_resolved, wave_bc, has_inflow_inj, has_open_inj, rng_main,
         0.0, 0, TimerOutput("LingXiaoPIC Explicit-PIC")
     )
 end
@@ -222,7 +224,10 @@ function sum_explicit_species_moments!(sim::ExplicitPICSimulation)
                 ng = Int(AMReX.n_grow(sim.node_net_charge[lev + 1]))
                 AMReX.plus!(sim.node_net_charge[lev + 1], sim.node_plasma[s][lev + 1], 0, 0, 1, ng)
             end
-            convert_to_fluid_moments!(sp, sim.node_plasma[s][lev + 1])
+            convert_to_fluid_moments!(
+                sp, sim.node_plasma[s][lev + 1];
+                relativistic = sim.solver_cfg.relativistic,
+            )
             AMReX.fill_boundary!(sim.node_plasma[s][lev + 1], geometry(grid, lev))
             apply_fake2d_k_clamp!(sim.node_plasma[s][lev + 1], grid.is_fake_2d)
             if !sp.config.is_neutral
@@ -447,6 +452,9 @@ function step_explicit_pic!(
                 if sim.has_inflow_injection
                     _inject_sim_inflow_particles!(sim, dt, sim.time + 0.5 * dt)
                 end
+                if sim.has_open_injection
+                    _inject_sim_open_particles!(sim, dt)
+                end
                 _copy_fields!(sim.center_B, sim.center_B_n)
                 _copy_fields!(sim.node_B, sim.node_B_n)
                 _copy_fields!(sim.node_E, sim.node_E_n)
@@ -457,6 +465,9 @@ function step_explicit_pic!(
                 push_and_deposit_explicit!(sim, dt)
                 if sim.has_inflow_injection
                     _inject_sim_inflow_particles!(sim, dt, sim.time + 0.5 * dt)
+                end
+                if sim.has_open_injection
+                    _inject_sim_open_particles!(sim, dt)
                 end
             end
             @timeit sim.timer "update_EB" update_EB_explicit_leapfrog!(sim, dt; boundary_pin_cb = boundary_pin_cb)

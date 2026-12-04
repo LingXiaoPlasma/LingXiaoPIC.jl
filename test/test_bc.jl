@@ -316,5 +316,45 @@
         sum_all_species_moments!(sim)
         n_open = inject_open_particles!(sim.species[1], grid, pbc_open, sim.node_plasma[1][1], 0.1; rng = MersenneTwister(203))
         @test n_open > 0
+
+        # C9: 3D 4-node interior face average (including d == 3), vacuum_density, clamp_inward_drift, automatic stepper wiring
+        g3_open = PICGrid(GridConfig(n_cells = (4, 4, 4), prob_lo = (0.0, 0.0, 0.0), prob_hi = (2.0, 2.0, 2.0), is_periodic = (false, false, false)))
+        pbc_z = ParticleBCConfig(lo = (PBC_PERIODIC, PBC_PERIODIC, PBC_OPEN), hi = (PBC_PERIODIC, PBC_PERIODIC, PBC_OPEN))
+        sp_z = PicParticles(g3_open, SpeciesConfig(name = "ion", ppc = (2, 2, 2), density = 1.0, u_th = (0.5, 0.5, 0.5)), 1)
+        mom_z = allocate_node_mf(g3_open, 0, nMoments)
+        AMReX.set_val!(mom_z, 0.0)
+        AMReX.each_fab(mom_z) do _, vbx, arr_m
+            # Zero at (0, 0, 1), positive at (1, 0, 1) on lo-z interior face (in_k = 1)
+            arr_m[1, 0, 1, iRho_] = 4.0
+            arr_m[1, 0, 1, iPxx_] = 1.0; arr_m[1, 0, 1, iPyy_] = 1.0; arr_m[1, 0, 1, iPzz_] = 1.0
+            # Positive drift (+2.0 in +z) to test clamp_inward_drift
+            arr_m[1, 0, 1, iUz_] = 8.0
+        end
+        @test inject_open_particles!(sp_z, g3_open, pbc_z, mom_z, 0.1; vacuum_density = 2.0) == 0
+        n_clamped = inject_open_particles!(sp_z, g3_open, pbc_z, mom_z, 0.1; clamp_inward_drift = true, rng = MersenneTwister(91))
+        n_unclamped = inject_open_particles!(sp_z, g3_open, pbc_z, mom_z, 0.1; clamp_inward_drift = false, rng = MersenneTwister(91))
+        @test n_clamped > 0
+        @test n_unclamped > n_clamped
+
+        # Stepper automatic open injection
+        for sim_open in (
+                ImplicitPICSimulation(grid, [SpeciesConfig(name = "i", charge = 1.0, mass = 1.0, ppc = (2, 2, 1), density = 1.0, u_th = (0.4, 0.4, 0.4))]; part_bc = pbc_open),
+                ExplicitPICSimulation(grid, [SpeciesConfig(name = "i", charge = 1.0, mass = 1.0, ppc = (2, 2, 1), density = 1.0, u_th = (0.4, 0.4, 0.4))]; part_bc = pbc_open),
+                HybridSimulation(grid, [SpeciesConfig(name = "i", charge = 1.0, mass = 1.0, ppc = (2, 2, 1), density = 1.0, u_th = (0.4, 0.4, 0.4))]; part_bc = pbc_open, solver_cfg = HybridSolverConfig(use_predictor_corrector = false)),
+            )
+            @test sim_open.has_open_injection
+            init_particles_maxwellian!(sim_open.species[1], grid; rng = MersenneTwister(204))
+            if sim_open isa ImplicitPICSimulation
+                init_implicit_fields!(sim_open)
+                step_implicit_pic!(sim_open, 0.05)
+            elseif sim_open isa ExplicitPICSimulation
+                init_explicit_fields!(sim_open)
+                step_explicit_pic!(sim_open, 0.05)
+            else
+                init_hybrid_fields!(sim_open; B_fn = (x, y, z) -> (0.0, 0.0, 1.0))
+                step_hybrid!(sim_open, 0.05)
+            end
+            @test AMReX.total_number_of_particles(sim_open.species[1].pc) > 0
+        end
     end
 end

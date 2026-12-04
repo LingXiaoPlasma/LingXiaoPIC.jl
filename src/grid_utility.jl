@@ -646,6 +646,86 @@ function smooth_multifab!(
     return nothing
 end
 
+@inline function _in_smooth_dom(
+        i::Int, j::Int, k::Int,
+        dlo::NTuple{3, Int}, dhi::NTuple{3, Int}, check_dom::NTuple{3, Bool},
+    )::Bool
+    return (!check_dom[1] || (dlo[1] <= i <= dhi[1])) &&
+        (!check_dom[2] || (dlo[2] <= j <= dhi[2])) &&
+        (!check_dom[3] || (dlo[3] <= k <= dhi[3]))
+end
+
+"""
+    smooth_node_masked!(mf, scratch_mf, ns_mf, geom; kwargs...)
+
+Single-pass isotropic zero-flux graph-Laplacian smoother for nodal MultiFabs over unmasked
+nodes. Nodes inside `Bit.is_body` (when `use_body=true`) or outside non-periodic level-0
+physical bounds `[dlo, dhi]` stay unchanged and carry zero edge flux (`S = Sᵀ`, `S * 1 = 1`).
+"""
+function smooth_node_masked!(
+        mf::AMReX.JlMultiFab, scratch_mf::AMReX.JlMultiFab, ns_mf::AMReX.JliMultiFab,
+        geom::AMReX.JlGeometry;
+        coef::Float64 = 0.5, is_fake_2d::Bool = false, ndim::Int = 3,
+        dlo::NTuple{3, Int} = (1, 1, 1), dhi::NTuple{3, Int} = (0, 0, 0),
+        check_dom::NTuple{3, Bool} = (false, false, false), use_body::Bool = false,
+    )
+    AMReX.is_device_accessible(mf) && return _gpu_smooth_node_masked!(
+        mf, scratch_mf, ns_mf, geom, coef, is_fake_2d, ndim, dlo, dhi, check_dom, use_body,
+    )
+    nc = Int(AMReX.n_comp(mf))
+    ng = Int(AMReX.n_grow(mf))
+    max_d = max(1, is_fake_2d ? min(ndim, 2) : ndim)
+    use_y = max_d >= 2
+    use_z = max_d >= 3
+    w_nei = 0.5 * coef / max_d
+
+    AMReX.copy!(scratch_mf, mf, 0, 0, nc, ng)
+    AMReX.each_fab(mf) do mfi, vbx, arr
+        tmp = AMReX.array4(scratch_mf, mfi)
+        ns_arr = AMReX.iarray4(ns_mf, mfi)
+        rx, ry, rz = AMReX.bounds(vbx)
+        @inbounds for k in rz, j in ry, i in rx
+            valid_c = (!use_body || !Bit.is_body(ns_arr[i, j, k, 1])) &&
+                _in_smooth_dom(i, j, k, dlo, dhi, check_dom)
+            if !valid_c
+                for n in 1:nc
+                    arr[i, j, k, n] = tmp[i, j, k, n]
+                end
+                continue
+            end
+            vx_m = (!use_body || !Bit.is_body(ns_arr[i - 1, j, k, 1])) &&
+                _in_smooth_dom(i - 1, j, k, dlo, dhi, check_dom)
+            vx_p = (!use_body || !Bit.is_body(ns_arr[i + 1, j, k, 1])) &&
+                _in_smooth_dom(i + 1, j, k, dlo, dhi, check_dom)
+            vy_m = use_y && (!use_body || !Bit.is_body(ns_arr[i, j - 1, k, 1])) &&
+                _in_smooth_dom(i, j - 1, k, dlo, dhi, check_dom)
+            vy_p = use_y && (!use_body || !Bit.is_body(ns_arr[i, j + 1, k, 1])) &&
+                _in_smooth_dom(i, j + 1, k, dlo, dhi, check_dom)
+            vz_m = use_z && (!use_body || !Bit.is_body(ns_arr[i, j, k - 1, 1])) &&
+                _in_smooth_dom(i, j, k - 1, dlo, dhi, check_dom)
+            vz_p = use_z && (!use_body || !Bit.is_body(ns_arr[i, j, k + 1, 1])) &&
+                _in_smooth_dom(i, j, k + 1, dlo, dhi, check_dom)
+            n_valid = Int(vx_m) + Int(vx_p) + Int(vy_m) + Int(vy_p) + Int(vz_m) + Int(vz_p)
+            w_self = 1.0 - n_valid * w_nei
+            for n in 1:nc
+                s_nei = (vx_m ? tmp[i - 1, j, k, n] : 0.0) +
+                    (vx_p ? tmp[i + 1, j, k, n] : 0.0)
+                if use_y
+                    s_nei += (vy_m ? tmp[i, j - 1, k, n] : 0.0) +
+                        (vy_p ? tmp[i, j + 1, k, n] : 0.0)
+                end
+                if use_z
+                    s_nei += (vz_m ? tmp[i, j, k - 1, n] : 0.0) +
+                        (vz_p ? tmp[i, j, k + 1, n] : 0.0)
+                end
+                arr[i, j, k, n] = w_self * tmp[i, j, k, n] + w_nei * s_nei
+            end
+        end
+    end
+    AMReX.fill_boundary!(mf, geom)
+    return nothing
+end
+
 # ---------------------------------------------------------------------------
 # MUSCL Slope Limiters for Upwind Dissipation & Pe Advection (PicUpwind.h)
 # ---------------------------------------------------------------------------

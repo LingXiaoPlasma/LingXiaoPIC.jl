@@ -84,6 +84,13 @@ end
     return _ka_ext_missing("_gpu_smooth_multifab!")
 end
 
+@noinline function _gpu_smooth_node_masked!(
+        ::Any, ::Any, ::Any, ::Any, ::Float64, ::Bool, ::Int,
+        ::NTuple{3, Int}, ::NTuple{3, Int}, ::NTuple{3, Bool}, ::Bool,
+    )::Nothing
+    return _ka_ext_missing("_gpu_smooth_node_masked!")
+end
+
 # ---------------------------------------------------------------------------
 # Boundary Conditions
 # ---------------------------------------------------------------------------
@@ -109,7 +116,7 @@ end
 end
 
 @noinline function _gpu_apply_node_E_bc!(
-        ::Any, ::Int, ::Any, ::FieldBCConfig, ::Float64, ::Any, ::Any, ::Bool, ::Any, ::Any, ::Bool,
+        ::Any, ::Int, ::Any, ::FieldBCConfig, ::Float64, ::Any, ::Any, ::Bool, ::Any, ::Any, ::Bool, ::Bool,
     )::Nothing
     return _ka_ext_missing("_gpu_apply_node_E_bc!")
 end
@@ -168,7 +175,7 @@ end
 end
 
 @noinline function _gpu_inject_open_particles!(
-        ::Any, ::Any, ::ParticleBCConfig, ::Any, ::Float64, ::Any,
+        ::Any, ::Any, ::ParticleBCConfig, ::Any, ::Float64, ::Any, ::Float64, ::Bool,
     )::Int
     return _ka_ext_missing("_gpu_inject_open_particles!")
 end
@@ -228,7 +235,7 @@ end
     return _ka_ext_missing("_gpu_sum_moments_impl!")
 end
 
-@noinline function _gpu_convert_to_fluid_moments!(::Any, ::Any)::Nothing
+@noinline function _gpu_convert_to_fluid_moments!(::Any, ::Any, ::Bool)::Nothing
     return _ka_ext_missing("_gpu_convert_to_fluid_moments!")
 end
 
@@ -333,11 +340,11 @@ end
     return _ka_ext_missing("_gpu_push_particles_implicit_pc!")
 end
 
-@noinline function _gpu_add_curl_upwind_E!(::Any, ::Any, ::Float64, ::Bool)::Nothing
+@noinline function _gpu_add_curl_upwind_E!(::Any, ::Any, ::Any, ::Float64, ::Bool, ::Bool)::Nothing
     return _ka_ext_missing("_gpu_add_curl_upwind_E!")
 end
 
-@noinline function _gpu_calc_implicit_dt(::Any)::Float64
+@noinline function _gpu_calc_implicit_dt(::Any, ::Float64)::Float64
     return _ka_ext_missing("_gpu_calc_implicit_dt")
 end
 

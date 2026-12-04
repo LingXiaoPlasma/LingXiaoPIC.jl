@@ -177,8 +177,8 @@ export get_timer, reset_timer!, print_timer
 export AbstractUnitSystem, PhysicalUnits, PlanetaryUnits, NormalizedUnits, QUANTITY_KINDS
 export to_code, to_physical, code_speed_of_light, si2no_factors
 export Species, Domain, HybridOptions, ImplicitOptions, Discontinuity, to_config, plasma_frequency
-export DipoleB0, CrustalB0, IntrinsicBField, IntrinsicB0Fields, DipoleField, CrustalField
-export eval_dipole_b, eval_crustal_b, eval_b0, dipole_axis, read_crustal_coefficients, intrinsic_field
+export DipoleB0, LineDipoleB0, CrustalB0, IntrinsicBField, IntrinsicB0Fields, DipoleField, LineDipoleField, CrustalField
+export eval_dipole_b, eval_line_dipole_b, eval_crustal_b, eval_b0, dipole_axis, read_crustal_coefficients, intrinsic_field
 export populate_b0!, total_node_B!, calc_B0_energy, project_conducting_body_B!, lorentz_node_B
 export AbstractInitialCondition, GemIC, FadeevIC, ForceFreeIC, WaveIC, TopHatIC, BeamIC
 export UniformStateIC, ShockTubeIC, rankine_hugoniot_perp_shock
@@ -235,9 +235,12 @@ export compute_power_spectrum_1d, compute_dispersion_wk
         _ = grad_field_magnitude(vfi2, 0.3, 0.4, 0.0)
         dip = DipoleB0(SVector(0.0, 0.0, 0.0), SVector(0.0, 0.0, 1.0))
         _ = eval_dipole_b(dip, 1.3, -0.7, 0.4)
+        ldip = LineDipoleB0((0.0, 0.0), (0.0, 1.0))
+        _ = eval_line_dipole_b(ldip, 1.3, -0.7, 0.0)
         cr = CrustalB0((0.0, 0.0, 0.0), 1.0, [0.0 0.0; 1.0 0.0], zeros(2, 2), 1.0)
         _ = eval_crustal_b(cr, 1.3, -0.7, 0.4)
         _ = eval_b0(IntrinsicBField(dip, cr), 1.3, -0.7, 0.4)
+        _ = eval_b0(IntrinsicBField(ldip, nothing), 1.3, -0.7, 0.0)
         ds1 = [DiscontinuitySpeciesState(1.0, (0.2, 0.0, 0.0), 0.1, 1.0, 1.0)]
         ds2 = [DiscontinuitySpeciesState(1.5, (0.2, 0.0, 0.0), sqrt(0.01 / 1.5), 1.0, 1.0)]
         dbc = DiscontinuityBC(;

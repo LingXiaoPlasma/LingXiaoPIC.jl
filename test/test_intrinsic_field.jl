@@ -230,5 +230,38 @@ _relerr(a, b) = sqrt(sum(abs2, a .- b)) / max(sqrt(sum(abs2, b)), 1.0e-300)
             @test abs(inv[2].px - inv[1].px) > 1.0e-3 * abs(inv[1].px)   # B0 rotates velocities
             @test inv[2].ke ≈ inv[1].ke rtol = 1.0e-4                     # magnetic force does no work
         end
+
+        @testset "LineDipoleB0 & LineDipoleField 2D intrinsic field (C14)" begin
+            ldip = LineDipoleB0((0.0, 0.0), (0.0, 1.0); r_min = 0.25)
+            b1 = eval_line_dipole_b(ldip, 2.0, 0.0, 0.0)
+            b2 = ldip(4.0, 0.0, 5.0)
+            # 1/r^2 decay along equatorial x-axis, B_y = -m_y / r^2, B_z = 0
+            @test isapprox(b1[1], 0.0; atol = 1.0e-14)
+            @test isapprox(b1[2], -0.25; atol = 1.0e-14)
+            @test b1[3] == 0.0
+            @test isapprox(b2[2], b1[2] / 4.0; atol = 1.0e-14)
+            @test b2[3] == 0.0
+            # Softening at r < r_min
+            @test eval_line_dipole_b(ldip, 0.05, 0.0, 0.0)[2] ≈ -16.0
+            # Analytic 2D div(B) == 0 and curl_z(B) == 0 via finite differences
+            h = 1.0e-5
+            px, py = 1.7, -1.1
+            dBxdx = (ldip(px + h, py, 0.0)[1] - ldip(px - h, py, 0.0)[1]) / (2h)
+            dBydy = (ldip(px, py + h, 0.0)[2] - ldip(px, py - h, 0.0)[2]) / (2h)
+            dBydx = (ldip(px + h, py, 0.0)[2] - ldip(px - h, py, 0.0)[2]) / (2h)
+            dBxdy = (ldip(px, py + h, 0.0)[1] - ldip(px, py - h, 0.0)[1]) / (2h)
+            @test abs(dBxdx + dBydy) < 1.0e-8
+            @test abs(dBydx - dBxdy) < 1.0e-8
+            # IntrinsicBField integration + LineDipoleField normalization
+            ib = IntrinsicBField(; dipole = ldip)
+            @test ib(px, py, 0.0) == eval_b0(ib, px, py, 0.0)
+            usn = NormalizedUnits()
+            ld_norm = to_config(usn, LineDipoleField(; B_eq = 2.0, r_ref = 3.0, angle_deg = 90.0))
+            @test isapprox(eval_line_dipole_b(ld_norm, 3.0, 0.0, 0.0)[2], -2.0; atol = 1.0e-14)
+            @test isapprox(eval_line_dipole_b(ld_norm, 0.0, 3.0, 0.0)[2], 2.0; atol = 1.0e-14)
+            @test_throws ArgumentError to_config(PlanetaryUnits(100.0u"km"), LineDipoleField(; moment = (0.0, 1.0)))
+            ld_phys = to_config(PlanetaryUnits(100.0u"km"), LineDipoleField(; B_eq = 100.0u"nT", r_ref = 100.0u"km", angle_deg = 90.0))
+            @test ld_phys isa LineDipoleB0 && isfinite(ld_phys.moment[2])
+        end
     end
 end

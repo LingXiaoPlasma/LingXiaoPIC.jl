@@ -1,12 +1,59 @@
 # Particle Splitting, Conservative Merging (M -> N_new, e.g. 6-to-5) & Multi-Level AMR Synchronization
 # Matching FLEKS ParticlesResample.cpp and Grid.cpp
 
+@inline function _outside_body_sq(
+        x::Float64, y::Float64, z::Float64,
+        bc::NTuple{3, Float64}, r2_body::Float64, is_fake_2d::Bool,
+    )::Bool
+    dx = x - bc[1]
+    dy = y - bc[2]
+    dz = is_fake_2d ? 0.0 : (z - bc[3])
+    return dx * dx + dy * dy + dz * dz >= r2_body
+end
+
+@inline function _project_outside_body(
+        x::Float64, y::Float64, z::Float64,
+        bc::NTuple{3, Float64}, r_body::Float64, is_fake_2d::Bool,
+        plo::NTuple{3, Float64}, xhi_safe::NTuple{3, Float64},
+        fx::Float64 = 1.0, fy::Float64 = 0.0, fz::Float64 = 0.0,
+    )::NTuple{3, Float64}
+    dx = x - bc[1]
+    dy = y - bc[2]
+    dz = is_fake_2d ? 0.0 : (z - bc[3])
+    r2 = dx * dx + dy * dy + dz * dz
+    r2_body = r_body * r_body
+    r2 >= r2_body && return (x, y, is_fake_2d ? 0.0 : z)
+    r_target = r_body * (1.0 + 1.0e-12)
+    if r2 > 0.0
+        scale = r_target / sqrt(r2)
+        nx = bc[1] + dx * scale
+        ny = bc[2] + dy * scale
+        nz = is_fake_2d ? 0.0 : (bc[3] + dz * scale)
+    else
+        fn2 = fx * fx + fy * fy + (is_fake_2d ? 0.0 : fz * fz)
+        if fn2 > 0.0
+            scale = r_target / sqrt(fn2)
+            nx = bc[1] + fx * scale
+            ny = bc[2] + fy * scale
+            nz = is_fake_2d ? 0.0 : (bc[3] + fz * scale)
+        else
+            nx = bc[1] + r_target
+            ny = bc[2]
+            nz = is_fake_2d ? 0.0 : bc[3]
+        end
+    end
+    nx = clamp(nx, plo[1], xhi_safe[1])
+    ny = clamp(ny, plo[2], xhi_safe[2])
+    nz = is_fake_2d ? 0.0 : clamp(nz, plo[3], xhi_safe[3])
+    return (nx, ny, nz)
+end
+
 """
     split_particles!(sp::PicParticles, grid::PICGrid, cfg::SplitMergeConfig; rng=Random.default_rng()) -> Int
 
 Split overweight particles cell-by-cell when a particle's weight `|qp|` exceeds `cfg.split_limit` times
 the target per-particle weight in that cell (or when cell particle count is below target).
-Strictly conserves total mass/charge, 3-momentum, and kinetic energy.
+Respects `cfg.vacuum_density` and keeps daughter positions outside `body_radius` when `use_body=true`.
 Returns the number of newly created child particles.
 """
 function split_particles!(
@@ -22,12 +69,21 @@ function split_particles!(
     is_fake_2d = grid.is_fake_2d
     my_rank = Int(AMReX.mpi_rank())
     ppc_target = sp.config.ppc[1] * sp.config.ppc[2] * (is_fake_2d ? 1 : sp.config.ppc[3])
+    m_over_abs_q = sp.config.is_neutral ? sp.mass : (sp.mass / abs(sp.charge))
+    use_body = grid.config.use_body && grid.config.body_radius > 0.0
+    bcenter = grid.config.body_center
+    brad = grid.config.body_radius
+    brad2 = brad * brad
     n_split_ref = Ref(0)
 
     for lev in 0:(nlev - 1)
         plo = prob_lo(grid, lev)
+        phi_lim = prob_hi(grid, lev)
+        xhi_safe = (prevfloat(phi_lim[1]), prevfloat(phi_lim[2]), prevfloat(phi_lim[3]))
         dx = cell_size(grid, lev)
         inv_dx = inv_cell_size(grid, lev)
+        vol_cell = cell_volume(grid, lev)
+        q_vac_cell = cfg.vacuum_density > 0.0 ? (cfg.vacuum_density * vol_cell / max(m_over_abs_q, 1.0e-300)) : 0.0
         cs = grid.cell_status[lev + 1]
 
         AMReX.each_fab(cs) do mfi, vbx, st_arr
@@ -103,6 +159,7 @@ function split_particles!(
                     total_abs_q += aq
                     aq > max_abs_q && (max_abs_q = aq)
                 end
+                (q_vac_cell > 0.0 && total_abs_q <= q_vac_cell) && continue
                 target_q = total_abs_q / max(1, ppc_target)
                 q_thresh = cfg.split_limit * target_q
                 if max_abs_q < q_thresh && ncell >= ppc_target
@@ -126,24 +183,41 @@ function split_particles!(
 
                         xp = pxv[p]
                         yp = pyv[p]
-                        zp = pzv[p]
+                        zp = is_fake_2d ? 0.0 : pzv[p]
+                        if use_body
+                            xp, yp, zp = _project_outside_body(
+                                xp, yp, zp, bcenter, brad, is_fake_2d, plo, xhi_safe,
+                            )
+                        end
 
                         # Small symmetric spatial displacement within the cell
                         jx = 0.1 * (rand(rng) - 0.5) * dx[1]
                         jy = 0.1 * (rand(rng) - 0.5) * dx[2]
                         jz = is_fake_2d ? 0.0 : (0.1 * (rand(rng) - 0.5) * dx[3])
 
-                        pxv[p] = clamp(xp - jx, cell_xlo, cell_xhi)
-                        pyv[p] = clamp(yp - jy, cell_ylo, cell_yhi)
+                        x1 = clamp(xp - jx, cell_xlo, cell_xhi)
+                        y1 = clamp(yp - jy, cell_ylo, cell_yhi)
+                        z1 = is_fake_2d ? 0.0 : clamp(zp - jz, cell_zlo, cell_zhi)
+                        x2 = clamp(xp + jx, cell_xlo, cell_xhi)
+                        y2 = clamp(yp + jy, cell_ylo, cell_yhi)
+                        z2 = is_fake_2d ? 0.0 : clamp(zp + jz, cell_zlo, cell_zhi)
+                        if use_body && (!_outside_body_sq(x1, y1, z1, bcenter, brad2, is_fake_2d) ||
+                                        !_outside_body_sq(x2, y2, z2, bcenter, brad2, is_fake_2d))
+                            x1 = xp; y1 = yp; z1 = zp
+                            x2 = xp; y2 = yp; z2 = zp
+                        end
+
+                        pxv[p] = x1
+                        pyv[p] = y1
                         if !is_fake_2d
-                            pzv[p] = clamp(zp - jz, cell_zlo, cell_zhi)
+                            pzv[p] = z1
                         end
 
                         push!(new_idcpu, AMReX.pack_idcpu(sp.next_id, my_rank))
                         sp.next_id += 1
-                        push!(new_px, clamp(xp + jx, cell_xlo, cell_xhi))
-                        push!(new_py, clamp(yp + jy, cell_ylo, cell_yhi))
-                        push!(new_pz, is_fake_2d ? 0.0 : clamp(zp + jz, cell_zlo, cell_zhi))
+                        push!(new_px, x2)
+                        push!(new_py, y2)
+                        push!(new_pz, z2)
                         push!(new_qp, half_q)
                         push!(new_up, upv[p])
                         push!(new_vp, vpv[p])
@@ -184,25 +258,35 @@ function split_particles!(
     end
 
     n_split_total = n_split_ref[]
-    if n_split_total > 0
+    any_split = AMReX.parallel_nprocs() > 1 ?
+        (AMReX.parallel_reduce_sum_long(Int64(n_split_total)) > 0) :
+        (n_split_total > 0)
+    if any_split
         AMReX.redistribute!(sp.pc)
     end
     return n_split_total
 end
 
 """
-    merge_cluster_exact!(p_cluster, pxv, pyv, pzv, qpv, upv, vpv, wpv, idv, is_fake_2d, rng)
+    merge_cluster_exact!(p_cluster, pxv, pyv, pzv, qpv, upv, vpv, wpv, idv, is_fake_2d, rng; kwargs...)
 
 Merge `m = length(p_cluster) >= 3` particles of matching charge sign into 2 particles
 at indices `p_cluster[1]` and `p_cluster[2]` while marking `p_cluster[3:end]` invalid,
 conserving total weight `Q`, center-of-mass position, 3-momentum `P`, and kinetic energy `K`
-to machine precision.
+to machine precision. Optional keyword arguments enforce `max_weight_ratio` and
+project the merged centroid outside `body_radius` when `use_body=true`.
 """
 function merge_cluster_exact!(
         p_cluster::AbstractVector{Int},
         pxv::AbstractVector{Float64}, pyv::AbstractVector{Float64}, pzv::AbstractVector{Float64},
         qpv::AbstractVector{Float64}, upv::AbstractVector{Float64}, vpv::AbstractVector{Float64}, wpv::AbstractVector{Float64},
-        idv::AbstractVector{UInt64}, is_fake_2d::Bool, rng::AbstractRNG
+        idv::AbstractVector{UInt64}, is_fake_2d::Bool, rng::AbstractRNG;
+        max_weight_ratio::Float64 = 0.0,
+        use_body::Bool = false,
+        body_center::NTuple{3, Float64} = (0.0, 0.0, 0.0),
+        body_radius::Float64 = 0.0,
+        plo::NTuple{3, Float64} = (-Inf, -Inf, -Inf),
+        xhi_safe::NTuple{3, Float64} = (Inf, Inf, Inf),
     )
     m = length(p_cluster)
     @assert m >= 3 "Cluster merge requires at least 3 particles"
@@ -210,9 +294,14 @@ function merge_cluster_exact!(
     Q = 0.0
     x_bar, y_bar, z_bar = 0.0, 0.0, 0.0
     u_bar, v_bar, w_bar = 0.0, 0.0, 0.0
+    min_w = Inf
+    max_w = 0.0
 
     @inbounds for p in p_cluster
         q = qpv[p]
+        aq = abs(q)
+        aq < min_w && (min_w = aq)
+        aq > max_w && (max_w = aq)
         Q += q
         x_bar += q * pxv[p]
         y_bar += q * pyv[p]
@@ -224,6 +313,9 @@ function merge_cluster_exact!(
     if abs(Q) <= 1.0e-30
         return 0
     end
+    if max_weight_ratio > 0.0 && (max_w / max(min_w, 1.0e-300)) > max_weight_ratio
+        return 0
+    end
     inv_Q = 1.0 / Q
     x_bar *= inv_Q
     y_bar *= inv_Q
@@ -231,6 +323,23 @@ function merge_cluster_exact!(
     u_bar *= inv_Q
     v_bar *= inv_Q
     w_bar *= inv_Q
+    if use_body && body_radius > 0.0 && !_outside_body_sq(x_bar, y_bar, z_bar, body_center, body_radius * body_radius, is_fake_2d)
+        # Fallback outward direction from furthest particle if centroid sits on body_center
+        fx, fy, fz = 1.0, 0.0, 0.0
+        best_r2 = 0.0
+        @inbounds for p in p_cluster
+            dxp = pxv[p] - body_center[1]
+            dyp = pyv[p] - body_center[2]
+            dzp = is_fake_2d ? 0.0 : (pzv[p] - body_center[3])
+            rp2 = dxp * dxp + dyp * dyp + dzp * dzp
+            if rp2 > best_r2
+                best_r2 = rp2; fx = dxp; fy = dyp; fz = dzp
+            end
+        end
+        x_bar, y_bar, z_bar = _project_outside_body(
+            x_bar, y_bar, z_bar, body_center, body_radius, is_fake_2d, plo, xhi_safe, fx, fy, fz,
+        )
+    end
 
     # Compute velocity dispersion sigma^2 = (1/Q) sum q_a ||u_a - u_bar||^2
     # and principal dispersion axis n_hat
@@ -264,8 +373,8 @@ function merge_cluster_exact!(
         nz /= n_norm
     else
         # Arbitrary unit vector
-        phi = 2π * rand(rng)
-        nx, ny, nz = cos(phi), sin(phi), 0.0
+        phi_ang = 2π * rand(rng)
+        nx, ny, nz = cos(phi_ang), sin(phi_ang), 0.0
     end
 
     # Assign merged pair to p_cluster[1] and p_cluster[2]
@@ -322,11 +431,20 @@ function merge_particles!(
     # Each elementary merge combines k_ elementary particles into 2 particles, reducing count by (n_part_combine - n_part_new)
     n_reduce_step = max(1, cfg.n_part_combine - cfg.n_part_new)
     k_elem = n_reduce_step + 2
+    m_over_abs_q = sp.config.is_neutral ? sp.mass : (sp.mass / abs(sp.charge))
+    use_body = grid.config.use_body && grid.config.body_radius > 0.0
+    bcenter = grid.config.body_center
+    brad = grid.config.body_radius
+    max_w_ratio = cfg.max_weight_ratio
     n_removed_ref = Ref(0)
 
     for lev in 0:(nlev - 1)
         plo = prob_lo(grid, lev)
+        phi_lim = prob_hi(grid, lev)
+        xhi_safe = (prevfloat(phi_lim[1]), prevfloat(phi_lim[2]), prevfloat(phi_lim[3]))
         inv_dx = inv_cell_size(grid, lev)
+        vol_cell = cell_volume(grid, lev)
+        q_vac_cell = cfg.vacuum_density > 0.0 ? (cfg.vacuum_density * vol_cell / max(m_over_abs_q, 1.0e-300)) : 0.0
         cs = grid.cell_status[lev + 1]
 
         AMReX.each_fab(cs) do mfi, vbx, _
@@ -387,6 +505,13 @@ function merge_particles!(
                     continue
                 end
                 cell_p = @view p_indices[1:ncell]
+                if q_vac_cell > 0.0
+                    total_abs_q = 0.0
+                    @inbounds for p in cell_p
+                        total_abs_q += abs(qpv[p])
+                    end
+                    total_abs_q <= q_vac_cell && continue
+                end
                 # Sort by ascending |qp| and velocity proximity so lightest/closest particles merge first
                 sort!(cell_p; by = p -> (abs(qpv[p]), upv[p] + vpv[p] + wpv[p]), alg = QuickSort)
 
@@ -395,7 +520,13 @@ function merge_particles!(
                 while n_cur > max_cell_p && (idx_start + k_elem - 1) <= ncell
                     cluster = @view cell_p[idx_start:(idx_start + k_elem - 1)]
                     removed = merge_cluster_exact!(
-                        cluster, pxv, pyv, pzv, qpv, upv, vpv, wpv, idv, is_fake_2d, rng
+                        cluster, pxv, pyv, pzv, qpv, upv, vpv, wpv, idv, is_fake_2d, rng;
+                        max_weight_ratio = max_w_ratio,
+                        use_body = use_body,
+                        body_center = bcenter,
+                        body_radius = brad,
+                        plo = plo,
+                        xhi_safe = xhi_safe,
                     )
                     n_removed_tile += removed
                     n_cur -= removed
@@ -407,7 +538,10 @@ function merge_particles!(
     end
 
     n_removed_total = n_removed_ref[]
-    if n_removed_total > 0
+    any_removed = AMReX.parallel_nprocs() > 1 ?
+        (AMReX.parallel_reduce_sum_long(Int64(n_removed_total)) > 0) :
+        (n_removed_total > 0)
+    if any_removed
         AMReX.redistribute!(sp.pc)
     end
     return n_removed_total
@@ -437,13 +571,19 @@ function sync_amr_fields!(
         disc_bc::Union{Nothing, DiscontinuityBC} = nothing,
         wave_bc::Union{Nothing, WaveBoundaryManager} = nothing,
         b0::Union{Nothing, IntrinsicB0Fields} = nothing,
+        ionosphere = nothing,
+        is_hybrid::Bool = false,
     )
     _with_gpu_stream(grid; sync_on_exit = true) do
         nlev = n_levels(grid)
         if nlev <= 1
             apply_center_B_bc!(grid, 0, center_B[1], field_bc; time = time, wave_bc = wave_bc, disc_bc = disc_bc, b0 = b0)
             apply_node_B_bc!(grid, 0, node_B[1], field_bc; time = time, wave_bc = wave_bc, disc_bc = disc_bc, b0 = b0)
-            apply_node_E_bc!(grid, 0, node_E[1], field_bc; time = time, wave_bc = wave_bc, disc_bc = disc_bc, b0 = b0)
+            apply_node_E_bc!(
+                grid, 0, node_E[1], field_bc;
+                time = time, wave_bc = wave_bc, disc_bc = disc_bc,
+                ionosphere = ionosphere, b0 = b0, is_hybrid = is_hybrid,
+            )
             return nothing
         end
 
@@ -504,7 +644,9 @@ function sync_amr_fields!(
             )
             apply_node_E_bc!(
                 grid, lev, node_E[lev + 1], field_bc;
-                time = time, wave_bc = wave_bc, disc_bc = disc_bc, b0 = b0, clamp_lev_boundary = (lev == 0),
+                time = time, wave_bc = wave_bc, disc_bc = disc_bc,
+                clamp_lev_boundary = (lev == 0), ionosphere = ionosphere,
+                b0 = b0, is_hybrid = is_hybrid,
             )
         end
     end
@@ -516,6 +658,12 @@ end
 # ---------------------------------------------------------------------------
 
 const _PICSim = Union{HybridSimulation, ImplicitPICSimulation, ExplicitPICSimulation}
+
+@inline _sim_ionosphere(sim::HybridSimulation) = sim.ionosphere
+@inline _sim_ionosphere(sim::ImplicitPICSimulation) = sim.ionosphere
+@inline _sim_ionosphere(::ExplicitPICSimulation) = nothing
+@inline _sim_is_hybrid(::HybridSimulation) = true
+@inline _sim_is_hybrid(::Union{ImplicitPICSimulation, ExplicitPICSimulation}) = false
 
 @inline function _refresh_pic_moments!(sim::HybridSimulation)
     sum_all_species_moments!(sim)
@@ -611,6 +759,7 @@ function regrid_pic!(
             sync_amr_fields!(
                 grid, sim.center_B, sim.node_B, sim.node_E, sim.field_bc;
                 time = sim.time, disc_bc = sim.disc_bc, wave_bc = sim.wave_bc, b0 = sim.b0,
+                ionosphere = _sim_ionosphere(sim), is_hybrid = _sim_is_hybrid(sim),
             )
         end
 
@@ -650,6 +799,7 @@ function regrid_pic!(
         sync_amr_fields!(
             grid, sim.center_B, sim.node_B, sim.node_E, sim.field_bc;
             time = sim.time, disc_bc = sim.disc_bc, wave_bc = sim.wave_bc, b0 = sim.b0,
+            ionosphere = _sim_ionosphere(sim), is_hybrid = _sim_is_hybrid(sim),
         )
         if old_cPe !== nothing
             for lev in 0:(n_levels(grid) - 1)
@@ -740,6 +890,7 @@ function load_balance_pic!(
         sync_amr_fields!(
             grid, sim.center_B, sim.node_B, sim.node_E, sim.field_bc;
             time = sim.time, disc_bc = sim.disc_bc, wave_bc = sim.wave_bc, b0 = sim.b0,
+            ionosphere = _sim_ionosphere(sim), is_hybrid = _sim_is_hybrid(sim),
         )
         if old_cPe !== nothing
             for lev in 0:(nlev - 1)

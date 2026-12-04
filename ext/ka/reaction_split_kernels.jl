@@ -102,8 +102,11 @@ end
 @kernel function _split_cells_kernel!(
         soa, @Const(offsets), perm, buf, d_count,
         @Const(nx::Int), @Const(ny::Int), @Const(xlo::Int), @Const(ylo::Int), @Const(zlo::Int),
-        @Const(ncells::Int), @Const(plo::NTuple{3, Float64}), @Const(dx::NTuple{3, Float64}),
-        @Const(ppc_target::Int), @Const(split_limit::Float64), @Const(is_fake_2d::Bool),
+        @Const(ncells::Int), @Const(plo::NTuple{3, Float64}), @Const(xhi_safe::NTuple{3, Float64}),
+        @Const(dx::NTuple{3, Float64}),
+        @Const(ppc_target::Int), @Const(split_limit::Float64), @Const(q_vac_cell::Float64),
+        @Const(use_body::Bool), @Const(bcenter::NTuple{3, Float64}), @Const(brad::Float64),
+        @Const(is_fake_2d::Bool),
         @Const(base_seed::UInt64), @Const(lev::Int), @Const(gidx::Int),
     )
     cid = @index(Global, Linear)
@@ -127,61 +130,81 @@ end
                 total_abs_q += aq
                 aq > max_abs_q && (max_abs_q = aq)
             end
-            target_q = total_abs_q / max(1, ppc_target)
-            q_thresh = split_limit * target_q
-            if max_abs_q >= q_thresh || ncell < ppc_target
-                # Insertion sort perm[off0+1:off0+ncell] descending by |qp|
-                for a in 2:ncell
-                    key0 = perm[off0 + a]
-                    key_q = abs(qpv[Int(key0) + 1])
-                    b = a - 1
-                    while b >= 1 && abs(qpv[Int(perm[off0 + b]) + 1]) < key_q
-                        perm[off0 + b + 1] = perm[off0 + b]
-                        b -= 1
+            if !(q_vac_cell > 0.0 && total_abs_q <= q_vac_cell)
+                target_q = total_abs_q / max(1, ppc_target)
+                q_thresh = split_limit * target_q
+                if max_abs_q >= q_thresh || ncell < ppc_target
+                    # Insertion sort perm[off0+1:off0+ncell] descending by |qp|
+                    for a in 2:ncell
+                        key0 = perm[off0 + a]
+                        key_q = abs(qpv[Int(key0) + 1])
+                        b = a - 1
+                        while b >= 1 && abs(qpv[Int(perm[off0 + b]) + 1]) < key_q
+                            perm[off0 + b + 1] = perm[off0 + b]
+                            b -= 1
+                        end
+                        perm[off0 + b + 1] = key0
                     end
-                    perm[off0 + b + 1] = key0
-                end
 
-                cell_xlo = plo[1] + (ci + 0.05) * dx[1]
-                cell_xhi = plo[1] + (ci + 0.95) * dx[1]
-                cell_ylo = plo[2] + (cj + 0.05) * dx[2]
-                cell_yhi = plo[2] + (cj + 0.95) * dx[2]
-                cell_zlo = is_fake_2d ? 0.0 : (plo[3] + (ck + 0.05) * dx[3])
-                cell_zhi = is_fake_2d ? 0.0 : (plo[3] + (ck + 0.95) * dx[3])
+                    cell_xlo = plo[1] + (ci + 0.05) * dx[1]
+                    cell_xhi = plo[1] + (ci + 0.95) * dx[1]
+                    cell_ylo = plo[2] + (cj + 0.05) * dx[2]
+                    cell_yhi = plo[2] + (cj + 0.95) * dx[2]
+                    cell_zlo = is_fake_2d ? 0.0 : (plo[3] + (ck + 0.05) * dx[3])
+                    cell_zhi = is_fake_2d ? 0.0 : (plo[3] + (ck + 0.95) * dx[3])
+                    brad2 = brad * brad
 
-                s = _sm64_seed(base_seed, lev, gidx, cid, 71)
-                n_cur = ncell
-                for idx in 1:ncell
-                    p = Int(perm[off0 + idx]) + 1
-                    if abs(qpv[p]) >= q_thresh || n_cur < ppc_target
-                        half_q = 0.5 * qpv[p]
-                        qpv[p] = half_q
-                        xp = soa.px[p]; yp = soa.py[p]; zp = soa.pz[p]
+                    s = _sm64_seed(base_seed, lev, gidx, cid, 71)
+                    n_cur = ncell
+                    for idx in 1:ncell
+                        p = Int(perm[off0 + idx]) + 1
+                        if abs(qpv[p]) >= q_thresh || n_cur < ppc_target
+                            half_q = 0.5 * qpv[p]
+                            qpv[p] = half_q
+                            xp = Float64(soa.px[p]); yp = Float64(soa.py[p]); zp = is_fake_2d ? 0.0 : Float64(soa.pz[p])
+                            if use_body
+                                xp, yp, zp = LP._project_outside_body(
+                                    xp, yp, zp, bcenter, brad, is_fake_2d, plo, xhi_safe,
+                                )
+                            end
 
-                        rx1, s = _sm64_rand(s); jx = 0.1 * (rx1 - 0.5) * dx[1]
-                        ry1, s = _sm64_rand(s); jy = 0.1 * (ry1 - 0.5) * dx[2]
-                        jz = 0.0
-                        if !is_fake_2d
-                            rz1, s = _sm64_rand(s); jz = 0.1 * (rz1 - 0.5) * dx[3]
+                            rx1, s = _sm64_rand(s); jx = 0.1 * (rx1 - 0.5) * dx[1]
+                            ry1, s = _sm64_rand(s); jy = 0.1 * (ry1 - 0.5) * dx[2]
+                            jz = 0.0
+                            if !is_fake_2d
+                                rz1, s = _sm64_rand(s); jz = 0.1 * (rz1 - 0.5) * dx[3]
+                            end
+
+                            x1 = clamp(xp - jx, cell_xlo, cell_xhi)
+                            y1 = clamp(yp - jy, cell_ylo, cell_yhi)
+                            z1 = is_fake_2d ? 0.0 : clamp(zp - jz, cell_zlo, cell_zhi)
+                            x2 = clamp(xp + jx, cell_xlo, cell_xhi)
+                            y2 = clamp(yp + jy, cell_ylo, cell_yhi)
+                            z2 = is_fake_2d ? 0.0 : clamp(zp + jz, cell_zlo, cell_zhi)
+                            if use_body && (!LP._outside_body_sq(x1, y1, z1, bcenter, brad2, is_fake_2d) ||
+                                            !LP._outside_body_sq(x2, y2, z2, bcenter, brad2, is_fake_2d))
+                                x1 = xp; y1 = yp; z1 = zp
+                                x2 = xp; y2 = yp; z2 = zp
+                            end
+
+                            soa.px[p] = x1
+                            soa.py[p] = y1
+                            if !is_fake_2d
+                                soa.pz[p] = z1
+                            end
+
+                            slot = Int(Atomix.@atomic d_count[1] += Int32(1))
+                            buf.px[slot] = x2
+                            buf.py[slot] = y2
+                            buf.pz[slot] = z2
+                            buf.qp[slot] = half_q
+                            buf.up[slot] = soa.real[LP.iup_][p]
+                            buf.vp[slot] = soa.real[LP.ivp_][p]
+                            buf.wp[slot] = soa.real[LP.iwp_][p]
+                            buf.sup[slot] = soa.int[LP.isupID_][p]
+
+                            n_cur += 1
                         end
-
-                        soa.px[p] = clamp(xp - jx, cell_xlo, cell_xhi)
-                        soa.py[p] = clamp(yp - jy, cell_ylo, cell_yhi)
-                        if !is_fake_2d
-                            soa.pz[p] = clamp(zp - jz, cell_zlo, cell_zhi)
-                        end
-
-                        slot = Int(Atomix.@atomic d_count[1] += Int32(1))
-                        buf.px[slot] = clamp(xp + jx, cell_xlo, cell_xhi)
-                        buf.py[slot] = clamp(yp + jy, cell_ylo, cell_yhi)
-                        buf.pz[slot] = is_fake_2d ? 0.0 : clamp(zp + jz, cell_zlo, cell_zhi)
-                        buf.qp[slot] = half_q
-                        buf.up[slot] = soa.real[LP.iup_][p]
-                        buf.vp[slot] = soa.real[LP.ivp_][p]
-                        buf.wp[slot] = soa.real[LP.iwp_][p]
-                        buf.sup[slot] = soa.int[LP.isupID_][p]
-
-                        n_cur += 1
                     end
                 end
             end
@@ -197,14 +220,22 @@ function LP._gpu_split_particles!(
     is_fake_2d = grid.is_fake_2d
     my_rank = Int(AMReX.mpi_rank())
     ppc_target = sp.config.ppc[1] * sp.config.ppc[2] * (is_fake_2d ? 1 : sp.config.ppc[3])
+    m_over_abs_q = sp.config.is_neutral ? sp.mass : (sp.mass / abs(sp.charge))
+    use_body = grid.config.use_body && grid.config.body_radius > 0.0
+    bcenter = grid.config.body_center
+    brad = grid.config.body_radius
     base_seed = rand(rng, UInt64)
     n_split_total = 0
 
     _with_ext_stream(; sync_on_exit = true) do
         for lev in 0:(nlev - 1)
             plo = LP.prob_lo(grid, lev)
+            phi_lim = LP.prob_hi(grid, lev)
+            xhi_safe = (prevfloat(phi_lim[1]), prevfloat(phi_lim[2]), prevfloat(phi_lim[3]))
             dx = LP.cell_size(grid, lev)
             inv_dx = LP.inv_cell_size(grid, lev)
+            vol_cell = LP.cell_volume(grid, lev)
+            q_vac_cell = cfg.vacuum_density > 0.0 ? (cfg.vacuum_density * vol_cell / max(m_over_abs_q, 1.0e-300)) : 0.0
             inv_dx_bin = is_fake_2d ? (inv_dx[1], inv_dx[2], 0.0) : inv_dx
             cs = grid.cell_status[lev + 1]
             AMReX.each_fab(cs) do mfi, vbx, _
@@ -224,8 +255,9 @@ function LP._gpu_split_particles!(
                 fill!(sc.d_count, Int32(0))
                 _split_cells_kernel!(backend, 128)(
                     soa, offsets, perm, sc.buf, sc.d_count,
-                    nx, ny, xlo, ylo, zlo, ncells, plo, dx,
-                    ppc_target, cfg.split_limit, is_fake_2d,
+                    nx, ny, xlo, ylo, zlo, ncells, plo, xhi_safe, dx,
+                    ppc_target, cfg.split_limit, q_vac_cell,
+                    use_body, bcenter, brad, is_fake_2d,
                     base_seed, lev, gidx; ndrange = ncells,
                 )
                 AMReX.sync_julia_stream!()
@@ -245,13 +277,19 @@ function LP._gpu_split_particles!(
         end
     end
 
-    n_split_total > 0 && AMReX.redistribute!(sp.pc)
+    any_split = AMReX.parallel_nprocs() > 1 ?
+        (AMReX.parallel_reduce_sum_long(Int64(n_split_total)) > 0) :
+        (n_split_total > 0)
+    any_split && AMReX.redistribute!(sp.pc)
     return n_split_total
 end
 
 @kernel function _merge_cells_kernel!(
         soa, @Const(offsets), perm, d_removed,
         @Const(ncells::Int), @Const(max_cell_p::Int), @Const(k_elem::Int),
+        @Const(q_vac_cell::Float64), @Const(max_w_ratio::Float64),
+        @Const(use_body::Bool), @Const(bcenter::NTuple{3, Float64}), @Const(brad::Float64),
+        @Const(plo::NTuple{3, Float64}), @Const(xhi_safe::NTuple{3, Float64}),
         @Const(is_fake_2d::Bool), @Const(base_seed::UInt64), @Const(lev::Int), @Const(gidx::Int),
     )
     cid = @index(Global, Linear)
@@ -261,108 +299,141 @@ end
         ncell = _compact_cell_indices!(perm, soa.idcpu, off0, off1)
         if ncell > max_cell_p
             qpv = soa.real[LP.iqp_]
-            upv = soa.real[LP.iup_]
-            vpv = soa.real[LP.ivp_]
-            wpv = soa.real[LP.iwp_]
-
-            # Insertion sort perm[off0+1:off0+ncell] ascending by (abs(qp), up+vp+wp)
-            for a in 2:ncell
-                key0 = perm[off0 + a]
-                pk = Int(key0) + 1
-                kq = abs(qpv[pk])
-                ks = upv[pk] + vpv[pk] + wpv[pk]
-                b = a - 1
-                while b >= 1
-                    pb = Int(perm[off0 + b]) + 1
-                    bq = abs(qpv[pb])
-                    bs = upv[pb] + vpv[pb] + wpv[pb]
-                    if (bq > kq) || (bq == kq && bs > ks)
-                        perm[off0 + b + 1] = perm[off0 + b]
-                        b -= 1
-                    else
-                        break
-                    end
+            vac_skip = false
+            if q_vac_cell > 0.0
+                total_abs_q = 0.0
+                for j in 1:ncell
+                    total_abs_q += abs(Float64(qpv[Int(perm[off0 + j]) + 1]))
                 end
-                perm[off0 + b + 1] = key0
+                vac_skip = total_abs_q <= q_vac_cell
             end
+            if !vac_skip
+                upv = soa.real[LP.iup_]
+                vpv = soa.real[LP.ivp_]
+                wpv = soa.real[LP.iwp_]
 
-            s = _sm64_seed(base_seed, lev, gidx, cid, 89)
-            idx_start = 1
-            n_cur = ncell
-            removed_cell = 0
-            while n_cur > max_cell_p && (idx_start + k_elem - 1) <= ncell
-                Q = 0.0
-                x_bar = 0.0; y_bar = 0.0; z_bar = 0.0
-                u_bar = 0.0; v_bar = 0.0; w_bar = 0.0
-                for j in 0:(k_elem - 1)
-                    p = Int(perm[off0 + idx_start + j]) + 1
-                    q = qpv[p]
-                    Q += q
-                    x_bar += q * soa.px[p]
-                    y_bar += q * soa.py[p]
-                    z_bar += q * soa.pz[p]
-                    u_bar += q * upv[p]
-                    v_bar += q * vpv[p]
-                    w_bar += q * wpv[p]
+                # Insertion sort perm[off0+1:off0+ncell] ascending by (abs(qp), up+vp+wp)
+                for a in 2:ncell
+                    key0 = perm[off0 + a]
+                    pk = Int(key0) + 1
+                    kq = abs(qpv[pk])
+                    ks = upv[pk] + vpv[pk] + wpv[pk]
+                    b = a - 1
+                    while b >= 1
+                        pb = Int(perm[off0 + b]) + 1
+                        bq = abs(qpv[pb])
+                        bs = upv[pb] + vpv[pb] + wpv[pb]
+                        if (bq > kq) || (bq == kq && bs > ks)
+                            perm[off0 + b + 1] = perm[off0 + b]
+                            b -= 1
+                        else
+                            break
+                        end
+                    end
+                    perm[off0 + b + 1] = key0
                 end
-                if abs(Q) > 1.0e-30
-                    inv_Q = 1.0 / Q
-                    x_bar *= inv_Q; y_bar *= inv_Q; z_bar *= inv_Q
-                    u_bar *= inv_Q; v_bar *= inv_Q; w_bar *= inv_Q
 
-                    p1 = Int(perm[off0 + idx_start]) + 1
-                    du1 = upv[p1] - u_bar
-                    dv1 = vpv[p1] - v_bar
-                    dw1 = wpv[p1] - w_bar
-
-                    sig2 = 0.0
-                    nx_v = 0.0; ny_v = 0.0; nz_v = 0.0
+                s = _sm64_seed(base_seed, lev, gidx, cid, 89)
+                idx_start = 1
+                n_cur = ncell
+                removed_cell = 0
+                brad2 = brad * brad
+                while n_cur > max_cell_p && (idx_start + k_elem - 1) <= ncell
+                    Q = 0.0
+                    x_bar = 0.0; y_bar = 0.0; z_bar = 0.0
+                    u_bar = 0.0; v_bar = 0.0; w_bar = 0.0
+                    min_w = Inf; max_w = 0.0
                     for j in 0:(k_elem - 1)
                         p = Int(perm[off0 + idx_start + j]) + 1
-                        q = qpv[p]
-                        du = upv[p] - u_bar
-                        dv = vpv[p] - v_bar
-                        dw = wpv[p] - w_bar
-                        sig2 += q * (du * du + dv * dv + dw * dw)
-                        sgn = (du * du1 + dv * dv1 + dw * dw1) >= 0.0 ? 1.0 : -1.0
-                        nx_v += sgn * q * du
-                        ny_v += sgn * q * dv
-                        nz_v += sgn * q * dw
+                        q = Float64(qpv[p])
+                        aq = abs(q)
+                        aq < min_w && (min_w = aq)
+                        aq > max_w && (max_w = aq)
+                        Q += q
+                        x_bar += q * Float64(soa.px[p])
+                        y_bar += q * Float64(soa.py[p])
+                        z_bar += q * Float64(soa.pz[p])
+                        u_bar += q * Float64(upv[p])
+                        v_bar += q * Float64(vpv[p])
+                        w_bar += q * Float64(wpv[p])
                     end
-                    sigma = sqrt(max(0.0, sig2 * inv_Q))
-                    n_norm = sqrt(nx_v * nx_v + ny_v * ny_v + nz_v * nz_v)
-                    if n_norm > 1.0e-15
-                        nx_v /= n_norm; ny_v /= n_norm; nz_v /= n_norm
-                    else
-                        u_phi, s = _sm64_rand(s)
-                        s_p, c_p = sincos(2π * u_phi)
-                        nx_v = c_p; ny_v = s_p; nz_v = 0.0
-                    end
+                    ratio_ok = !(max_w_ratio > 0.0 && (max_w / max(min_w, 1.0e-300)) > max_w_ratio)
+                    if abs(Q) > 1.0e-30 && ratio_ok
+                        inv_Q = 1.0 / Q
+                        x_bar *= inv_Q; y_bar *= inv_Q; z_bar *= inv_Q
+                        u_bar *= inv_Q; v_bar *= inv_Q; w_bar *= inv_Q
+                        if use_body && !LP._outside_body_sq(x_bar, y_bar, z_bar, bcenter, brad2, is_fake_2d)
+                            fx = 1.0; fy = 0.0; fz = 0.0
+                            best_r2 = 0.0
+                            for j in 0:(k_elem - 1)
+                                p = Int(perm[off0 + idx_start + j]) + 1
+                                dxp = Float64(soa.px[p]) - bcenter[1]
+                                dyp = Float64(soa.py[p]) - bcenter[2]
+                                dzp = is_fake_2d ? 0.0 : (Float64(soa.pz[p]) - bcenter[3])
+                                rp2 = dxp * dxp + dyp * dyp + dzp * dzp
+                                if rp2 > best_r2
+                                    best_r2 = rp2; fx = dxp; fy = dyp; fz = dzp
+                                end
+                            end
+                            x_bar, y_bar, z_bar = LP._project_outside_body(
+                                x_bar, y_bar, z_bar, bcenter, brad, is_fake_2d, plo, xhi_safe, fx, fy, fz,
+                            )
+                        end
 
-                    pa = Int(perm[off0 + idx_start]) + 1
-                    pb = Int(perm[off0 + idx_start + 1]) + 1
-                    half_Q = 0.5 * Q
-                    qpv[pa] = half_Q; qpv[pb] = half_Q
-                    soa.px[pa] = x_bar; soa.py[pa] = y_bar; soa.pz[pa] = is_fake_2d ? 0.0 : z_bar
-                    soa.px[pb] = x_bar; soa.py[pb] = y_bar; soa.pz[pb] = is_fake_2d ? 0.0 : z_bar
-                    upv[pa] = u_bar + sigma * nx_v
-                    vpv[pa] = v_bar + sigma * ny_v
-                    wpv[pa] = w_bar + sigma * nz_v
-                    upv[pb] = u_bar - sigma * nx_v
-                    vpv[pb] = v_bar - sigma * ny_v
-                    wpv[pb] = w_bar - sigma * nz_v
+                        p1 = Int(perm[off0 + idx_start]) + 1
+                        du1 = Float64(upv[p1]) - u_bar
+                        dv1 = Float64(vpv[p1]) - v_bar
+                        dw1 = Float64(wpv[p1]) - w_bar
 
-                    for j in 2:(k_elem - 1)
-                        p = Int(perm[off0 + idx_start + j]) + 1
-                        soa.idcpu[p] = AMReX.make_invalid_idcpu(soa.idcpu[p])
+                        sig2 = 0.0
+                        nx_v = 0.0; ny_v = 0.0; nz_v = 0.0
+                        for j in 0:(k_elem - 1)
+                            p = Int(perm[off0 + idx_start + j]) + 1
+                            q = Float64(qpv[p])
+                            du = Float64(upv[p]) - u_bar
+                            dv = Float64(vpv[p]) - v_bar
+                            dw = Float64(wpv[p]) - w_bar
+                            sig2 += q * (du * du + dv * dv + dw * dw)
+                            sgn = (du * du1 + dv * dv1 + dw * dw1) >= 0.0 ? 1.0 : -1.0
+                            nx_v += sgn * q * du
+                            ny_v += sgn * q * dv
+                            nz_v += sgn * q * dw
+                        end
+                        sigma = sqrt(max(0.0, sig2 * inv_Q))
+                        n_norm = sqrt(nx_v * nx_v + ny_v * ny_v + nz_v * nz_v)
+                        if n_norm > 1.0e-15
+                            nx_v /= n_norm; ny_v /= n_norm; nz_v /= n_norm
+                        else
+                            u_phi, s = _sm64_rand(s)
+                            s_p, c_p = sincos(2π * u_phi)
+                            nx_v = c_p; ny_v = s_p; nz_v = 0.0
+                        end
+
+                        pa = Int(perm[off0 + idx_start]) + 1
+                        pb = Int(perm[off0 + idx_start + 1]) + 1
+                        half_Q = 0.5 * Q
+                        qpv[pa] = half_Q; qpv[pb] = half_Q
+                        soa.px[pa] = x_bar; soa.py[pa] = y_bar; soa.pz[pa] = is_fake_2d ? 0.0 : z_bar
+                        soa.px[pb] = x_bar; soa.py[pb] = y_bar; soa.pz[pb] = is_fake_2d ? 0.0 : z_bar
+                        upv[pa] = u_bar + sigma * nx_v
+                        vpv[pa] = v_bar + sigma * ny_v
+                        wpv[pa] = w_bar + sigma * nz_v
+                        upv[pb] = u_bar - sigma * nx_v
+                        vpv[pb] = v_bar - sigma * ny_v
+                        wpv[pb] = w_bar - sigma * nz_v
+
+                        for j in 2:(k_elem - 1)
+                            p = Int(perm[off0 + idx_start + j]) + 1
+                            soa.idcpu[p] = AMReX.make_invalid_idcpu(soa.idcpu[p])
+                        end
+                        removed = k_elem - 2
+                        removed_cell += removed
+                        n_cur -= removed
                     end
-                    removed = k_elem - 2
-                    removed_cell += removed
-                    n_cur -= removed
+                    idx_start += k_elem
                 end
-                idx_start += k_elem
+                removed_cell > 0 && (Atomix.@atomic d_removed[1] += Int32(removed_cell))
             end
-            removed_cell > 0 && (Atomix.@atomic d_removed[1] += Int32(removed_cell))
         end
     end
 end
@@ -377,6 +448,11 @@ function LP._gpu_merge_particles!(
     max_cell_p = max(cfg.n_part_combine, ceil(Int, cfg.merge_limit * ppc_target))
     n_reduce_step = max(1, cfg.n_part_combine - cfg.n_part_new)
     k_elem = n_reduce_step + 2
+    m_over_abs_q = sp.config.is_neutral ? sp.mass : (sp.mass / abs(sp.charge))
+    use_body = grid.config.use_body && grid.config.body_radius > 0.0
+    bcenter = grid.config.body_center
+    brad = grid.config.body_radius
+    max_w_ratio = cfg.max_weight_ratio
     base_seed = rand(rng, UInt64)
     n_removed_total = 0
 
@@ -384,7 +460,11 @@ function LP._gpu_merge_particles!(
         sc = _get_split_scratch(backend, 1)
         for lev in 0:(nlev - 1)
             plo = LP.prob_lo(grid, lev)
+            phi_lim = LP.prob_hi(grid, lev)
+            xhi_safe = (prevfloat(phi_lim[1]), prevfloat(phi_lim[2]), prevfloat(phi_lim[3]))
             inv_dx = LP.inv_cell_size(grid, lev)
+            vol_cell = LP.cell_volume(grid, lev)
+            q_vac_cell = cfg.vacuum_density > 0.0 ? (cfg.vacuum_density * vol_cell / max(m_over_abs_q, 1.0e-300)) : 0.0
             inv_dx_bin = is_fake_2d ? (inv_dx[1], inv_dx[2], 0.0) : inv_dx
             cs = grid.cell_status[lev + 1]
             AMReX.each_fab(cs) do mfi, vbx, _
@@ -400,8 +480,9 @@ function LP._gpu_merge_particles!(
                 fill!(sc.d_count, Int32(0))
                 _merge_cells_kernel!(backend, 128)(
                     soa, offsets, perm, sc.d_count,
-                    ncells, max_cell_p, k_elem, is_fake_2d,
-                    base_seed, lev, gidx; ndrange = ncells,
+                    ncells, max_cell_p, k_elem,
+                    q_vac_cell, max_w_ratio, use_body, bcenter, brad, plo, xhi_safe,
+                    is_fake_2d, base_seed, lev, gidx; ndrange = ncells,
                 )
                 AMReX.sync_julia_stream!()
                 copyto!(sc.h_count, 1, sc.d_count, 1, 1)
@@ -410,7 +491,10 @@ function LP._gpu_merge_particles!(
         end
     end
 
-    n_removed_total > 0 && AMReX.redistribute!(sp.pc)
+    any_removed = AMReX.parallel_nprocs() > 1 ?
+        (AMReX.parallel_reduce_sum_long(Int64(n_removed_total)) > 0) :
+        (n_removed_total > 0)
+    any_removed && AMReX.redistribute!(sp.pc)
     return n_removed_total
 end
 

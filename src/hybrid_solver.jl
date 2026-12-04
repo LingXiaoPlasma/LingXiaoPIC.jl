@@ -63,6 +63,7 @@ mutable struct HybridSimulation <: AbstractTimedObject
     disc_bc::Union{Nothing, DiscontinuityBC}
     wave_bc::Union{Nothing, WaveBoundaryManager}
     const has_inflow_injection::Bool
+    const has_open_injection::Bool
     const bc_rng::MersenneTwister
     const bc_rng_backup::MersenneTwister
     const timer::TimerOutput
@@ -147,6 +148,7 @@ function HybridSimulation(
         @warn "HybridSimulation: `disc_bc` was provided without any `BC_INFLOW` or `PBC_INFLOW` boundary face."
     end
     has_inflow_inj = (disc_resolved !== nothing || inflow_cfg !== nothing) && _has_inflow_pbc(part_bc, grid.is_fake_2d)
+    has_open_inj = _has_open_pbc(part_bc, grid.is_fake_2d)
     rng_main = _make_bc_rng(bc_rng)
     rng_bak = copy(rng_main)
 
@@ -205,7 +207,7 @@ function HybridSimulation(
         node_plasma, node_plasma_prev,
         zeros(Float64, nspec), 0.0, 0.0, 0,
         ionosphere,
-        inflow_cfg, disc_resolved, wave_bc, has_inflow_inj, rng_main, rng_bak,
+        inflow_cfg, disc_resolved, wave_bc, has_inflow_inj, has_open_inj, rng_main, rng_bak,
         TimerOutput("LingXiaoPIC Hybrid-PIC")
     )
 end
@@ -217,13 +219,14 @@ end
     if sim.ionosphere === nothing
         _apply_node_E_bc_no_iono!(
             sim.grid, lev, node_E, sim.field_bc, time, sim.wave_bc, sim.disc_bc,
-            clamp_lev_boundary, false,
+            clamp_lev_boundary, false, true,
         )
     else
         apply_node_E_bc!(
             sim.grid, lev, node_E, sim.field_bc;
             time = time, wave_bc = sim.wave_bc, disc_bc = sim.disc_bc,
             clamp_lev_boundary = clamp_lev_boundary, ionosphere = sim.ionosphere, b0 = sim.b0,
+            is_hybrid = true,
         )
     end
     return nothing
@@ -1078,6 +1081,9 @@ function step_hybrid!(
                 if sim.has_inflow_injection
                     _inject_sim_inflow_particles!(sim, dt, t_mid)
                 end
+                if sim.has_open_injection
+                    _inject_sim_open_particles!(sim, dt)
+                end
                 if inflow_inject_cb !== nothing
                     inflow_inject_cb(sim, dt, t_mid)
                 end
@@ -1102,7 +1108,7 @@ function step_hybrid!(
         else
             # Predictor-Corrector Hybrid-PIC step:
             # 1. Save particle state at t^n and B^n
-            if sim.has_inflow_injection || inflow_inject_cb !== nothing
+            if sim.has_inflow_injection || sim.has_open_injection || inflow_inject_cb !== nothing
                 Base.copy!(sim.bc_rng_backup, sim.bc_rng)
             end
             for sp in sim.species
@@ -1124,6 +1130,9 @@ function step_hybrid!(
                 end
                 if sim.has_inflow_injection
                     _inject_sim_inflow_particles!(sim, dt, t_mid)
+                end
+                if sim.has_open_injection
+                    _inject_sim_open_particles!(sim, dt)
                 end
                 if inflow_inject_cb !== nothing
                     inflow_inject_cb(sim, dt, t_mid)
@@ -1173,7 +1182,7 @@ function step_hybrid!(
 
             # 5. Restore particles to t^n and execute corrector push with midpoint fields
             @timeit sim.timer "push_particles!" begin
-                if sim.has_inflow_injection || inflow_inject_cb !== nothing
+                if sim.has_inflow_injection || sim.has_open_injection || inflow_inject_cb !== nothing
                     Base.copy!(sim.bc_rng, sim.bc_rng_backup)
                 end
                 for sp in sim.species
@@ -1185,6 +1194,9 @@ function step_hybrid!(
                 end
                 if sim.has_inflow_injection
                     _inject_sim_inflow_particles!(sim, dt, t_mid)
+                end
+                if sim.has_open_injection
+                    _inject_sim_open_particles!(sim, dt)
                 end
                 if inflow_inject_cb !== nothing
                     inflow_inject_cb(sim, dt, t_mid)
@@ -1213,6 +1225,7 @@ function step_hybrid!(
             sync_amr_fields!(
                 grid, sim.center_B, sim.node_B, sim.node_E, sim.field_bc;
                 time = sim.time + dt, disc_bc = sim.disc_bc, wave_bc = sim.wave_bc, b0 = sim.b0,
+                ionosphere = sim.ionosphere, is_hybrid = true,
             )
         end
 

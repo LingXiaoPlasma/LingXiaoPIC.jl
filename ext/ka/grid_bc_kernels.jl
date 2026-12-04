@@ -939,6 +939,103 @@ function LP._gpu_smooth_multifab!(
     return nothing
 end
 
+@inline function _gpu_in_smooth_dom(
+        i::Int, j::Int, k::Int,
+        dlo::NTuple{3, Int}, dhi::NTuple{3, Int}, check_dom::NTuple{3, Bool},
+    )::Bool
+    return (!check_dom[1] || (dlo[1] <= i <= dhi[1])) &&
+        (!check_dom[2] || (dlo[2] <= j <= dhi[2])) &&
+        (!check_dom[3] || (dlo[3] <= k <= dhi[3]))
+end
+
+@kernel function _smooth_node_masked_kernel!(
+        d_mf, d_sc, d_ns, @Const(nc::Int), @Const(use_y::Bool), @Const(use_z::Bool),
+        @Const(w_nei::FT), @Const(dlo::NTuple{3, Int}), @Const(dhi::NTuple{3, Int}),
+        @Const(check_dom::NTuple{3, Bool}), @Const(use_body::Bool),
+        @Const(mx::Int), @Const(my::Int), @Const(mz::Int), @Const(nf::Int),
+    ) where {FT <: AbstractFloat}
+    lin = @index(Global, Linear)
+    if lin <= mx * my * mz * nf
+        tx0, ty0, tz0, fab_idx = _decode_4d(lin, mx, my, mz)
+        em = @inbounds d_mf[fab_idx]
+        es = @inbounds d_sc[fab_idx]
+        en = @inbounds d_ns[fab_idx]
+        if tx0 < Int(em.valid_dims[1]) && ty0 < Int(em.valid_dims[2]) && tz0 < Int(em.valid_dims[3])
+            i = Int(em.valid_lo[1]) + tx0
+            j = Int(em.valid_lo[2]) + ty0
+            k = Int(em.valid_lo[3]) + tz0
+            arr = em.arr
+            tmp = es.arr
+            ns_arr = en.arr
+            @inbounds begin
+                valid_c = (!use_body || !Bit.is_body(ns_arr[i, j, k, 1])) &&
+                    _gpu_in_smooth_dom(i, j, k, dlo, dhi, check_dom)
+                if !valid_c
+                    for n in 1:nc
+                        arr[i, j, k, n] = tmp[i, j, k, n]
+                    end
+                else
+                    vx_m = (!use_body || !Bit.is_body(ns_arr[i - 1, j, k, 1])) &&
+                        _gpu_in_smooth_dom(i - 1, j, k, dlo, dhi, check_dom)
+                    vx_p = (!use_body || !Bit.is_body(ns_arr[i + 1, j, k, 1])) &&
+                        _gpu_in_smooth_dom(i + 1, j, k, dlo, dhi, check_dom)
+                    vy_m = use_y && (!use_body || !Bit.is_body(ns_arr[i, j - 1, k, 1])) &&
+                        _gpu_in_smooth_dom(i, j - 1, k, dlo, dhi, check_dom)
+                    vy_p = use_y && (!use_body || !Bit.is_body(ns_arr[i, j + 1, k, 1])) &&
+                        _gpu_in_smooth_dom(i, j + 1, k, dlo, dhi, check_dom)
+                    vz_m = use_z && (!use_body || !Bit.is_body(ns_arr[i, j, k - 1, 1])) &&
+                        _gpu_in_smooth_dom(i, j, k - 1, dlo, dhi, check_dom)
+                    vz_p = use_z && (!use_body || !Bit.is_body(ns_arr[i, j, k + 1, 1])) &&
+                        _gpu_in_smooth_dom(i, j, k + 1, dlo, dhi, check_dom)
+                    n_valid = Int(vx_m) + Int(vx_p) + Int(vy_m) + Int(vy_p) + Int(vz_m) + Int(vz_p)
+                    w_self = FT(1.0) - FT(n_valid) * w_nei
+                    for n in 1:nc
+                        s_nei = (vx_m ? tmp[i - 1, j, k, n] : FT(0.0)) +
+                            (vx_p ? tmp[i + 1, j, k, n] : FT(0.0))
+                        if use_y
+                            s_nei += (vy_m ? tmp[i, j - 1, k, n] : FT(0.0)) +
+                                (vy_p ? tmp[i, j + 1, k, n] : FT(0.0))
+                        end
+                        if use_z
+                            s_nei += (vz_m ? tmp[i, j, k - 1, n] : FT(0.0)) +
+                                (vz_p ? tmp[i, j, k + 1, n] : FT(0.0))
+                        end
+                        arr[i, j, k, n] = w_self * tmp[i, j, k, n] + w_nei * s_nei
+                    end
+                end
+            end
+        end
+    end
+end
+
+function LP._gpu_smooth_node_masked!(
+        mf::AMReX.JlMultiFab, scratch_mf::AMReX.JlMultiFab, ns_mf::AMReX.JliMultiFab,
+        geom::AMReX.JlGeometry, coef::Float64, is_fake_2d::Bool, ndim::Int,
+        dlo::NTuple{3, Int}, dhi::NTuple{3, Int}, check_dom::NTuple{3, Bool}, use_body::Bool,
+    )::Nothing
+    nc = Int(AMReX.n_comp(mf))
+    ng = Int(AMReX.n_grow(mf))
+    max_d = max(1, is_fake_2d ? min(ndim, 2) : ndim)
+    use_y = max_d >= 2
+    use_z = max_d >= 3
+    w_nei = 0.5 * coef / max_d
+    _with_ext_stream(; sync_on_exit = true) do
+        d_mf = _get_desc(mf)
+        d_sc = _get_desc(scratch_mf)
+        d_ns = _get_desc(ns_mf)
+        backend = KA.get_backend(d_mf.entries)
+        mx = Int(d_mf.max_valid_dims[1]); my = Int(d_mf.max_valid_dims[2]); mz = Int(d_mf.max_valid_dims[3])
+        AMReX.copy!(scratch_mf, mf, 0, 0, nc, ng)
+        _launch_3d!(
+            _smooth_node_masked_kernel!, backend, mx, my, mz, d_mf.n_fabs,
+            d_mf, d_sc, d_ns, nc, use_y, use_z, _FT(w_nei),
+            dlo, dhi, check_dom, use_body, mx, my, mz, d_mf.n_fabs,
+        )
+        AMReX.fill_boundary!(mf, geom)
+    end
+    return nothing
+end
+
 # ---------------------------------------------------------------------------
 # 3. Boundary Conditions
 # ---------------------------------------------------------------------------
@@ -1678,10 +1775,61 @@ end
     end
 end
 
+@kernel function _apply_conducting_body_E_bc_kernel!(
+        d_mf, d_ns, @Const(plo::NTuple{3, FT}), @Const(dx::NTuple{3, FT}),
+        @Const(bc0::NTuple{3, FT}), @Const(is_fake_2d::Bool),
+        @Const(mx::Int), @Const(my::Int), @Const(mz::Int), @Const(nf::Int),
+    ) where {FT <: AbstractFloat}
+    lin = @index(Global, Linear)
+    if lin <= mx * my * mz * nf
+        tx0, ty0, tz0, fab_idx = _decode_4d(lin, mx, my, mz)
+        em = @inbounds d_mf[fab_idx]
+        ens = @inbounds d_ns[fab_idx]
+        if tx0 < Int(em.valid_dims[1]) && ty0 < Int(em.valid_dims[2]) && tz0 < Int(em.valid_dims[3])
+            i = Int(em.valid_lo[1]) + tx0
+            j = Int(em.valid_lo[2]) + ty0
+            k = Int(em.valid_lo[3]) + tz0
+            @inbounds st = ens.arr[i, j, k, 1]
+            if Bit.is_body(st)
+                arr = em.arr
+                z0 = zero(FT)
+                if Bit.is_body_interior(st)
+                    @inbounds begin
+                        arr[i, j, k, 1] = z0
+                        arr[i, j, k, 2] = z0
+                        arr[i, j, k, 3] = z0
+                    end
+                else
+                    nx = plo[1] + i * dx[1] - bc0[1]
+                    ny = plo[2] + j * dx[2] - bc0[2]
+                    nz = is_fake_2d ? z0 : (plo[3] + k * dx[3] - bc0[3])
+                    r = sqrt(nx * nx + ny * ny + nz * nz)
+                    if r > z0
+                        inv_r = one(FT) / r
+                        nx *= inv_r; ny *= inv_r; nz *= inv_r
+                        @inbounds begin
+                            en = arr[i, j, k, 1] * nx + arr[i, j, k, 2] * ny + arr[i, j, k, 3] * nz
+                            arr[i, j, k, 1] = en * nx
+                            arr[i, j, k, 2] = en * ny
+                            arr[i, j, k, 3] = en * nz
+                        end
+                    else
+                        @inbounds begin
+                            arr[i, j, k, 1] = z0
+                            arr[i, j, k, 2] = z0
+                            arr[i, j, k, 3] = z0
+                        end
+                    end
+                end
+            end
+        end
+    end
+end
+
 function LP._gpu_apply_node_E_bc!(
         grid::LP.PICGrid, lev::Int, node_E, bc::LP.FieldBCConfig,
         time::Float64, wave_bc, disc_bc, clamp_lev_boundary::Bool,
-        ionosphere, b0, homogeneous::Bool,
+        ionosphere, b0, homogeneous::Bool, is_hybrid::Bool,
     )::Nothing
     geom = LP.geometry(grid, lev)
     _with_ext_stream(; sync_on_exit = true) do
@@ -1743,12 +1891,24 @@ function LP._gpu_apply_node_E_bc!(
 
         bmode = bc.body_mode != LP.BODY_NONE ? bc.body_mode : grid.config.body_field_bc
         if grid.config.use_body
-            if bmode == LP.BODY_LINETIED || bmode == LP.BODY_CONDUCTING || bmode == LP.BODY_INSULATING
+            if bmode == LP.BODY_LINETIED || (bmode == LP.BODY_INSULATING && is_hybrid)
                 d_ns = _get_desc(grid.node_status[lev + 1])
                 mx = Int(d_mf.max_valid_dims[1]); my = Int(d_mf.max_valid_dims[2]); mz = Int(d_mf.max_valid_dims[3])
                 _launch_3d!(
                     _apply_body_E_bc_kernel!, backend, mx, my, mz, d_mf.n_fabs,
                     d_mf, d_ns, mx, my, mz, d_mf.n_fabs,
+                )
+                AMReX.fill_boundary!(node_E, geom)
+            elseif bmode == LP.BODY_CONDUCTING
+                d_ns = _get_desc(grid.node_status[lev + 1])
+                plo_b = LP.prob_lo(grid, lev)
+                dx_b = LP.cell_size(grid, lev)
+                bc0_b = grid.config.body_center
+                mx = Int(d_mf.max_valid_dims[1]); my = Int(d_mf.max_valid_dims[2]); mz = Int(d_mf.max_valid_dims[3])
+                _launch_3d!(
+                    _apply_conducting_body_E_bc_kernel!, backend, mx, my, mz, d_mf.n_fabs,
+                    d_mf, d_ns, _FT.(plo_b), _FT.(dx_b), _FT.(bc0_b), grid.is_fake_2d,
+                    mx, my, mz, d_mf.n_fabs,
                 )
                 AMReX.fill_boundary!(node_E, geom)
             elseif bmode == LP.BODY_IONOSPHERE
@@ -2552,7 +2712,10 @@ function LP._gpu_inject_inflow_particles!(
                 )
             end
         end
-        if n_added_total > 0
+        any_added = AMReX.parallel_nprocs() > 1 ?
+            (AMReX.parallel_reduce_sum_long(Int64(n_added_total)) > 0) :
+            (n_added_total > 0)
+        if any_added
             AMReX.redistribute!(sp.pc)
         end
     end
@@ -2562,6 +2725,8 @@ end
 function LP._gpu_inject_open_particles!(
         sp, grid::LP.PICGrid, pbc::LP.ParticleBCConfig,
         node_plasma_sp, dt::Float64, rng,
+        vacuum_density::Float64 = 1.0e-12,
+        clamp_inward_drift::Bool = false,
     )::Int
     dt <= 0.0 && return 0
     lev = 0
@@ -2610,23 +2775,21 @@ function LP._gpu_inject_open_particles!(
                 jr = d == 2 ? (face_idx:face_idx) : ry
                 kr = d == 3 ? (face_idx:face_idx) : rz
                 for k in kr, j in jr, i in ir
-                    in_i = d == 1 ? (side == 1 ? i + 1 : i) : i
-                    in_j = d == 2 ? (side == 1 ? j + 1 : j) : j
-                    in_k = is_fake_2d ? k : (d == 3 ? (side == 1 ? k + 1 : k) : k)
-                    rho = abs(@inbounds arr_m[in_i, in_j, in_k, LP.iRho_])
-                    rho <= 1.0e-12 && continue
+                    rho_raw, mx_a, my_a, mz_a, pxx_a, pyy_a, pzz_a =
+                        LP._sample_open_face_moments(arr_m, d, side, i, j, k, is_fake_2d)
+                    rho = abs(rho_raw)
+                    rho <= vacuum_density && continue
                     n_loc = rho / max(sp.config.mass, 1.0e-30)
-                    @inbounds begin
-                        inv_rho = 1.0 / rho
-                        ux0 = arr_m[in_i, in_j, in_k, LP.iUx_] * inv_rho
-                        uy0 = arr_m[in_i, in_j, in_k, LP.iUy_] * inv_rho
-                        uz0 = arr_m[in_i, in_j, in_k, LP.iUz_] * inv_rho
-                        vtx = sqrt(max(1.0e-12, arr_m[in_i, in_j, in_k, LP.iPxx_] * inv_rho))
-                        vty = sqrt(max(1.0e-12, arr_m[in_i, in_j, in_k, LP.iPyy_] * inv_rho))
-                        vtz = sqrt(max(1.0e-12, arr_m[in_i, in_j, in_k, LP.iPzz_] * inv_rho))
-                    end
+                    inv_rho = 1.0 / rho
+                    ux0 = mx_a * inv_rho
+                    uy0 = my_a * inv_rho
+                    uz0 = mz_a * inv_rho
+                    vtx = sqrt(max(1.0e-12, pxx_a * inv_rho))
+                    vty = sqrt(max(1.0e-12, pyy_a * inv_rho))
+                    vtz = sqrt(max(1.0e-12, pzz_a * inv_rho))
                     u_loc = (ux0, uy0, uz0); vth_loc = (vtx, vty, vtz)
-                    u_in = sgn_in * u_loc[d]
+                    u_in_raw = sgn_in * u_loc[d]
+                    u_in = clamp_inward_drift ? min(0.0, u_in_raw) : u_in_raw
                     flux = LP.drifting_maxwellian_inward_flux(n_loc, u_in, vth_loc[d])
                     flux <= 0.0 && continue
                     w_macro = (n_loc * vol_cell) / ppc_tot
@@ -2665,7 +2828,10 @@ function LP._gpu_inject_open_particles!(
                 )
             end
         end
-        if n_added_total > 0
+        any_added = AMReX.parallel_nprocs() > 1 ?
+            (AMReX.parallel_reduce_sum_long(Int64(n_added_total)) > 0) :
+            (n_added_total > 0)
+        if any_added
             AMReX.redistribute!(sp.pc)
         end
     end

@@ -342,6 +342,11 @@ Base.@kwdef struct ImplicitSolverConfig
     relativistic::Bool = false
     shape_order::Int = 1
     divE_solver::Symbol = :gmres
+    divE_shift_mode::Symbol = :sign
+    divE_max_shift::Float64 = 0.1
+    vacuum_density::Float64 = 0.0
+    umax_cap::Float64 = 0.0
+    dt_growth_max::Float64 = 0.0
 
     function ImplicitSolverConfig(
             theta::Real, rho_theta::Real, tol::Real, max_iter::Integer,
@@ -356,7 +361,9 @@ Base.@kwdef struct ImplicitSolverConfig
             cfl::Real, fixed_umax::Real,
             smooth_E::Bool, n_smooth_E::Integer, coef_smooth_E::Real,
             pusher::PusherType, relativistic::Bool, shape_order::Integer,
-            divE_solver::Symbol
+            divE_solver::Symbol,
+            divE_shift_mode::Symbol, divE_max_shift::Real,
+            vacuum_density::Real, umax_cap::Real, dt_growth_max::Real,
         )
         th = Float64(theta)
         th == 0.5 || throw(
@@ -369,6 +376,11 @@ Base.@kwdef struct ImplicitSolverConfig
         (divE_solver === :gmres || divE_solver === :mlmg) || throw(
             ArgumentError("ImplicitSolverConfig requires divE_solver === :gmres or :mlmg (got :$divE_solver).")
         )
+        (divE_shift_mode === :sign || divE_shift_mode === :mass_weighted) || throw(
+            ArgumentError("ImplicitSolverConfig requires divE_shift_mode === :sign or :mass_weighted (got :$divE_shift_mode).")
+        )
+        dmax = Float64(divE_max_shift)
+        dmax > 0.0 || throw(ArgumentError("ImplicitSolverConfig requires divE_max_shift > 0 (got $dmax)."))
         return new(
             th, Float64(rho_theta), Float64(tol), Int(max_iter),
             krylov_type, precond_type,
@@ -381,7 +393,9 @@ Base.@kwdef struct ImplicitSolverConfig
             use_upwind_E, Float64(c_max_E), solve_em, (Float64(comoving_vel[1]), Float64(comoving_vel[2]), Float64(comoving_vel[3])),
             Float64(cfl), Float64(fixed_umax),
             smooth_E, Int(n_smooth_E), Float64(coef_smooth_E),
-            pusher, relativistic, so, divE_solver
+            pusher, relativistic, so, divE_solver,
+            divE_shift_mode, dmax,
+            Float64(vacuum_density), Float64(umax_cap), Float64(dt_growth_max),
         )
     end
 end
@@ -402,6 +416,8 @@ Base.@kwdef struct SplitMergeConfig
     merge_threshold_distance::Float64 = 2.0
     fast_merge::Bool = false
     separate_velocity::Bool = false
+    vacuum_density::Float64 = 0.0
+    max_weight_ratio::Float64 = 0.0
 end
 
 

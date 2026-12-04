@@ -807,6 +807,48 @@ end
     return nothing
 end
 
+@noinline function _apply_conducting_body_E_bc!(grid::PICGrid, lev::Int, node_E::AMReX.JlMultiFab)
+    ns_mf = grid.node_status[lev + 1]
+    plo = prob_lo(grid, lev)
+    dx = cell_size(grid, lev)
+    bc0 = grid.config.body_center
+    is_f2d = grid.is_fake_2d
+    AMReX.each_fab(node_E) do mfi, vbx, arr
+        ns_arr = AMReX.iarray4(ns_mf, mfi)
+        rx, ry, rz = AMReX.bounds(vbx)
+        @inbounds for k in rz, j in ry, i in rx
+            st = ns_arr[i, j, k, 1]
+            Bit.is_body(st) || continue
+            if Bit.is_body_interior(st)
+                arr[i, j, k, 1] = 0.0
+                arr[i, j, k, 2] = 0.0
+                arr[i, j, k, 3] = 0.0
+            else
+                nx = plo[1] + i * dx[1] - bc0[1]
+                ny = plo[2] + j * dx[2] - bc0[2]
+                nz = is_f2d ? 0.0 : plo[3] + k * dx[3] - bc0[3]
+                r = sqrt(nx * nx + ny * ny + nz * nz)
+                if r > 0.0
+                    inv_r = 1.0 / r
+                    nx *= inv_r
+                    ny *= inv_r
+                    nz *= inv_r
+                    en = arr[i, j, k, 1] * nx + arr[i, j, k, 2] * ny + arr[i, j, k, 3] * nz
+                    arr[i, j, k, 1] = en * nx
+                    arr[i, j, k, 2] = en * ny
+                    arr[i, j, k, 3] = en * nz
+                else
+                    arr[i, j, k, 1] = 0.0
+                    arr[i, j, k, 2] = 0.0
+                    arr[i, j, k, 3] = 0.0
+                end
+            end
+        end
+    end
+    AMReX.fill_boundary!(node_E, geometry(grid, lev))
+    return nothing
+end
+
 function _apply_node_E_bc_no_iono!(
         grid::PICGrid, lev::Int, node_E::AMReX.JlMultiFab, bc::FieldBCConfig,
         time::Float64,
@@ -814,8 +856,12 @@ function _apply_node_E_bc_no_iono!(
         disc_bc::Union{Nothing, DiscontinuityBC},
         clamp_lev_boundary::Bool,
         homogeneous::Bool,
+        is_hybrid::Bool = false,
     )
-    grid.is_gpu && return _gpu_apply_node_E_bc!(grid, lev, node_E, bc, time, wave_bc, disc_bc, clamp_lev_boundary, nothing, nothing, homogeneous)
+    grid.is_gpu && return _gpu_apply_node_E_bc!(
+        grid, lev, node_E, bc, time, wave_bc, disc_bc, clamp_lev_boundary,
+        nothing, nothing, homogeneous, is_hybrid,
+    )
     geom = geometry(grid, lev)
     AMReX.fill_boundary!(node_E, geom)
 
@@ -827,8 +873,10 @@ function _apply_node_E_bc_no_iono!(
 
     bmode = bc.body_mode != BODY_NONE ? bc.body_mode : grid.config.body_field_bc
     if grid.config.use_body
-        if bmode == BODY_LINETIED || bmode == BODY_CONDUCTING || bmode == BODY_INSULATING || bmode == BODY_IONOSPHERE
+        if bmode == BODY_LINETIED || bmode == BODY_IONOSPHERE || (bmode == BODY_INSULATING && is_hybrid)
             _apply_body_E_bc!(node_E, grid.node_status[lev + 1], geom)
+        elseif bmode == BODY_CONDUCTING
+            _apply_conducting_body_E_bc!(grid, lev, node_E)
         end
     end
 
@@ -845,13 +893,17 @@ function apply_node_E_bc!(
         ionosphere = nothing,
         b0 = nothing,
         homogeneous::Bool = false,
+        is_hybrid::Bool = false,
     )
     if ionosphere === nothing || homogeneous
         return _apply_node_E_bc_no_iono!(
-            grid, lev, node_E, bc, time, wave_bc, disc_bc, clamp_lev_boundary, homogeneous,
+            grid, lev, node_E, bc, time, wave_bc, disc_bc, clamp_lev_boundary, homogeneous, is_hybrid,
         )
     end
-    grid.is_gpu && return _gpu_apply_node_E_bc!(grid, lev, node_E, bc, time, wave_bc, disc_bc, clamp_lev_boundary, ionosphere, b0, homogeneous)
+    grid.is_gpu && return _gpu_apply_node_E_bc!(
+        grid, lev, node_E, bc, time, wave_bc, disc_bc, clamp_lev_boundary,
+        ionosphere, b0, homogeneous, is_hybrid,
+    )
     geom = geometry(grid, lev)
     AMReX.fill_boundary!(node_E, geom)
 
@@ -863,8 +915,10 @@ function apply_node_E_bc!(
 
     bmode = bc.body_mode != BODY_NONE ? bc.body_mode : grid.config.body_field_bc
     if grid.config.use_body
-        if bmode == BODY_LINETIED || bmode == BODY_CONDUCTING || bmode == BODY_INSULATING
+        if bmode == BODY_LINETIED || (bmode == BODY_INSULATING && is_hybrid)
             _apply_body_E_bc!(node_E, grid.node_status[lev + 1], geom)
+        elseif bmode == BODY_CONDUCTING
+            _apply_conducting_body_E_bc!(grid, lev, node_E)
         elseif bmode == BODY_IONOSPHERE
             apply_ionosphere_E_bc!(node_E, grid, lev, ionosphere; b0 = b0)
         end
@@ -1297,6 +1351,14 @@ end
     return false
 end
 
+@inline function _has_open_pbc(pbc::ParticleBCConfig, is_fake_2d::Bool)::Bool
+    max_d = is_fake_2d ? 2 : 3
+    @inbounds for d in 1:max_d
+        (pbc.lo[d] == PBC_OPEN || pbc.hi[d] == PBC_OPEN) && return true
+    end
+    return false
+end
+
 @inline function _has_inflow_field_bc(bc::FieldBCConfig, is_fake_2d::Bool)::Bool
     max_d = is_fake_2d ? 2 : 3
     @inbounds for d in 1:max_d
@@ -1502,6 +1564,32 @@ inject_inflow_particles!(
         total += inject_inflow_particles!(
             sp, sim.grid, sim.part_bc, sim.inflow_cfg, dt;
             time = t_mid, disc_bc = sim.disc_bc, wave_bc = sim.wave_bc, rng = sim.bc_rng,
+        )
+    end
+    return total
+end
+
+@noinline function _inject_sim_open_particles!(
+        sim, dt::Float64;
+        ensure_moments::Bool = false,
+        vacuum_density::Float64 = 1.0e-12,
+        clamp_inward_drift::Bool = false,
+    )::Int
+    total = 0
+    Bl = ensure_moments ? lorentz_node_B(sim) : nothing
+    for (s, sp) in enumerate(sim.species)
+        sp.config.is_neutral && continue
+        if ensure_moments && Bl !== nothing
+            sum_moments!(
+                sp, sim.grid, sim.node_plasma[s], Bl;
+                pbc = sim.part_bc, convert_to_fluid = true,
+            )
+        end
+        total += inject_open_particles!(
+            sp, sim.grid, sim.part_bc, sim.node_plasma[s][1], dt;
+            rng = sim.bc_rng,
+            vacuum_density = vacuum_density,
+            clamp_inward_drift = clamp_inward_drift,
         )
     end
     return total
@@ -2011,20 +2099,85 @@ function apply_cpml_curl_B!(
     return nothing
 end
 
+@inline function _sample_open_face_moments(
+        arr_m, d::Int, side::Int, i::Int, j::Int, k::Int, is_fake_2d::Bool,
+    )
+    in_i = d == 1 ? (side == 1 ? i + 1 : i) : i
+    in_j = d == 2 ? (side == 1 ? j + 1 : j) : j
+    in_k = is_fake_2d ? k : (d == 3 ? (side == 1 ? k + 1 : k) : k)
+    i2 = (d == 1) ? in_i : in_i + 1
+    j2 = (d == 2) ? in_j : in_j + 1
+    @inbounds if is_fake_2d
+        # Average the 2 interior face nodes in 2D (d == 1 varies j, d == 2 varies i)
+        i_a, j_a = in_i, in_j
+        i_b = d == 1 ? in_i : i2
+        j_b = d == 2 ? in_j : j2
+        w = 0.5
+        return (
+            w * (arr_m[i_a, j_a, k, iRho_] + arr_m[i_b, j_b, k, iRho_]),
+            w * (arr_m[i_a, j_a, k, iUx_] + arr_m[i_b, j_b, k, iUx_]),
+            w * (arr_m[i_a, j_a, k, iUy_] + arr_m[i_b, j_b, k, iUy_]),
+            w * (arr_m[i_a, j_a, k, iUz_] + arr_m[i_b, j_b, k, iUz_]),
+            w * (arr_m[i_a, j_a, k, iPxx_] + arr_m[i_b, j_b, k, iPxx_]),
+            w * (arr_m[i_a, j_a, k, iPyy_] + arr_m[i_b, j_b, k, iPyy_]),
+            w * (arr_m[i_a, j_a, k, iPzz_] + arr_m[i_b, j_b, k, iPzz_]),
+        )
+    else
+        # Average the 4 interior face nodes in 3D
+        w = 0.25
+        if d == 1
+            return (
+                w * (arr_m[in_i, j, k, iRho_] + arr_m[in_i, j + 1, k, iRho_] + arr_m[in_i, j, k + 1, iRho_] + arr_m[in_i, j + 1, k + 1, iRho_]),
+                w * (arr_m[in_i, j, k, iUx_] + arr_m[in_i, j + 1, k, iUx_] + arr_m[in_i, j, k + 1, iUx_] + arr_m[in_i, j + 1, k + 1, iUx_]),
+                w * (arr_m[in_i, j, k, iUy_] + arr_m[in_i, j + 1, k, iUy_] + arr_m[in_i, j, k + 1, iUy_] + arr_m[in_i, j + 1, k + 1, iUy_]),
+                w * (arr_m[in_i, j, k, iUz_] + arr_m[in_i, j + 1, k, iUz_] + arr_m[in_i, j, k + 1, iUz_] + arr_m[in_i, j + 1, k + 1, iUz_]),
+                w * (arr_m[in_i, j, k, iPxx_] + arr_m[in_i, j + 1, k, iPxx_] + arr_m[in_i, j, k + 1, iPxx_] + arr_m[in_i, j + 1, k + 1, iPxx_]),
+                w * (arr_m[in_i, j, k, iPyy_] + arr_m[in_i, j + 1, k, iPyy_] + arr_m[in_i, j, k + 1, iPyy_] + arr_m[in_i, j + 1, k + 1, iPyy_]),
+                w * (arr_m[in_i, j, k, iPzz_] + arr_m[in_i, j + 1, k, iPzz_] + arr_m[in_i, j, k + 1, iPzz_] + arr_m[in_i, j + 1, k + 1, iPzz_]),
+            )
+        elseif d == 2
+            return (
+                w * (arr_m[i, in_j, k, iRho_] + arr_m[i + 1, in_j, k, iRho_] + arr_m[i, in_j, k + 1, iRho_] + arr_m[i + 1, in_j, k + 1, iRho_]),
+                w * (arr_m[i, in_j, k, iUx_] + arr_m[i + 1, in_j, k, iUx_] + arr_m[i, in_j, k + 1, iUx_] + arr_m[i + 1, in_j, k + 1, iUx_]),
+                w * (arr_m[i, in_j, k, iUy_] + arr_m[i + 1, in_j, k, iUy_] + arr_m[i, in_j, k + 1, iUy_] + arr_m[i + 1, in_j, k + 1, iUy_]),
+                w * (arr_m[i, in_j, k, iUz_] + arr_m[i + 1, in_j, k, iUz_] + arr_m[i, in_j, k + 1, iUz_] + arr_m[i + 1, in_j, k + 1, iUz_]),
+                w * (arr_m[i, in_j, k, iPxx_] + arr_m[i + 1, in_j, k, iPxx_] + arr_m[i, in_j, k + 1, iPxx_] + arr_m[i + 1, in_j, k + 1, iPxx_]),
+                w * (arr_m[i, in_j, k, iPyy_] + arr_m[i + 1, in_j, k, iPyy_] + arr_m[i, in_j, k + 1, iPyy_] + arr_m[i + 1, in_j, k + 1, iPyy_]),
+                w * (arr_m[i, in_j, k, iPzz_] + arr_m[i + 1, in_j, k, iPzz_] + arr_m[i, in_j, k + 1, iPzz_] + arr_m[i + 1, in_j, k + 1, iPzz_]),
+            )
+        else
+            return (
+                w * (arr_m[i, j, in_k, iRho_] + arr_m[i + 1, j, in_k, iRho_] + arr_m[i, j + 1, in_k, iRho_] + arr_m[i + 1, j + 1, in_k, iRho_]),
+                w * (arr_m[i, j, in_k, iUx_] + arr_m[i + 1, j, in_k, iUx_] + arr_m[i, j + 1, in_k, iUx_] + arr_m[i + 1, j + 1, in_k, iUx_]),
+                w * (arr_m[i, j, in_k, iUy_] + arr_m[i + 1, j, in_k, iUy_] + arr_m[i, j + 1, in_k, iUy_] + arr_m[i + 1, j + 1, in_k, iUy_]),
+                w * (arr_m[i, j, in_k, iUz_] + arr_m[i + 1, j, in_k, iUz_] + arr_m[i, j + 1, in_k, iUz_] + arr_m[i + 1, j + 1, in_k, iUz_]),
+                w * (arr_m[i, j, in_k, iPxx_] + arr_m[i + 1, j, in_k, iPxx_] + arr_m[i, j + 1, in_k, iPxx_] + arr_m[i + 1, j + 1, in_k, iPxx_]),
+                w * (arr_m[i, j, in_k, iPyy_] + arr_m[i + 1, j, in_k, iPyy_] + arr_m[i, j + 1, in_k, iPyy_] + arr_m[i + 1, j + 1, in_k, iPyy_]),
+                w * (arr_m[i, j, in_k, iPzz_] + arr_m[i + 1, j, in_k, iPzz_] + arr_m[i, j + 1, in_k, iPzz_] + arr_m[i + 1, j + 1, in_k, iPzz_]),
+            )
+        end
+    end
+end
+
 """
     inject_open_particles!(sp, grid::PICGrid, pbc::ParticleBCConfig,
                            node_plasma_sp::AMReX.JlMultiFab, dt::Float64;
-                           rng=Random.default_rng()) -> Int
+                           rng=Random.default_rng(), vacuum_density=1e-12,
+                           clamp_inward_drift=false) -> Int
 
-Replenish incoming thermal flux across `PBC_OPEN` faces using local boundary-cell moments
-from `node_plasma_sp` (mirrors `Particles::inject_flux_at_open_faces`).
+Replenish incoming thermal flux across `PBC_OPEN` faces using the multi-node interior face
+average of `node_plasma_sp` (2 nodes in 2D, 4 nodes in 3D).
 """
 function inject_open_particles!(
         sp, grid::PICGrid, pbc::ParticleBCConfig,
         node_plasma_sp::AMReX.JlMultiFab, dt::Float64;
-        rng::AbstractRNG = Random.default_rng()
+        rng::AbstractRNG = Random.default_rng(),
+        vacuum_density::Float64 = 1.0e-12,
+        clamp_inward_drift::Bool = false,
     )::Int
-    grid.is_gpu && return _gpu_inject_open_particles!(sp, grid, pbc, node_plasma_sp, dt, rng)
+    grid.is_gpu && return _gpu_inject_open_particles!(
+        sp, grid, pbc, node_plasma_sp, dt, rng, vacuum_density, clamp_inward_drift,
+    )
     dt <= 0.0 && return 0
     lev = 0
     rx_dom, ry_dom, rz_dom = grid.domain_bounds[lev + 1]
@@ -2068,26 +2221,23 @@ function inject_open_particles!(
             kr = d == 3 ? (face_idx:face_idx) : rz
 
             for k in kr, j in jr, i in ir
-                # Read local plasma state from adjacent interior node
-                in_i = d == 1 ? (side == 1 ? i + 1 : i) : i
-                in_j = d == 2 ? (side == 1 ? j + 1 : j) : j
-                in_k = is_fake_2d ? k : (d == 3 ? (side == 1 ? k + 1 : k) : k)
-                rho = abs(@inbounds arr_m[in_i, in_j, in_k, iRho_])
-                rho <= 1.0e-12 && continue
+                rho_raw, mx_a, my_a, mz_a, pxx_a, pyy_a, pzz_a =
+                    _sample_open_face_moments(arr_m, d, side, i, j, k, is_fake_2d)
+                rho = abs(rho_raw)
+                rho <= vacuum_density && continue
                 n_loc = rho / max(sp.config.mass, 1.0e-30)
-                @inbounds begin
-                    inv_rho = 1.0 / rho
-                    ux0 = arr_m[in_i, in_j, in_k, iUx_] * inv_rho
-                    uy0 = arr_m[in_i, in_j, in_k, iUy_] * inv_rho
-                    uz0 = arr_m[in_i, in_j, in_k, iUz_] * inv_rho
-                    vtx = sqrt(max(1.0e-12, arr_m[in_i, in_j, in_k, iPxx_] * inv_rho))
-                    vty = sqrt(max(1.0e-12, arr_m[in_i, in_j, in_k, iPyy_] * inv_rho))
-                    vtz = sqrt(max(1.0e-12, arr_m[in_i, in_j, in_k, iPzz_] * inv_rho))
-                end
+                inv_rho = 1.0 / rho
+                ux0 = mx_a * inv_rho
+                uy0 = my_a * inv_rho
+                uz0 = mz_a * inv_rho
+                vtx = sqrt(max(1.0e-12, pxx_a * inv_rho))
+                vty = sqrt(max(1.0e-12, pyy_a * inv_rho))
+                vtz = sqrt(max(1.0e-12, pzz_a * inv_rho))
                 u_loc = (ux0, uy0, uz0)
                 vth_loc = (vtx, vty, vtz)
 
-                u_in = sgn_in * u_loc[d]
+                u_in_raw = sgn_in * u_loc[d]
+                u_in = clamp_inward_drift ? min(0.0, u_in_raw) : u_in_raw
                 flux = drifting_maxwellian_inward_flux(n_loc, u_in, vth_loc[d])
                 flux <= 0.0 && continue
 

@@ -9,6 +9,8 @@
 #    Hybrid-PIC and Full Implicit-PIC without spurious boundary fields.
 # 4. 3D wave propagation across a 2-level AMR patch (wave_amr_3d) preserving energy and div(B).
 
+using IonosphereElectrodynamics: IonosphereConfig, IonosphereSolver, UniformConductance
+
 @testset "AMR Multi-Level Hierarchy & Particle Split/Merge (constantppv, amr_equilibrium, wave_amr_3d)" begin
     let
         @testset "constantppv: Exact conservation of mass, momentum & energy in split_particles! and merge_particles!" begin
@@ -189,6 +191,54 @@
             end
             @test validate_energy_conservation(log_3d; rtol = 0.05).passed
             @test isfinite(AMReX.norm0(sim.center_B[2], Int32(1), Int32(0)))
+        end
+
+        @testset "sync_amr_fields! forwards BODY_IONOSPHERE coupling (C17)" begin
+            box_ref = BoxShape((-2.0, -2.0, -2.0), (2.0, 2.0, 2.0))
+            grid = PICGrid(
+                GridConfig(
+                    n_cells = (8, 8, 8),
+                    prob_lo = (-4.0, -4.0, -4.0),
+                    prob_hi = (4.0, 4.0, 4.0),
+                    is_periodic = (false, false, false),
+                    max_level = 1,
+                    ref_ratio = 2,
+                    max_grid_size = 8,
+                    use_body = true,
+                    body_radius = 1.5,
+                    body_field_bc = BODY_IONOSPHERE,
+                );
+                refine_shapes = AbstractGeoShape[box_ref],
+            )
+            icfg = IonosphereConfig(; n_theta_hem = 13, n_phi = 24, conductance = UniformConductance(5.0, 2.0))
+            isolver = IonosphereSolver(icfg; r_iono = 0.75, dipole_moment = (0.0, 0.0, -2.0))
+            coupler = PICIonosphereCoupler(isolver; r_fac = 2.0, fac_scale = 1.0, e_scale = 1.0)
+            bc_iono = FieldBCConfig(
+                lo = (BC_OUTFLOW, BC_OUTFLOW, BC_OUTFLOW),
+                hi = (BC_OUTFLOW, BC_OUTFLOW, BC_OUTFLOW),
+                body_mode = BODY_IONOSPHERE,
+            )
+            b0 = IntrinsicB0Fields(grid, IntrinsicBField(; dipole = DipoleB0((0.0, 0.0, 0.0), (0.0, 0.0, -2.0))))
+            cB = [allocate_cell_mf(grid, l, 3) for l in 0:1]
+            nB = [allocate_node_mf(grid, l, 3) for l in 0:1]
+            nE = [allocate_node_mf(grid, l, 3) for l in 0:1]
+            # Seed nontrivial ionospheric E on level 1 by setting a constant FAC on the solver grid or checking apply_ionosphere_E_bc! matches sync_amr_fields!
+            nE_ref = [allocate_node_mf(grid, l, 3) for l in 0:1]
+            apply_ionosphere_E_bc!(nE_ref[2], grid, 1, coupler; b0 = b0)
+            AMReX.set_val!(nE[1], 123.0); AMReX.set_val!(nE[2], 123.0)
+            sync_amr_fields!(grid, cB, nB, nE, bc_iono; b0 = b0, ionosphere = coupler, is_hybrid = true)
+            AMReX.saxpy!(nE[2], -1.0, nE_ref[2], 0, 0, 3, 0)
+            max_err = 0.0
+            AMReX.each_fab(nE[2]) do mfi, vbx, arr
+                ns = AMReX.iarray4(grid.node_status[2], mfi)
+                rx, ry, rz = AMReX.bounds(vbx)
+                for k in rz, j in ry, i in rx
+                    if LingXiaoPIC.Bit.is_body(ns[i, j, k, 1])
+                        max_err = max(max_err, abs(arr[i, j, k, 1]), abs(arr[i, j, k, 2]), abs(arr[i, j, k, 3]))
+                    end
+                end
+            end
+            @test max_err < 1.0e-12
         end
     end
 end

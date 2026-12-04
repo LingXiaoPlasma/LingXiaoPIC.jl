@@ -175,12 +175,15 @@ step_explicit_pic!
 
 ```@docs
 DipoleB0
+LineDipoleB0
 CrustalB0
 IntrinsicBField
 DipoleField
+LineDipoleField
 CrustalField
 dipole_axis
 eval_dipole_b
+eval_line_dipole_b
 eval_crustal_b
 eval_b0
 read_crustal_coefficients

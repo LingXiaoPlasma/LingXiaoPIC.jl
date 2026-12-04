@@ -283,17 +283,32 @@ function _populate_particles_cells!(
             for k in rz, j in ry, i in rx
                 Bit.is_refined(status_arr[i, j, k, 1]) && continue
                 if use_body
-                    xc = plo[1] + (i + 0.5) * dx[1]
-                    yc = plo[2] + (j + 0.5) * dx[2]
-                    zc = grid.is_fake_2d ? bcenter[3] : (plo[3] + (k + 0.5) * dx[3])
-                    (xc - bcenter[1])^2 + (yc - bcenter[2])^2 + (zc - bcenter[3])^2 < brad2 && continue
+                    cx0 = plo[1] + i * dx[1] - bcenter[1]
+                    cy0 = plo[2] + j * dx[2] - bcenter[2]
+                    max_rx = max(abs(cx0), abs(cx0 + dx[1]))
+                    max_ry = max(abs(cy0), abs(cy0 + dx[2]))
+                    max_rz = if grid.is_fake_2d
+                        0.0
+                    else
+                        cz0 = plo[3] + k * dx[3] - bcenter[3]
+                        max(abs(cz0), abs(cz0 + dx[3]))
+                    end
+                    (max_rx * max_rx + max_ry * max_ry + max_rz * max_rz) < brad2 && continue
                 end
 
+                use_quiet_pair = allow_quiet_start && sp.config.quiet_start && !random_pos && (nx_p % 2 == 0)
                 has_pair = false
+                skip_pair = false
                 ut_cached = (0.0, 0.0, 0.0)
                 pos_cached = (0.0, 0.0, 0.0)
 
                 for kk in 0:(nz_p - 1), jj in 0:(ny_p - 1), ii in 0:(nx_p - 1)
+                    if use_quiet_pair && has_pair && skip_pair
+                        skip_pair = false
+                        has_pair = false
+                        continue
+                    end
+
                     fx = random_pos ? rand(rng) : 0.5
                     fy = random_pos ? rand(rng) : 0.5
                     fz = grid.is_fake_2d ? 0.5 : (random_pos ? rand(rng) : 0.5)
@@ -307,7 +322,7 @@ function _populate_particles_cells!(
                     y0 = plo[2] + (j + (jj + 0.5) / ny_p) * dx[2]
                     z0 = grid.is_fake_2d ? 0.0 : (plo[3] + (k + (kk + 0.5) / nz_p) * dx[3])
 
-                    if allow_quiet_start && sp.config.quiet_start && !random_pos && (nx_p % 2 == 0)
+                    if use_quiet_pair
                         if !has_pair
                             # Co-locate the quiet-start pair at the midpoint between ii and ii+1
                             xp = plo[1] + (i + (ii + 1.0) / nx_p) * dx[1]
@@ -316,6 +331,17 @@ function _populate_particles_cells!(
                         else
                             xp, yp, zp = pos_cached
                             x0, y0, z0 = pos_cached
+                        end
+                    end
+
+                    if use_body
+                        zb = grid.is_fake_2d ? bcenter[3] : zp
+                        if (xp - bcenter[1])^2 + (yp - bcenter[2])^2 + (zb - bcenter[3])^2 < brad2
+                            if use_quiet_pair && !has_pair
+                                skip_pair = true
+                                has_pair = true
+                            end
+                            continue
                         end
                     end
 
@@ -1215,6 +1241,50 @@ or `PUSHER_HIGUERA_CARY`) and B-spline shape order (`1`: CIC, `2`: TSC, `3`: PCS
 - With `current_mf`, the charge-conserving Esirkepov current of the move is deposited
   (summed across ranks/periodic images); `trial_only = true` deposits without moving.
 """
+@inline function _apply_particle_body_bc(
+        x::FT, y::FT, z::FT, u::FT, v::FT, w::FT,
+        bcenter::NTuple{3, FT}, body_radius::FT, brad2::FT,
+        absorb::Bool, is_fake_2d::Bool,
+    ) where {FT <: AbstractFloat}
+    z0 = zero(FT)
+    one_t = one(FT)
+    two = FT(2)
+    zb = is_fake_2d ? bcenter[3] : z
+    rx = x - bcenter[1]
+    ry = y - bcenter[2]
+    rz = zb - bcenter[3]
+    r2 = rx * rx + ry * ry + rz * rz
+    if r2 >= brad2
+        return (false, x, y, z, u, v, w)
+    elseif absorb
+        return (true, x, y, z, u, v, w)
+    end
+    r = sqrt(r2)
+    if r > FT(1.0e-15)
+        inv_r = one_t / r
+        nx = rx * inv_r
+        ny = ry * inv_r
+        nz = is_fake_2d ? z0 : rz * inv_r
+        eps_r = FT === Float32 ? FT(1.0e-5) : FT(1.0e-12)
+        rad = max(two * body_radius - r, body_radius * (one_t + eps_r))
+    else
+        nx = one_t
+        ny = z0
+        nz = z0
+        rad = body_radius * FT(1.0001)
+    end
+    vn = u * nx + v * ny + w * nz
+    if vn < z0
+        u -= two * vn * nx
+        v -= two * vn * ny
+        w -= two * vn * nz
+    end
+    x_out = bcenter[1] + rad * nx
+    y_out = bcenter[2] + rad * ny
+    z_out = is_fake_2d ? z : (bcenter[3] + rad * nz)
+    return (false, x_out, y_out, z_out, u, v, w)
+end
+
 @inline function _push_particles_tile!(
         E_arr, B_arr, j_arr, has_current::Bool,
         idv, pxv, pyv, pzv, qpv, upv, vpv, wpv, np::Int,
@@ -1329,34 +1399,22 @@ or `PUSHER_HIGUERA_CARY`) and B-spline shape order (`1`: CIC, `2`: TSC, `3`: PCS
         end
 
         if use_body
-            zb = is_fake_2d ? bcenter[3] : z_new
-            rx_b = x_new - bcenter[1]
-            ry_b = y_new - bcenter[2]
-            rz_b = zb - bcenter[3]
-            r2_b = rx_b * rx_b + ry_b * ry_b + rz_b * rz_b
-            if r2_b < brad2
-                if pbc.absorb_at_body
-                    idv[p] = AMReX.make_invalid_idcpu(idv[p])
-                    continue
-                else
-                    r_b = max(sqrt(r2_b), 1.0e-15)
-                    nx_b = rx_b / r_b
-                    ny_b = ry_b / r_b
-                    nz_b = rz_b / r_b
-                    vn = unp1 * nx_b + vnp1 * ny_b + wnp1 * nz_b
-                    if vn < 0.0
-                        upv[p] = unp1 - 2.0 * vn * nx_b
-                        vpv[p] = vnp1 - 2.0 * vn * ny_b
-                        wpv[p] = wnp1 - 2.0 * vn * nz_b
-                    end
-                    rad = body_radius * 1.0001
-                    pxv[p] = bcenter[1] + rad * nx_b
-                    pyv[p] = bcenter[2] + rad * ny_b
-                    if !is_fake_2d
-                        pzv[p] = bcenter[3] + rad * nz_b
-                    end
-                end
+            absorbed_b, xb, yb, zb, ub, vb, wb = _apply_particle_body_bc(
+                x_new, y_new, z_new, unp1, vnp1, wnp1,
+                bcenter, body_radius, brad2, pbc.absorb_at_body, is_fake_2d,
+            )
+            if absorbed_b
+                idv[p] = AMReX.make_invalid_idcpu(idv[p])
+                continue
             end
+            pxv[p] = xb
+            pyv[p] = yb
+            if !is_fake_2d
+                pzv[p] = zb
+            end
+            upv[p] = ub
+            vpv[p] = vb
+            wpv[p] = wb
         end
 
         apply_particle_domain_bc!(
@@ -1383,8 +1441,9 @@ function _push_particles_impl!(
     qdto2mc = sp.qom * 0.5 * dt
     dt_loc = 0.5 * (dt + dt_next)
     inv_dt = 1.0 / dt
-    q_factor = sp.charge * sp.qom_sign
+    # `qp` already stores signed `sp.charge * n * vol / npcel`.
     is_neutral = sp.config.is_neutral
+    q_factor = is_neutral ? 0.0 : 1.0
     is_fake_2d = grid.is_fake_2d
     is_per = grid.config.is_periodic
     use_body = grid.config.use_body
@@ -1772,7 +1831,7 @@ function _sum_moments_impl!(
         apply_fake2d_k_clamp!(mom_mf, is_fake_2d)
 
         if convert_to_fluid
-            convert_to_fluid_moments!(sp, mom_mf)
+            convert_to_fluid_moments!(sp, mom_mf; relativistic = relativistic)
             AMReX.fill_boundary!(mom_mf, geom)
             apply_fake2d_k_clamp!(mom_mf, is_fake_2d)
         end
@@ -1802,13 +1861,18 @@ function sum_moments!(
 end
 
 """
-    convert_to_fluid_moments!(sp::PicParticles, mom_mf::AMReX.JlMultiFab)
+    convert_to_fluid_moments!(sp::PicParticles, mom_mf::AMReX.JlMultiFab; relativistic=false)
 
 Convert raw charge-weighted moments into fluid mass density `rho`, momentum density `rho*u`,
-and pressure tensor components `P_ij` matching `ParticlesMoments.cpp`.
+and pressure tensor components `P_ij` matching `ParticlesMoments.cpp`. When
+`relativistic=true`, subtracts `gamma_bulk * u_i * u_j * rho_raw` so a cold relativistic
+beam has zero spurious thermal pressure.
 """
-function convert_to_fluid_moments!(sp::PicParticles, mom_mf::AMReX.JlMultiFab)
-    AMReX.is_device_accessible(mom_mf) && return _gpu_convert_to_fluid_moments!(sp, mom_mf)
+function convert_to_fluid_moments!(
+        sp::PicParticles, mom_mf::AMReX.JlMultiFab;
+        relativistic::Bool = false,
+    )
+    AMReX.is_device_accessible(mom_mf) && return _gpu_convert_to_fluid_moments!(sp, mom_mf, relativistic)
     factor = sp.qom_sign * (sp.config.is_neutral ? sp.mass : (sp.mass / abs(sp.charge)))
     AMReX.each_fab(mom_mf) do mfi, vbx, arr
         rx, ry, rz = AMReX.bounds(vbx)
@@ -1820,13 +1884,15 @@ function convert_to_fluid_moments!(sp::PicParticles, mom_mf::AMReX.JlMultiFab)
             u = arr[i, j, k, iUx_] / rho_raw
             v = arr[i, j, k, iUy_] / rho_raw
             w = arr[i, j, k, iUz_] / rho_raw
+            gamma_bulk = relativistic ? (1.0 / sqrt(max(1.0e-12, 1.0 - (u * u + v * v + w * w)))) : 1.0
+            g_rho = gamma_bulk * rho_raw
 
-            arr[i, j, k, iPxx_] = (arr[i, j, k, iPxx_] - u * u * rho_raw) * factor
-            arr[i, j, k, iPyy_] = (arr[i, j, k, iPyy_] - v * v * rho_raw) * factor
-            arr[i, j, k, iPzz_] = (arr[i, j, k, iPzz_] - w * w * rho_raw) * factor
-            arr[i, j, k, iPxy_] = (arr[i, j, k, iPxy_] - u * v * rho_raw) * factor
-            arr[i, j, k, iPxz_] = (arr[i, j, k, iPxz_] - u * w * rho_raw) * factor
-            arr[i, j, k, iPyz_] = (arr[i, j, k, iPyz_] - v * w * rho_raw) * factor
+            arr[i, j, k, iPxx_] = (arr[i, j, k, iPxx_] - u * u * g_rho) * factor
+            arr[i, j, k, iPyy_] = (arr[i, j, k, iPyy_] - v * v * g_rho) * factor
+            arr[i, j, k, iPzz_] = (arr[i, j, k, iPzz_] - w * w * g_rho) * factor
+            arr[i, j, k, iPxy_] = (arr[i, j, k, iPxy_] - u * v * g_rho) * factor
+            arr[i, j, k, iPxz_] = (arr[i, j, k, iPxz_] - u * w * g_rho) * factor
+            arr[i, j, k, iPyz_] = (arr[i, j, k, iPyz_] - v * w * g_rho) * factor
             arr[i, j, k, iPpar_] *= factor
             arr[i, j, k, iPperp_] *= factor
 
