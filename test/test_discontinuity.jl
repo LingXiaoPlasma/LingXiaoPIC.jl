@@ -635,4 +635,210 @@
             end
         end
     end
+
+    @testset "Interior TD, Density-Balanced Layer, & PC Inflow Injection Callback" begin
+        # 1. Validation & geometry for interior = true and td_balance = :density
+        b0 = 1.0
+        va = b0 / sqrt(4π * 1.0)
+        vth0 = va / sqrt(2.0) # beta_i = 1.0
+        st1 = [
+            DiscontinuitySpeciesState(density = 1.0, u_bulk = (10.0 * va, 0.0, 0.0), vth = vth0),
+            DiscontinuitySpeciesState(density = 0.0, u_bulk = (-20.0 * va, 0.0, 0.0), vth = 8.0 * vth0),
+        ]
+        st2 = [
+            DiscontinuitySpeciesState(density = 1.0, u_bulk = (10.0 * va, 0.0, 0.0), vth = vth0),
+            DiscontinuitySpeciesState(density = 0.0, u_bulk = (-20.0 * va, 0.0, 0.0), vth = 8.0 * vth0),
+        ]
+        b1 = (b0, 0.0, 0.0)
+        b2 = (0.0, 0.0, -b0)
+
+        @test_throws ArgumentError DiscontinuityBC(
+            type = DISC_TD, normal = (0.0, -1.0, 0.0), width = 32.0,
+            interior = true, b1 = b1, b2 = b2, state1 = st1, state2 = st2,
+        )
+        @test_throws ArgumentError DiscontinuityBC(
+            type = DISC_TD, normal = (0.0, -1.0, 0.0), width = 32.0,
+            d_min = -130.0, interior = true, td_balance = :bogus,
+            b1 = b1, b2 = b2, state1 = st1, state2 = st2,
+        )
+
+        # Stationary interior TD (vn = 0) with density-based pressure balance (T_e = 0)
+        y_td = 130.0
+        disc_stat = DiscontinuityBC(
+            type = DISC_TD, normal = (0.0, -1.0, 0.0), width = 32.0,
+            d_min = -y_td, interior = true, td_balance = :density,
+            b1 = b1, b2 = b2, state1 = st1, state2 = st2, is_hybrid_pic = true,
+        )
+        @test disc_stat.vn == 0.0
+        @test disc_stat.interior
+        @test disc_stat.td_balance_density
+        @test LingXiaoPIC.alpha_at(disc_stat, (50.0, y_td, 0.0), 0.0) ≈ 0.5 atol = 1.0e-13
+        @test LingXiaoPIC.alpha_at(disc_stat, (50.0, 0.0, 0.0), 0.0) == 0.0
+        @test LingXiaoPIC.alpha_at(disc_stat, (50.0, 260.0, 0.0), 0.0) == 1.0
+
+        dparams = LingXiaoPIC._disc_field_params(disc_stat)
+        for ytest in (10.0, 100.0, y_td, 160.0, 250.0)
+            @test LingXiaoPIC._alpha_at_params(dparams, (50.0, ytest, 0.0), 0.0) ≈
+                LingXiaoPIC.alpha_at(disc_stat, (50.0, ytest, 0.0), 0.0) atol = 1.0e-14
+        end
+
+        n_mid, _, vt_mid = LingXiaoPIC.eval_disc_species(disc_stat, 1, (50.0, y_td, 0.0), 0.0)
+        @test n_mid ≈ 1.5 atol = 1.0e-12
+        @test vt_mid ≈ vth0 atol = 1.0e-12
+        n_fs_mid, _, _ = LingXiaoPIC.eval_disc_species(disc_stat, 2, (50.0, y_td, 0.0), 0.0)
+        @test n_fs_mid == 0.0
+
+        p_tot1 = LingXiaoPIC._compute_total_pressure(st1, b1, true, false, 0.0, 1.0, 5.0 / 3.0)
+        for ytest in (105.0, 115.0, y_td, 145.0, 155.0)
+            ny, _, vty = LingXiaoPIC.eval_disc_species(disc_stat, 1, (50.0, ytest, 0.0), 0.0)
+            by = LingXiaoPIC.eval_disc_B(disc_stat, (50.0, ytest, 0.0), 0.0)
+            ptot_y = ny * vty^2 + sum(abs2, by) / (2.0 * 4.0 * π)
+            @test ptot_y ≈ p_tot1 atol = 1.0e-12
+            @test vty ≈ vth0 atol = 1.0e-12
+        end
+
+        # Delayed moving interior TD with finite Te > 0 pressure balance
+        te0 = 0.5 * va^2
+        st_te1 = [DiscontinuitySpeciesState(density = 1.0, u_bulk = (10.0 * va, -va, 0.0), vth = vth0)]
+        st_te2 = [DiscontinuitySpeciesState(density = 1.0, u_bulk = (10.0 * va, -va, 0.0), vth = vth0)]
+        disc_mov = DiscontinuityBC(
+            type = DISC_TD, normal = (0.0, -1.0, 0.0), width = 20.0,
+            t_start = 2.0, d_min = -100.0, interior = true, td_balance = :density,
+            b1 = b1, b2 = b2, state1 = st_te1, state2 = st_te2,
+            is_hybrid_pic = true, electron_temperature = te0, electron_density0 = 1.0,
+        )
+        @test disc_mov.vn ≈ va atol = 1.0e-13
+        # Parked before t_start, moves at vn * (t - t_start) afterward
+        @test LingXiaoPIC.alpha_at(disc_mov, (0.0, 100.0, 0.0), 0.0) ≈ 0.5 atol = 1.0e-13
+        @test LingXiaoPIC.alpha_at(disc_mov, (0.0, 100.0, 0.0), 2.0) ≈ 0.5 atol = 1.0e-13
+        @test LingXiaoPIC.alpha_at(disc_mov, (0.0, 100.0 - 3.0 * va, 0.0), 5.0) ≈ 0.5 atol = 1.0e-13
+
+        p_tot_te1 = LingXiaoPIC._compute_total_pressure(st_te1, b1, true, true, te0, 1.0, 5.0 / 3.0)
+        for ytest in (80.0, 90.0, 100.0, 110.0, 120.0)
+            ny, _, vty = LingXiaoPIC.eval_disc_species(disc_mov, 1, (0.0, ytest, 0.0), 0.0)
+            by = LingXiaoPIC.eval_disc_B(disc_mov, (0.0, ytest, 0.0), 0.0)
+            pe_y = ny^(5.0 / 3.0) * te0
+            ptot_y = ny * vty^2 + pe_y + sum(abs2, by) / (2.0 * 4.0 * π)
+            @test ptot_y ≈ p_tot_te1 atol = 1.0e-11
+            @test vty ≈ vth0 atol = 1.0e-12
+        end
+
+        # Discontinuity physical wrapper forwards interior, d_min, td_balance
+        us = PhysicalUnits(; L = 100.0u"km")
+        sw = Species(; name = "p", n = 5.0u"cm^-3", velocity = (487.7, 0.0, 0.0) .* u"km/s", temperature = 1.44e5u"K")
+        spec_int = Discontinuity(;
+            type = :td, normal = (0, -1, 0), width = 3200.0u"km",
+            d_min = -13000.0u"km", interior = true, td_balance = :density,
+            b1 = (5.0, 0.0, 0.0) .* u"nT", b2 = (0.0, 0.0, -5.0) .* u"nT",
+            state1 = sw, state2 = sw,
+        )
+        dbc_phys = to_config(us, spec_int)
+        @test dbc_phys.interior
+        @test dbc_phys.td_balance_density
+        @test dbc_phys.d_min ≈ -130.0
+
+        # 2. Predictor-Corrector consistency with inflow_inject_cb
+        gcfg = GridConfig(
+            n_cells = (8, 4, 1),
+            prob_lo = (0.0, 0.0, 0.0),
+            prob_hi = (8.0, 4.0, 1.0),
+            is_periodic = (false, true, true),
+            max_grid_size = 8,
+        )
+        grid = PICGrid(gcfg)
+        sp1 = SpeciesConfig(
+            name = "sw_p", charge = 1.0, mass = 1.0, ppc = (2, 2, 1),
+            density = 1.0, u_bulk = (1.0, 0.0, 0.0), u_th = (0.2, 0.2, 0.2),
+        )
+        sp2 = SpeciesConfig(
+            name = "beam_p", charge = 1.0, mass = 1.0, ppc = (2, 2, 1),
+            density = 0.0, u_bulk = (-2.0, 0.0, 0.0), u_th = (0.2, 0.2, 0.2),
+        )
+        fbc = FieldBCConfig(
+            lo = (BC_INFLOW, BC_PERIODIC, BC_PERIODIC),
+            hi = (BC_OUTFLOW, BC_PERIODIC, BC_PERIODIC),
+            fixed_B_lo = ((0.0, 0.0, 1.0), (0.0, 0.0, 0.0), (0.0, 0.0, 0.0)),
+            fixed_E_lo = ((0.0, -1.0, 0.0), (0.0, 0.0, 0.0), (0.0, 0.0, 0.0)),
+        )
+        pbc = ParticleBCConfig(
+            lo = (PBC_INFLOW, PBC_PERIODIC, PBC_PERIODIC),
+            hi = (PBC_ABSORB, PBC_PERIODIC, PBC_PERIODIC),
+        )
+        sim = HybridSimulation(
+            grid, [sp1, sp2];
+            solver_cfg = HybridSolverConfig(use_predictor_corrector = true, n_subcycle = 2),
+            field_bc = fbc, part_bc = pbc, bc_rng = MersenneTwister(17),
+        )
+        init_particles_maxwellian!(sim.species[1], grid; rng = MersenneTwister(18))
+        init_hybrid_fields!(sim; B_fn = (x, y, z) -> (0.0, 0.0, 1.0))
+
+        # Cold deterministic inward beam at x_hi on cells j in 0:1 only (2 cells total)
+        function test_beam_cb!(s, dt_s, _tmid)
+            spb = s.species[2]
+            geom = geometry(s.grid, 0)
+            plo_s = AMReX.prob_lo_tuple(geom)
+            phi_s = AMReX.prob_hi_tuple(geom)
+            dx_s = AMReX.cell_sizes(geom)
+            dlo = (
+                first(s.grid.domain_bounds[1][1]),
+                first(s.grid.domain_bounds[1][2]),
+                first(s.grid.domain_bounds[1][3]),
+            )
+            dhi_x = last(s.grid.domain_bounds[1][1])
+            flux = 0.5 * 2.0 # n_beam * |u_x| = 1.0
+            w_macro = (0.5 * prod(dx_s)) / 4.0
+            area = dx_s[2] * dx_s[3]
+            expected_np = (flux * area * dt_s) / w_macro
+            added = 0
+            AMReX.each_fab(s.center_B[1]) do mfi, vbx, _
+                gidx = Int(AMReX.grid_index(mfi))
+                tidx = Int(AMReX.local_tile_index(mfi))
+                rx, ry, rz = AMReX.bounds(vbx)
+                (dhi_x in rx) || return
+                np_new = 0
+                new_y = Float64[]
+                for k in rz, j in ry
+                    j <= 1 || continue
+                    ckey = LingXiaoPIC._inflow_cell_key(1, 2, dhi_x, j, k, dlo, true)
+                    acc = get(spb.inject_flux_acc, ckey, 0.0) + expected_np
+                    ncnt = floor(Int, acc)
+                    spb.inject_flux_acc[ckey] = acc - ncnt
+                    for _ in 1:ncnt
+                        push!(new_y, plo_s[2] + (j + 0.5) * dx_s[2])
+                        np_new += 1
+                    end
+                end
+                if np_new > 0
+                    AMReX.ensure_tile!(spb.pc, Int32(0), Int32(gidx), Int32(tidx))
+                    old_np = Int(AMReX.tile_num_particles(spb.pc, Int32(0), Int32(gidx), Int32(tidx)))
+                    AMReX.resize_tile!(spb.pc, Int32(0), Int32(gidx), Int32(tidx), old_np + np_new)
+                    sv = AMReX.tile_soa_views(spb.pc, 0, gidx, tidx, Val(4), Val(1))
+                    for m in 1:np_new
+                        dst = old_np + m
+                        sv.idcpu[dst] = AMReX.pack_idcpu(spb.next_id, 0)
+                        spb.next_id += 1
+                        sv.px[dst] = prevfloat(phi_s[1]) - 0.1
+                        sv.py[dst] = new_y[m]
+                        sv.pz[dst] = 0.0
+                        sv.real[1][dst] = w_macro
+                        sv.real[2][dst] = -2.0
+                        sv.real[3][dst] = 0.0
+                        sv.real[4][dst] = 0.0
+                        sv.int[1][dst] = Int32(2)
+                    end
+                    added += np_new
+                end
+            end
+            added > 0 && AMReX.redistribute!(spb.pc)
+            return nothing
+        end
+
+        step_hybrid!(sim, 0.25; inflow_inject_cb = test_beam_cb!)
+        # 2 cells * flux(1.0) * area(1.0) * dt(0.25) / w_macro(0.125) = 4.0 -> exactly 4 particles, NOT 8!
+        np_beam = Ref(0)
+        AMReX.each_particle_tile(sim.species[2].pc, 0) do pti
+            np_beam[] += Int(AMReX.num_particles(pti))
+        end
+        @test np_beam[] == 4
+    end
 end

@@ -1016,6 +1016,7 @@ const _DUMMY_DISC_PARAMS = LP._DiscFieldParams(
     LP.DISC_TD, (1.0, 0.0, 0.0), 0.0, 0.0, 1.0, 0.0,
     (0.0, 0.0, 0.0), (0.0, 0.0, 0.0), (0.0, 0.0, 0.0), (0.0, 0.0, 0.0),
     0.0, (0.0, 1.0, 0.0), (0.0, 0.0, 1.0), 0.0, 0.0, 0.0, 0.0, 1.0, 0.0,
+    false,
 )
 
 @kernel function _center_B_outer_axis_kernel!(

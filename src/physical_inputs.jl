@@ -198,8 +198,11 @@ across `BC_INFLOW` / `PBC_INFLOW` boundaries (mirrors C++ FLEKS `#DISCONTINUITY`
 - `state2`: post-discontinuity [`Species`](@ref) or vector of `Species`. Species in `state2`
   inherit `mass` and `charge` from `state1` when `mass === nothing`.
 - `vn`: optional normal propagation speed override (`nothing` computes `vn` automatically).
+- `d_min`: optional signed plane position `n̂ ⋅ x₀` (required when `interior = true`).
+- `interior`: if `true`, initializes the discontinuity center plane inside the domain at `d_min` at `t = 0`.
+- `td_balance`: `:temperature` (default) or `:density` for compensating the TD magnetic pressure dip.
 """
-Base.@kwdef struct Discontinuity{N, W, TS, B1, B2, S1, S2, VN}
+Base.@kwdef struct Discontinuity{N, W, TS, B1, B2, S1, S2, VN, DM}
     type::Union{Symbol, DiscontinuityType} = :td
     normal::N = (1.0, 0.0, 0.0)
     width::W = 0.0
@@ -209,6 +212,9 @@ Base.@kwdef struct Discontinuity{N, W, TS, B1, B2, S1, S2, VN}
     state1::S1 = nothing
     state2::S2
     vn::VN = nothing
+    d_min::DM = nothing
+    interior::Bool = false
+    td_balance::Symbol = :temperature
     rd_rotation_sign::Int = 1
     walen_sign::Union{Nothing, Float64} = nothing
     validate::Bool = true
@@ -302,6 +308,7 @@ function to_config(
     ts_code = to_code(us, :time, spec.t_start)
     b2_code = to_code(us, :magnetic_field, _vec3(spec.b2))
     vn_code = spec.vn === nothing ? -1.0 : to_code(us, :velocity, spec.vn)
+    dmin_code = spec.d_min === nothing ? nothing : to_code(us, :length, spec.d_min)
 
     b1_code = if spec.b1 !== nothing
         to_code(us, :magnetic_field, _vec3(spec.b1))
@@ -412,6 +419,7 @@ function to_config(
         width = w_code,
         t_start = ts_code,
         vn_override = vn_code,
+        d_min = dmin_code,
         grid = grid,
         b1 = b1_code,
         b2 = b2_code,
@@ -423,6 +431,8 @@ function to_config(
         electron_temperature = te0,
         electron_density0 = ne0,
         electron_gamma = ge,
+        interior = spec.interior,
+        td_balance = spec.td_balance,
         validate = spec.validate,
     )
 end

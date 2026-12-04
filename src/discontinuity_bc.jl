@@ -71,6 +71,8 @@ struct DiscontinuityBC
     te0_code::Float64
     ne0_code::Float64
     gamma_e::Float64
+    interior::Bool
+    td_balance_density::Bool
 end
 
 const _INV_TANH_3 = 1.0 / tanh(3.0)
@@ -248,8 +250,23 @@ function DiscontinuityBC(;
         electron_temperature::Real = 0.0,
         electron_density0::Real = 1.0,
         electron_gamma::Real = 5.0 / 3.0,
+        interior::Bool = false,
+        td_balance::Symbol = :temperature,
         validate::Bool = true,
     )
+    (td_balance === :temperature || td_balance === :density) || throw(
+        ArgumentError(
+            "Invalid DiscontinuityBC: td_balance must be :temperature or :density (got :$td_balance)",
+        ),
+    )
+    td_balance_density = td_balance === :density
+    if interior && d_min === nothing
+        throw(
+            ArgumentError(
+                "Invalid DiscontinuityBC: interior=true requires explicit d_min (center plane n̂ ⋅ x₀)",
+            ),
+        )
+    end
     w = Float64(width)
     w >= 0.0 || throw(ArgumentError("Invalid DiscontinuityBC: width must be >= 0 (got $w)"))
     ts = Float64(t_start)
@@ -429,7 +446,7 @@ function DiscontinuityBC(;
                 )
             end
 
-            if vn_in > 0.0 && abs(vn_in - un1) > 1.0e-2 * u_scale
+            if vn_in >= 0.0 && abs(vn_in - un1) > 1.0e-2 * u_scale
                 throw(
                     ArgumentError(
                         "Invalid DiscontinuityBC (DISC_TD): vn_override = $vn_in is inconsistent with " *
@@ -529,19 +546,17 @@ function DiscontinuityBC(;
             vn = vn_expected
 
         else
-            vn = vn_in > 0.0 ? vn_in : un1
+            vn = vn_in >= 0.0 ? vn_in : un1
         end
 
-        if !(vn > 0.0)
-            throw(
-                ArgumentError(
-                    "Invalid DiscontinuityBC: normal propagation speed V_n = $vn must be > 0 so the " *
-                        "discontinuity enters the domain. Check normal sign or specify vn_override > 0.",
-                ),
-            )
+        if interior ? (vn < 0.0) : !(vn > 0.0)
+            msg = interior ?
+                "Invalid DiscontinuityBC: normal propagation speed V_n = $vn must be >= 0 for interior=true." :
+                "Invalid DiscontinuityBC: normal propagation speed V_n = $vn must be > 0 so the discontinuity enters the domain. Check normal sign or specify vn_override > 0."
+            throw(ArgumentError(msg))
         end
     else
-        vn = if vn_in > 0.0
+        vn = if vn_in >= 0.0
             vn_in
         elseif type == DISC_RD
             un1 - w_sign * bn * inv_sqrt_4pi_rho1
@@ -555,7 +570,7 @@ function DiscontinuityBC(;
     return DiscontinuityBC(
         type, n, w, ts, vn, dmin_val, b1_f, b2_f, u_bulk1, u_bulk2,
         st1, st2, bn, e1, e2, bt1, bt2, theta1, dtheta, w_sign, inv_sqrt_4pi_rho1,
-        is_hybrid_pic, use_pe, te0, ne0, ge,
+        is_hybrid_pic, use_pe, te0, ne0, ge, interior, td_balance_density,
     )
 end
 
@@ -563,12 +578,13 @@ end
     phase_distance(d::DiscontinuityBC, pos::NTuple{3, Float64}, t::Float64) -> Float64
 
 Signed distance `s(x, t) = (n̂ ⋅ x - d_min) + pad - vn * max(0, t - t_start)` ahead of the
-discontinuity center plane, with `pad = 3 * width` when `width > 0` so the initial domain
-(`t <= t_start`) lies entirely in State 1 (`s >= 3 * width`).
+discontinuity center plane. When `interior == false` and `width > 0`, `pad = 3 * width` so the
+initial domain (`t <= t_start`) lies entirely in State 1 (`s >= 3 * width`); when `interior == true`,
+`pad = 0` so `d_min` directly specifies the center plane inside the domain.
 """
 @inline function phase_distance(d::DiscontinuityBC, pos::NTuple{3, Float64}, t::Float64)::Float64
     proj = _dot3(d.normal, pos)
-    pad = d.width > 0.0 ? (3.0 * d.width) : 0.0
+    pad = (!d.interior && d.width > 0.0) ? (3.0 * d.width) : 0.0
     dt_active = t > d.t_start ? (t - d.t_start) : 0.0
     return (proj - d.d_min) + pad - d.vn * dt_active
 end
@@ -580,7 +596,7 @@ Smooth transition weight `α ∈ [0, 1]` (`0` = State 1 upstream, `1` = State 2 
 normalized by `tanh(3)` and clamped to `[0, 1]` outside `|s| >= 3 * width`.
 """
 @inline function alpha_at(d::DiscontinuityBC, pos::NTuple{3, Float64}, t::Float64)::Float64
-    t <= d.t_start && return 0.0
+    (!d.interior && t <= d.t_start) && return 0.0
     s = phase_distance(d, pos, t)
     if d.width <= 0.0
         return s < 0.0 ? 1.0 : 0.0
@@ -702,6 +718,55 @@ function eval_disc_species(d::DiscontinuityBC, sp_idx::Int, pos::NTuple{3, Float
     p1s = s1.density * s1.mass * s1.vth * s1.vth
     p2s = s2.density * s2.mass * s2.vth * s2.vth
     p_cur_s = om * p1s + a * p2s
+
+    if d.type == DISC_TD && d.td_balance_density
+        vth_s_sq = om * s1.vth * s1.vth + a * s2.vth * s2.vth
+        if n_out <= 0.0 || (d.is_hybrid_pic && s1.charge < 0.0)
+            return (n_out, u_out, sqrt(max(0.0, vth_s_sq)))
+        end
+        p_tot1 = _compute_total_pressure(
+            d.state1, d.b1, d.is_hybrid_pic, d.use_hybrid_electron_p,
+            d.te0_code, d.ne0_code, d.gamma_e,
+        )
+        p_tot2 = _compute_total_pressure(
+            d.state2, d.b2, d.is_hybrid_pic, d.use_hybrid_electron_p,
+            d.te0_code, d.ne0_code, d.gamma_e,
+        )
+        b_cur_sq = _dot3(b_cur, b_cur)
+        p_target = max(0.0, om * p_tot1 + a * p_tot2 - b_cur_sq / (2.0 * _FOUR_PI))
+        p_ion_lin = 0.0
+        ne_lin = 0.0
+        @inbounds for k in eachindex(d.state1)
+            sk1 = d.state1[k]
+            sk2 = d.state2[k]
+            nk = om * sk1.density + a * sk2.density
+            nk > 0.0 || continue
+            if sk1.charge > 0.0
+                ne_lin += sk1.charge * nk
+            end
+            if !(d.is_hybrid_pic && sk1.charge < 0.0) && sk1.mass > 0.0
+                vth_k_sq = om * sk1.vth * sk1.vth + a * sk2.vth * sk2.vth
+                p_ion_lin += nk * sk1.mass * vth_k_sq
+            end
+        end
+        scale = 1.0
+        if d.use_hybrid_electron_p && d.te0_code > 0.0 && d.ne0_code > 0.0 && ne_lin > 0.0
+            s = p_ion_lin > 0.0 ? max(1.0e-6, min(p_target / p_ion_lin, 10.0)) : 1.0
+            for _ in 1:12
+                pe_s = _hybrid_pe_from_ne(s * ne_lin, true, d.te0_code, d.ne0_code, d.gamma_e)
+                f_s = s * p_ion_lin + pe_s - p_target
+                df_ds = p_ion_lin + d.gamma_e * pe_s / s
+                df_ds > 0.0 || break
+                ds = f_s / df_ds
+                s = max(1.0e-12, s - ds)
+                abs(ds) <= 1.0e-13 * max(1.0, s) && break
+            end
+            scale = s
+        elseif p_ion_lin > 0.0
+            scale = max(0.0, p_target / p_ion_lin)
+        end
+        return (n_out * scale, u_out, sqrt(max(0.0, vth_s_sq)))
+    end
 
     if d.type == DISC_TD
         b1_sq = _dot3(d.b1, d.b1)
@@ -867,19 +932,21 @@ struct _DiscFieldParams
     dtheta::Float64
     walen_sign::Float64
     inv_sqrt_4pi_rho1::Float64
+    interior::Bool
 end
 
 @inline _disc_field_params(d::DiscontinuityBC)::_DiscFieldParams = _DiscFieldParams(
     d.type, d.normal, d.width, d.t_start, d.vn, d.d_min, d.b1, d.b2, d.u_bulk1, d.u_bulk2,
     d.bn, d.e1, d.e2, d.bt1, d.bt2, d.theta1, d.dtheta, d.walen_sign, d.inv_sqrt_4pi_rho1,
+    d.interior,
 )
 
 @inline function _alpha_at_params(
         d::_DiscFieldParams, pos::NTuple{3, Float64}, t::Float64,
     )::Float64
-    t <= d.t_start && return 0.0
+    (!d.interior && t <= d.t_start) && return 0.0
     proj = _dot3(d.normal, pos)
-    pad = d.width > 0.0 ? (3.0 * d.width) : 0.0
+    pad = (!d.interior && d.width > 0.0) ? (3.0 * d.width) : 0.0
     dt_active = t > d.t_start ? (t - d.t_start) : 0.0
     s = (proj - d.d_min) + pad - d.vn * dt_active
     if d.width <= 0.0

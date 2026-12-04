@@ -1482,7 +1482,10 @@ function inject_inflow_particles!(
     end
 
     n_added_total = n_added_ref[]
-    if n_added_total > 0
+    any_added = AMReX.parallel_nprocs() > 1 ?
+        (AMReX.parallel_reduce_sum_long(Int64(n_added_total)) > 0) :
+        (n_added_total > 0)
+    if any_added
         AMReX.redistribute!(sp.pc)
     end
     return n_added_total
@@ -2137,7 +2140,10 @@ function inject_open_particles!(
     end
 
     n_added_total = n_added_ref[]
-    if n_added_total > 0
+    any_added = AMReX.parallel_nprocs() > 1 ?
+        (AMReX.parallel_reduce_sum_long(Int64(n_added_total)) > 0) :
+        (n_added_total > 0)
+    if any_added
         AMReX.redistribute!(sp.pc)
     end
     return n_added_total

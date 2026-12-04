@@ -1041,15 +1041,19 @@ function update_B_hybrid!(sim::HybridSimulation, dt::Float64; boundary_pin_cb::F
 end
 
 """
-    step_hybrid!(sim::HybridSimulation, dt::Float64; boundary_pin_cb = nothing)
+    step_hybrid!(sim::HybridSimulation, dt::Float64; boundary_pin_cb = nothing, inflow_inject_cb = nothing)
 
 Execute a complete Hybrid-PIC timestep of size `dt` (supporting both standard leapfrog
-and predictor-corrector time integration).
+and predictor-corrector time integration). Optional `inflow_inject_cb(sim, dt, t_mid)`
+runs right after standard inflow injection in leapfrog, predictor, and corrector pushes.
 """
-function step_hybrid!(sim::HybridSimulation, dt::Float64; boundary_pin_cb::F = nothing) where {F}
+function step_hybrid!(
+        sim::HybridSimulation, dt::Float64;
+        boundary_pin_cb::F = nothing, inflow_inject_cb::G = nothing,
+    ) where {F, G}
     if sim.grid.is_gpu && !_IN_GPU_STREAM[]
         return _with_gpu_stream(sim.grid; sync_on_exit = true) do
-            step_hybrid!(sim, dt; boundary_pin_cb = boundary_pin_cb)
+            step_hybrid!(sim, dt; boundary_pin_cb = boundary_pin_cb, inflow_inject_cb = inflow_inject_cb)
         end
     end
     @timeit sim.timer "step_hybrid!" begin
@@ -1074,6 +1078,9 @@ function step_hybrid!(sim::HybridSimulation, dt::Float64; boundary_pin_cb::F = n
                 if sim.has_inflow_injection
                     _inject_sim_inflow_particles!(sim, dt, t_mid)
                 end
+                if inflow_inject_cb !== nothing
+                    inflow_inject_cb(sim, dt, t_mid)
+                end
             end
 
             # 2. Save J^{n-1/2} moments to prev and deposit fresh J^{n+1/2} moments at x^{n+1}
@@ -1095,7 +1102,7 @@ function step_hybrid!(sim::HybridSimulation, dt::Float64; boundary_pin_cb::F = n
         else
             # Predictor-Corrector Hybrid-PIC step:
             # 1. Save particle state at t^n and B^n
-            if sim.has_inflow_injection
+            if sim.has_inflow_injection || inflow_inject_cb !== nothing
                 Base.copy!(sim.bc_rng_backup, sim.bc_rng)
             end
             for sp in sim.species
@@ -1117,6 +1124,9 @@ function step_hybrid!(sim::HybridSimulation, dt::Float64; boundary_pin_cb::F = n
                 end
                 if sim.has_inflow_injection
                     _inject_sim_inflow_particles!(sim, dt, t_mid)
+                end
+                if inflow_inject_cb !== nothing
+                    inflow_inject_cb(sim, dt, t_mid)
                 end
             end
             @timeit sim.timer "sum_all_species_moments!" begin
@@ -1163,7 +1173,7 @@ function step_hybrid!(sim::HybridSimulation, dt::Float64; boundary_pin_cb::F = n
 
             # 5. Restore particles to t^n and execute corrector push with midpoint fields
             @timeit sim.timer "push_particles!" begin
-                if sim.has_inflow_injection
+                if sim.has_inflow_injection || inflow_inject_cb !== nothing
                     Base.copy!(sim.bc_rng, sim.bc_rng_backup)
                 end
                 for sp in sim.species
@@ -1175,6 +1185,9 @@ function step_hybrid!(sim::HybridSimulation, dt::Float64; boundary_pin_cb::F = n
                 end
                 if sim.has_inflow_injection
                     _inject_sim_inflow_particles!(sim, dt, t_mid)
+                end
+                if inflow_inject_cb !== nothing
+                    inflow_inject_cb(sim, dt, t_mid)
                 end
             end
             @timeit sim.timer "sum_all_species_moments!" begin
