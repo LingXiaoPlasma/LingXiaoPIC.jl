@@ -1499,7 +1499,7 @@ function inject_inflow_particles!(
 
                 for _ in 1:np_inject
                     vn = sample_drifting_maxwellian_flux(u_in, vth_loc[d], rng)
-                    dist = vn > 0.0 ? min(1.0e-3 * dx[d] + vn * rand(rng) * dt, 0.999 * dx[d]) : 1.0e-3 * dx[d]
+                    dist = vn > 0.0 ? min(1.0e-3 * dx[d] + vn * rand(rng) * dt, 0.5 * (phi[d] - plo[d])) : 1.0e-3 * dx[d]
 
                     px = d == 1 ? clamp(face_coord + sgn_in * dist, plo[1], prevfloat(phi[1])) : (plo[1] + (i + rand(rng)) * dx[1])
                     py = d == 2 ? clamp(face_coord + sgn_in * dist, plo[2], prevfloat(phi[2])) : (plo[2] + (j + rand(rng)) * dx[2])
@@ -1557,8 +1557,252 @@ inject_inflow_particles!(
     sp, grid::PICGrid, pbc::ParticleBCConfig, dt::Float64; kwargs...,
 ) = inject_inflow_particles!(sp, grid, pbc, nothing, dt; kwargs...)
 
+@inline function _append_scratch_to_tile!(
+        sp, lev::Int, gidx::Int, tidx::Int, my_rank::Int, sc,
+    )::Int
+    n_add = length(sc.new_px)
+    n_add == 0 && return 0
+    AMReX.ensure_tile!(sp.pc, Int32(lev), Int32(gidx), Int32(tidx))
+    old_np = Int(AMReX.tile_num_particles(sp.pc, Int32(lev), Int32(gidx), Int32(tidx)))
+    AMReX.resize_tile!(sp.pc, Int32(lev), Int32(gidx), Int32(tidx), old_np + n_add)
+    sv = AMReX.tile_soa_views(sp.pc, lev, gidx, tidx, Val(4), Val(1))
+    idv = sv.idcpu
+    pxv, pyv, pzv = sv.px, sv.py, sv.pz
+    qpv = sv.real[iqp_]
+    upv = sv.real[iup_]
+    vpv = sv.real[ivp_]
+    wpv = sv.real[iwp_]
+    supv = sv.int[isupID_]
+    sid = Int32(sp.species_id)
+    @inbounds for m in 1:n_add
+        dst = old_np + m
+        idv[dst] = AMReX.pack_idcpu(sp.next_id, my_rank)
+        sp.next_id += 1
+        pxv[dst] = sc.new_px[m]; pyv[dst] = sc.new_py[m]; pzv[dst] = sc.new_pz[m]
+        qpv[dst] = sc.new_qp[m]
+        upv[dst] = sc.new_up[m]; vpv[dst] = sc.new_vp[m]; wpv[dst] = sc.new_wp[m]
+        supv[dst] = sid
+    end
+    return n_add
+end
+
+@inline function _resolve_inflow_state_at(
+        sp, d::Int, side::Int, pos::NTuple{3, Float64}, time::Float64,
+        inflow_cfg::Union{Nothing, InflowBCConfig},
+        disc_bc::Union{Nothing, DiscontinuityBC},
+        wave_bc::Union{Nothing, WaveBoundaryManager},
+        n_default::Float64,
+    )
+    sp_idx = sp.species_id
+    has_disc_sp = disc_bc !== nothing && sp_idx <= length(disc_bc.state1)
+    if has_disc_sp
+        n_loc, u_loc, vt_d = eval_disc_species(disc_bc, sp_idx, pos, time)
+        vth_loc = (vt_d, vt_d, vt_d)
+    elseif inflow_cfg !== nothing
+        states = side == 1 ? inflow_cfg.lo[d] : inflow_cfg.hi[d]
+        if states !== nothing && sp_idx <= length(states)
+            st = states[sp_idx]
+            n_loc = st.density
+            u_loc = st.u_bulk
+            vth_loc = st.u_th
+        else
+            n_loc = n_default
+            u_loc = sp.config.u_bulk
+            vth_loc = sp.config.u_th
+        end
+    else
+        n_loc = n_default
+        u_loc = sp.config.u_bulk
+        vth_loc = sp.config.u_th
+    end
+    if wave_bc !== nothing
+        dv = eval_wave_velocity_kick(wave_bc, d, side, sp_idx, pos, time)
+        u_loc = (u_loc[1] + dv[1], u_loc[2] + dv[2], u_loc[3] + dv[3])
+    end
+    return (n_loc, u_loc, vth_loc)
+end
+
+"""
+    inject_inflow_pairs!(sp_ion, sp_elec, grid, pbc, inflow_cfg, dt; time=0.0, disc_bc=nothing, wave_bc=nothing, rng=...) -> Int
+
+Inject charge-neutral co-located ion+electron pairs at `PBC_INFLOW` domain faces.
+Pair counts and injection positions are driven by `sp_ion` inward flux, with each paired
+electron placed at the exact same coordinates `(px, py, pz)` and exact neutralizing charge
+`qp_elec = -qp_ion`, eliminating Debye-scale charge separation at inflow boundaries.
+"""
+function inject_inflow_pairs!(
+        sp_ion, sp_elec, grid::PICGrid, pbc::ParticleBCConfig,
+        inflow_cfg::Union{Nothing, InflowBCConfig}, dt::Float64;
+        time::Float64 = 0.0,
+        disc_bc::Union{Nothing, DiscontinuityBC} = nothing,
+        wave_bc::Union{Nothing, WaveBoundaryManager} = nothing,
+        rng::AbstractRNG = Random.default_rng(),
+    )::Int
+    grid.is_gpu && return _gpu_inject_inflow_pairs!(
+        sp_ion, sp_elec, grid, pbc, inflow_cfg, dt, time, disc_bc, wave_bc, rng,
+    )
+    dt <= 0.0 && return 0
+    _has_inflow_pbc(pbc, grid.is_fake_2d) || return 0
+    lev = 0
+    rx_dom, ry_dom, rz_dom = grid.domain_bounds[lev + 1]
+    dlo = (first(rx_dom), first(ry_dom), first(rz_dom))
+    dhi = (last(rx_dom), last(ry_dom), last(rz_dom))
+    plo = prob_lo(grid, lev)
+    phi = prob_hi(grid, lev)
+    dx = cell_size(grid, lev)
+    vol_cell = cell_volume(grid, lev)
+    is_fake_2d = grid.is_fake_2d
+    max_d = is_fake_2d ? 2 : 3
+    my_rank = Int(AMReX.mpi_rank())
+    ppc_tot = max(1, sp_ion.config.ppc[1] * sp_ion.config.ppc[2] * (is_fake_2d ? 1 : sp_ion.config.ppc[3]))
+    q_sign_i = sp_ion.config.charge >= 0.0 ? 1.0 : -1.0
+    q_abs_i = abs(sp_ion.config.charge == 0.0 ? 1.0 : sp_ion.config.charge)
+    sc_i = sp_ion.sm_scratch
+    sc_e = sp_elec.sm_scratch
+    acc_dict = sp_ion.inject_flux_acc
+    ni_default = sp_ion.mass > 0.0 ? (sp_ion.config.density / sp_ion.mass) : 0.0
+    ne_default = sp_elec.mass > 0.0 ? (sp_elec.config.density / sp_elec.mass) : 0.0
+    n_pairs_ref = Ref(0)
+
+    AMReX.each_fab(grid.cell_status[lev + 1]) do mfi, vbx, _
+        rx, ry, rz = AMReX.bounds(vbx)
+        gidx = Int(AMReX.grid_index(mfi))
+        tidx = Int(AMReX.local_tile_index(mfi))
+
+        empty!(sc_i.new_px); empty!(sc_i.new_py); empty!(sc_i.new_pz); empty!(sc_i.new_qp)
+        empty!(sc_i.new_up); empty!(sc_i.new_vp); empty!(sc_i.new_wp)
+        empty!(sc_e.new_px); empty!(sc_e.new_py); empty!(sc_e.new_pz); empty!(sc_e.new_qp)
+        empty!(sc_e.new_up); empty!(sc_e.new_vp); empty!(sc_e.new_wp)
+
+        for d in 1:max_d, side in 1:2
+            btype = side == 1 ? pbc.lo[d] : pbc.hi[d]
+            btype == PBC_INFLOW || continue
+
+            has_disc_i = disc_bc !== nothing && sp_ion.species_id <= length(disc_bc.state1)
+            if !has_disc_i && inflow_cfg !== nothing
+                states = side == 1 ? inflow_cfg.lo[d] : inflow_cfg.hi[d]
+                (states === nothing || sp_ion.species_id > length(states)) && continue
+            end
+
+            face_idx = side == 1 ? dlo[d] : dhi[d]
+            r_d = d == 1 ? rx : (d == 2 ? ry : rz)
+            (face_idx in r_d) || continue
+
+            area_face = vol_cell / dx[d]
+            sgn_in = side == 1 ? 1.0 : -1.0
+            face_coord = side == 1 ? plo[d] : phi[d]
+            max_dist = 0.5 * (phi[d] - plo[d])
+            ir = d == 1 ? (face_idx:face_idx) : rx
+            jr = d == 2 ? (face_idx:face_idx) : ry
+            kr = d == 3 ? (face_idx:face_idx) : rz
+
+            for k in kr, j in jr, i in ir
+                xc = d == 1 ? face_coord : plo[1] + (i + 0.5) * dx[1]
+                yc = d == 2 ? face_coord : plo[2] + (j + 0.5) * dx[2]
+                zc = is_fake_2d ? 0.0 : (d == 3 ? face_coord : plo[3] + (k + 0.5) * dx[3])
+                pos = (xc, yc, zc)
+
+                ni_loc, ui_loc, vthi_loc = _resolve_inflow_state_at(
+                    sp_ion, d, side, pos, time, inflow_cfg, disc_bc, wave_bc, ni_default,
+                )
+                u_in_i = sgn_in * ui_loc[d]
+                flux = drifting_maxwellian_inward_flux(ni_loc, u_in_i, vthi_loc[d])
+                flux <= 0.0 && continue
+
+                w_macro = (ni_loc * vol_cell) / ppc_tot
+                w_macro <= 0.0 && continue
+                expected_np = (flux * area_face * dt) / w_macro
+
+                ckey = _inflow_cell_key(d, side, i, j, k, dlo, is_fake_2d)
+                acc = get(acc_dict, ckey, NaN)
+                if isnan(acc)
+                    acc = rand(rng)
+                end
+                acc += expected_np
+                np_inject = floor(Int, acc)
+                if np_inject <= 0
+                    acc_dict[ckey] = max(0.0, acc)
+                    continue
+                end
+                acc_dict[ckey] = acc - np_inject
+
+                _, ue_loc, vthe_loc = _resolve_inflow_state_at(
+                    sp_elec, d, side, pos, time, inflow_cfg, disc_bc, wave_bc, ne_default,
+                )
+                u_in_e = sgn_in * ue_loc[d]
+                qp_i = q_sign_i * q_abs_i * w_macro
+                qp_e = -qp_i
+
+                for _ in 1:np_inject
+                    vn_i = sample_drifting_maxwellian_flux(u_in_i, vthi_loc[d], rng)
+                    dist = vn_i > 0.0 ? min(1.0e-3 * dx[d] + vn_i * rand(rng) * dt, max_dist) : 1.0e-3 * dx[d]
+                    px = d == 1 ? clamp(face_coord + sgn_in * dist, plo[1], prevfloat(phi[1])) : (plo[1] + (i + rand(rng)) * dx[1])
+                    py = d == 2 ? clamp(face_coord + sgn_in * dist, plo[2], prevfloat(phi[2])) : (plo[2] + (j + rand(rng)) * dx[2])
+                    pz = is_fake_2d ? 0.0 : (d == 3 ? clamp(face_coord + sgn_in * dist, plo[3], prevfloat(phi[3])) : (plo[3] + (k + rand(rng)) * dx[3]))
+
+                    uxi = d == 1 ? (sgn_in * vn_i) : (ui_loc[1] + vthi_loc[1] * randn(rng))
+                    uyi = d == 2 ? (sgn_in * vn_i) : (ui_loc[2] + vthi_loc[2] * randn(rng))
+                    uzi = d == 3 ? (sgn_in * vn_i) : (ui_loc[3] + vthi_loc[3] * randn(rng))
+                    push!(sc_i.new_px, px); push!(sc_i.new_py, py); push!(sc_i.new_pz, pz)
+                    push!(sc_i.new_up, uxi); push!(sc_i.new_vp, uyi); push!(sc_i.new_wp, uzi)
+                    push!(sc_i.new_qp, qp_i)
+
+                    vn_e = sample_drifting_maxwellian_flux(u_in_e, vthe_loc[d], rng)
+                    uxe = d == 1 ? (sgn_in * vn_e) : (ue_loc[1] + vthe_loc[1] * randn(rng))
+                    uye = d == 2 ? (sgn_in * vn_e) : (ue_loc[2] + vthe_loc[2] * randn(rng))
+                    uze = d == 3 ? (sgn_in * vn_e) : (ue_loc[3] + vthe_loc[3] * randn(rng))
+                    push!(sc_e.new_px, px); push!(sc_e.new_py, py); push!(sc_e.new_pz, pz)
+                    push!(sc_e.new_up, uxe); push!(sc_e.new_vp, uye); push!(sc_e.new_wp, uze)
+                    push!(sc_e.new_qp, qp_e)
+                end
+            end
+        end
+
+        n_add = _append_scratch_to_tile!(sp_ion, lev, gidx, tidx, my_rank, sc_i)
+        _append_scratch_to_tile!(sp_elec, lev, gidx, tidx, my_rank, sc_e)
+        n_pairs_ref[] += n_add
+    end
+
+    n_pairs = n_pairs_ref[]
+    any_added = AMReX.parallel_nprocs() > 1 ?
+        (AMReX.parallel_reduce_sum_long(Int64(n_pairs)) > 0) :
+        (n_pairs > 0)
+    if any_added
+        AMReX.redistribute!(sp_ion.pc)
+        AMReX.redistribute!(sp_elec.pc)
+    end
+    return 2 * n_pairs
+end
+
 @noinline function _inject_sim_inflow_particles!(sim, dt::Float64, t_mid::Float64)::Int
     total = 0
+    elec_idx = findfirst(sp -> !sp.config.is_neutral && sp.config.charge < 0.0, sim.species)
+    if sim.part_bc.pair_couple_bc && elec_idx !== nothing
+        paired_elec = false
+        sp_e = sim.species[elec_idx]
+        for (s, sp) in enumerate(sim.species)
+            (sp.config.is_neutral || s == elec_idx) && continue
+            if sp.config.charge > 0.0
+                total += inject_inflow_pairs!(
+                    sp, sp_e, sim.grid, sim.part_bc, sim.inflow_cfg, dt;
+                    time = t_mid, disc_bc = sim.disc_bc, wave_bc = sim.wave_bc, rng = sim.bc_rng,
+                )
+                paired_elec = true
+            else
+                total += inject_inflow_particles!(
+                    sp, sim.grid, sim.part_bc, sim.inflow_cfg, dt;
+                    time = t_mid, disc_bc = sim.disc_bc, wave_bc = sim.wave_bc, rng = sim.bc_rng,
+                )
+            end
+        end
+        if !paired_elec
+            total += inject_inflow_particles!(
+                sp_e, sim.grid, sim.part_bc, sim.inflow_cfg, dt;
+                time = t_mid, disc_bc = sim.disc_bc, wave_bc = sim.wave_bc, rng = sim.bc_rng,
+            )
+        end
+        return total
+    end
     for sp in sim.species
         sp.config.is_neutral && continue
         total += inject_inflow_particles!(
@@ -1577,14 +1821,50 @@ end
     )::Int
     total = 0
     Bl = ensure_moments ? lorentz_node_B(sim) : nothing
-    for (s, sp) in enumerate(sim.species)
-        sp.config.is_neutral && continue
-        if ensure_moments && Bl !== nothing
+    if ensure_moments && Bl !== nothing
+        for (s, sp) in enumerate(sim.species)
+            sp.config.is_neutral && continue
             sum_moments!(
                 sp, sim.grid, sim.node_plasma[s], Bl;
                 pbc = sim.part_bc, convert_to_fluid = true,
             )
         end
+    end
+    elec_idx = findfirst(sp -> !sp.config.is_neutral && sp.config.charge < 0.0, sim.species)
+    if sim.part_bc.pair_couple_bc && elec_idx !== nothing
+        paired_elec = false
+        sp_e = sim.species[elec_idx]
+        for (s, sp) in enumerate(sim.species)
+            (sp.config.is_neutral || s == elec_idx) && continue
+            if sp.config.charge > 0.0
+                total += inject_open_pairs!(
+                    sp, sp_e, sim.grid, sim.part_bc, sim.node_plasma[s][1], sim.node_plasma[elec_idx][1], dt;
+                    rng = sim.bc_rng,
+                    vacuum_density = vacuum_density,
+                    clamp_inward_drift = clamp_inward_drift,
+                )
+                paired_elec = true
+            else
+                total += inject_open_particles!(
+                    sp, sim.grid, sim.part_bc, sim.node_plasma[s][1], dt;
+                    rng = sim.bc_rng,
+                    vacuum_density = vacuum_density,
+                    clamp_inward_drift = clamp_inward_drift,
+                )
+            end
+        end
+        if !paired_elec
+            total += inject_open_particles!(
+                sp_e, sim.grid, sim.part_bc, sim.node_plasma[elec_idx][1], dt;
+                rng = sim.bc_rng,
+                vacuum_density = vacuum_density,
+                clamp_inward_drift = clamp_inward_drift,
+            )
+        end
+        return total
+    end
+    for (s, sp) in enumerate(sim.species)
+        sp.config.is_neutral && continue
         total += inject_open_particles!(
             sp, sim.grid, sim.part_bc, sim.node_plasma[s][1], dt;
             rng = sim.bc_rng,
@@ -2248,7 +2528,7 @@ function inject_open_particles!(
 
                 for _ in 1:np_inject
                     vn = sample_drifting_maxwellian_flux(u_in, vth_loc[d], rng)
-                    dist = min(vn * rand(rng) * dt, 0.999 * dx[d])
+                    dist = min(vn * rand(rng) * dt, 0.5 * (phi[d] - plo[d]))
                     px = d == 1 ? clamp(face_coord + sgn_in * dist, plo[1], prevfloat(phi[1])) : (plo[1] + (i + rand(rng)) * dx[1])
                     py = d == 2 ? clamp(face_coord + sgn_in * dist, plo[2], prevfloat(phi[2])) : (plo[2] + (j + rand(rng)) * dx[2])
                     pz = is_fake_2d ? 0.0 : (d == 3 ? clamp(face_coord + sgn_in * dist, plo[3], prevfloat(phi[3])) : (plo[3] + (k + rand(rng)) * dx[3]))
@@ -2297,4 +2577,160 @@ function inject_open_particles!(
         AMReX.redistribute!(sp.pc)
     end
     return n_added_total
+end
+
+"""
+    inject_open_pairs!(sp_ion, sp_elec, grid, pbc, node_plasma_ion, node_plasma_elec, dt; vacuum_density=1e-12, clamp_inward_drift=false, rng=...) -> Int
+
+Inject charge-neutral co-located ion+electron pairs from adjacent interior plasma moments on
+`PBC_OPEN` domain faces. Pair counts and injection coordinates are driven by `sp_ion` moments,
+with each paired electron placed at the exact same `(px, py, pz)` and neutralizing charge
+`qp_elec = -qp_ion`.
+"""
+function inject_open_pairs!(
+        sp_ion, sp_elec, grid::PICGrid, pbc::ParticleBCConfig,
+        node_plasma_ion::AMReX.JlMultiFab, node_plasma_elec::AMReX.JlMultiFab, dt::Float64;
+        rng::AbstractRNG = Random.default_rng(),
+        vacuum_density::Float64 = 1.0e-12,
+        clamp_inward_drift::Bool = false,
+    )::Int
+    grid.is_gpu && return _gpu_inject_open_pairs!(
+        sp_ion, sp_elec, grid, pbc, node_plasma_ion, node_plasma_elec, dt,
+        rng, vacuum_density, clamp_inward_drift,
+    )
+    dt <= 0.0 && return 0
+    _has_open_pbc(pbc, grid.is_fake_2d) || return 0
+    lev = 0
+    rx_dom, ry_dom, rz_dom = grid.domain_bounds[lev + 1]
+    dlo = (first(rx_dom), first(ry_dom), first(rz_dom))
+    dhi = (last(rx_dom), last(ry_dom), last(rz_dom))
+    plo = prob_lo(grid, lev)
+    phi = prob_hi(grid, lev)
+    dx = cell_size(grid, lev)
+    vol_cell = cell_volume(grid, lev)
+    is_fake_2d = grid.is_fake_2d
+    max_d = is_fake_2d ? 2 : 3
+    my_rank = Int(AMReX.mpi_rank())
+    ppc_tot = max(1, sp_ion.config.ppc[1] * sp_ion.config.ppc[2] * (is_fake_2d ? 1 : sp_ion.config.ppc[3]))
+    q_sign_i = sp_ion.config.charge >= 0.0 ? 1.0 : -1.0
+    q_abs_i = abs(sp_ion.config.charge == 0.0 ? 1.0 : sp_ion.config.charge)
+    vth_mass_ratio = sqrt(sp_ion.mass / max(sp_elec.mass, 1.0e-30))
+    sc_i = sp_ion.sm_scratch
+    sc_e = sp_elec.sm_scratch
+    n_pairs_ref = Ref(0)
+
+    AMReX.each_fab(grid.cell_status[lev + 1]) do mfi, vbx, _
+        rx, ry, rz = AMReX.bounds(vbx)
+        gidx = Int(AMReX.grid_index(mfi))
+        tidx = Int(AMReX.local_tile_index(mfi))
+        arr_mi = AMReX.array4(node_plasma_ion, mfi)
+        arr_me = AMReX.array4(node_plasma_elec, mfi)
+
+        empty!(sc_i.new_px); empty!(sc_i.new_py); empty!(sc_i.new_pz); empty!(sc_i.new_qp)
+        empty!(sc_i.new_up); empty!(sc_i.new_vp); empty!(sc_i.new_wp)
+        empty!(sc_e.new_px); empty!(sc_e.new_py); empty!(sc_e.new_pz); empty!(sc_e.new_qp)
+        empty!(sc_e.new_up); empty!(sc_e.new_vp); empty!(sc_e.new_wp)
+
+        for d in 1:max_d, side in 1:2
+            btype = side == 1 ? pbc.lo[d] : pbc.hi[d]
+            btype == PBC_OPEN || continue
+            face_idx = side == 1 ? dlo[d] : dhi[d]
+            r_d = d == 1 ? rx : (d == 2 ? ry : rz)
+            (face_idx in r_d) || continue
+
+            area_face = vol_cell / dx[d]
+            sgn_in = side == 1 ? 1.0 : -1.0
+            face_coord = side == 1 ? plo[d] : phi[d]
+            max_dist = 0.5 * (phi[d] - plo[d])
+            ir = d == 1 ? (face_idx:face_idx) : rx
+            jr = d == 2 ? (face_idx:face_idx) : ry
+            kr = d == 3 ? (face_idx:face_idx) : rz
+
+            for k in kr, j in jr, i in ir
+                rho_raw, mxi, myi, mzi, pxxi, pyyi, pzzi =
+                    _sample_open_face_moments(arr_mi, d, side, i, j, k, is_fake_2d)
+                rho = abs(rho_raw)
+                rho <= vacuum_density && continue
+                n_loc = rho / max(sp_ion.config.mass, 1.0e-30)
+                inv_rho = 1.0 / rho
+                ui_loc = (mxi * inv_rho, myi * inv_rho, mzi * inv_rho)
+                vthi_loc = (
+                    sqrt(max(1.0e-12, pxxi * inv_rho)),
+                    sqrt(max(1.0e-12, pyyi * inv_rho)),
+                    sqrt(max(1.0e-12, pzzi * inv_rho)),
+                )
+                u_in_raw = sgn_in * ui_loc[d]
+                u_in_i = clamp_inward_drift ? min(0.0, u_in_raw) : u_in_raw
+                flux = drifting_maxwellian_inward_flux(n_loc, u_in_i, vthi_loc[d])
+                flux <= 0.0 && continue
+
+                w_macro = (n_loc * vol_cell) / ppc_tot
+                expected_np = (flux * area_face * dt) / w_macro
+                np_inject = floor(Int, expected_np) + (rand(rng) < (expected_np - floor(expected_np)) ? 1 : 0)
+                np_inject <= 0 && continue
+
+                rho_e_raw, mxe, mye, mze, pxxe, pyye, pzze =
+                    _sample_open_face_moments(arr_me, d, side, i, j, k, is_fake_2d)
+                rho_e = abs(rho_e_raw)
+                if rho_e > vacuum_density
+                    inv_re = 1.0 / rho_e
+                    ue_loc = (mxe * inv_re, mye * inv_re, mze * inv_re)
+                    vthe_loc = (
+                        sqrt(max(1.0e-12, pxxe * inv_re)),
+                        sqrt(max(1.0e-12, pyye * inv_re)),
+                        sqrt(max(1.0e-12, pzze * inv_re)),
+                    )
+                else
+                    ue_loc = ui_loc
+                    vthe_loc = (
+                        vthi_loc[1] * vth_mass_ratio,
+                        vthi_loc[2] * vth_mass_ratio,
+                        vthi_loc[3] * vth_mass_ratio,
+                    )
+                end
+                u_in_e_raw = sgn_in * ue_loc[d]
+                u_in_e = clamp_inward_drift ? min(0.0, u_in_e_raw) : u_in_e_raw
+
+                qp_i = q_sign_i * q_abs_i * w_macro
+                qp_e = -qp_i
+
+                for _ in 1:np_inject
+                    vn_i = sample_drifting_maxwellian_flux(u_in_i, vthi_loc[d], rng)
+                    dist = min(vn_i * rand(rng) * dt, max_dist)
+                    px = d == 1 ? clamp(face_coord + sgn_in * dist, plo[1], prevfloat(phi[1])) : (plo[1] + (i + rand(rng)) * dx[1])
+                    py = d == 2 ? clamp(face_coord + sgn_in * dist, plo[2], prevfloat(phi[2])) : (plo[2] + (j + rand(rng)) * dx[2])
+                    pz = is_fake_2d ? 0.0 : (d == 3 ? clamp(face_coord + sgn_in * dist, plo[3], prevfloat(phi[3])) : (plo[3] + (k + rand(rng)) * dx[3]))
+
+                    uxi = d == 1 ? (sgn_in * vn_i) : (ui_loc[1] + vthi_loc[1] * randn(rng))
+                    uyi = d == 2 ? (sgn_in * vn_i) : (ui_loc[2] + vthi_loc[2] * randn(rng))
+                    uzi = d == 3 ? (sgn_in * vn_i) : (ui_loc[3] + vthi_loc[3] * randn(rng))
+                    push!(sc_i.new_px, px); push!(sc_i.new_py, py); push!(sc_i.new_pz, pz)
+                    push!(sc_i.new_up, uxi); push!(sc_i.new_vp, uyi); push!(sc_i.new_wp, uzi)
+                    push!(sc_i.new_qp, qp_i)
+
+                    vn_e = sample_drifting_maxwellian_flux(u_in_e, vthe_loc[d], rng)
+                    uxe = d == 1 ? (sgn_in * vn_e) : (ue_loc[1] + vthe_loc[1] * randn(rng))
+                    uye = d == 2 ? (sgn_in * vn_e) : (ue_loc[2] + vthe_loc[2] * randn(rng))
+                    uze = d == 3 ? (sgn_in * vn_e) : (ue_loc[3] + vthe_loc[3] * randn(rng))
+                    push!(sc_e.new_px, px); push!(sc_e.new_py, py); push!(sc_e.new_pz, pz)
+                    push!(sc_e.new_up, uxe); push!(sc_e.new_vp, uye); push!(sc_e.new_wp, uze)
+                    push!(sc_e.new_qp, qp_e)
+                end
+            end
+        end
+
+        n_add = _append_scratch_to_tile!(sp_ion, lev, gidx, tidx, my_rank, sc_i)
+        _append_scratch_to_tile!(sp_elec, lev, gidx, tidx, my_rank, sc_e)
+        n_pairs_ref[] += n_add
+    end
+
+    n_pairs = n_pairs_ref[]
+    any_added = AMReX.parallel_nprocs() > 1 ?
+        (AMReX.parallel_reduce_sum_long(Int64(n_pairs)) > 0) :
+        (n_pairs > 0)
+    if any_added
+        AMReX.redistribute!(sp_ion.pc)
+        AMReX.redistribute!(sp_elec.pc)
+    end
+    return 2 * n_pairs
 end

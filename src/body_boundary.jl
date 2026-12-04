@@ -1476,3 +1476,179 @@ function apply_body_reservoir!(
     end
     return nothing
 end
+
+# ---------------------------------------------------------------------------
+# Tier 2: Implicit Tapered Parallel-Conductivity Collar (BodyCollarConfig)
+# ---------------------------------------------------------------------------
+
+@inline _has_active_collar(::Nothing) = false
+@inline _has_active_collar(bc::BodyCollarConfig) =
+    bc.r_max > bc.r_min && (bc.sigma_par > 0.0 || bc.sigma_perp > 0.0 || bc.taper_theta)
+
+@inline _has_collar_sigma(::Nothing) = false
+@inline _has_collar_sigma(bc::BodyCollarConfig) =
+    bc.r_max > bc.r_min && (bc.sigma_par > 0.0 || bc.sigma_perp > 0.0)
+
+@inline _has_tapered_theta(::Nothing) = false
+@inline _has_tapered_theta(bc::BodyCollarConfig) =
+    bc.r_max > bc.r_min && bc.taper_theta
+
+@inline function _collar_weight(r::Float64, bc::BodyCollarConfig)::Float64
+    (r < bc.r_min || r >= bc.r_max || bc.r_max <= bc.r_min) && return 0.0
+    bc.taper_width <= 0.0 && return 1.0
+    r_flat = max(bc.r_min, bc.r_max - bc.taper_width)
+    r <= r_flat && return 1.0
+    s = (r - r_flat) / (bc.r_max - r_flat)
+    return 0.5 * (1.0 + cos(π * s))
+end
+
+@inline function _collar_weight_at(
+        x::Float64, y::Float64, z::Float64,
+        bcenter::NTuple{3, Float64}, is_fake_2d::Bool, bc::BodyCollarConfig,
+    )::Float64
+    rx = x - bcenter[1]
+    ry = y - bcenter[2]
+    rz = is_fake_2d ? 0.0 : (z - bcenter[3])
+    return _collar_weight(sqrt(rx * rx + ry * ry + rz * rz), bc)
+end
+
+@inline function _collar_theta(w::Float64, theta_base::Float64, bc::BodyCollarConfig)::Float64
+    (!bc.taper_theta || w <= 0.0) && return theta_base
+    return theta_base + w * (bc.theta_inner - theta_base)
+end
+
+@inline function _cap_collar_sigma(
+        sigma::Float64, theta_eff::Float64, dt::Float64, bc::BodyCollarConfig,
+    )::Float64
+    (sigma <= 0.0 || dt <= 0.0) && return 0.0
+    if bc.deadbeat_cap && theta_eff < 1.0
+        sig_max = bc.max_damping / (fourPI * (1.0 - theta_eff) * dt)
+        return min(sigma, sig_max)
+    end
+    return sigma
+end
+
+"""
+    _collar_tensor_at(b1, b2, b3, x, y, z, bcenter, is_fake_2d, theta_base, dt, bc)
+        -> (w, theta_eff, S11, S21, S31, S12, S22, S32, S13, S23, S33)
+
+Evaluate the collar weight `w`, local implicitness `theta_eff`, and the symmetric
+3x3 conductivity tensor ``\\boldsymbol{\\sigma}(r)`` at node `(x, y, z)` using the local
+magnetic field `(b1, b2, b3)`.
+"""
+@inline function _collar_tensor_at(
+        b1::Float64, b2::Float64, b3::Float64,
+        x::Float64, y::Float64, z::Float64,
+        bcenter::NTuple{3, Float64}, is_fake_2d::Bool,
+        theta_base::Float64, dt::Float64, bc::BodyCollarConfig,
+    )::NTuple{11, Float64}
+    w = _collar_weight_at(x, y, z, bcenter, is_fake_2d, bc)
+    w <= 0.0 && return (0.0, theta_base, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0)
+    theta_eff = _collar_theta(w, theta_base, bc)
+    sig_par = _cap_collar_sigma(w * bc.sigma_par, theta_eff, dt, bc)
+    sig_perp = _cap_collar_sigma(w * bc.sigma_perp, theta_eff, dt, bc)
+    B2 = b1 * b1 + b2 * b2 + b3 * b3
+    if B2 > 1.0e-30
+        invB = 1.0 / sqrt(B2)
+        bx = b1 * invB
+        by = b2 * invB
+        bz = b3 * invB
+        diff = sig_par - sig_perp
+        s11 = sig_perp + diff * bx * bx
+        s22 = sig_perp + diff * by * by
+        s33 = sig_perp + diff * bz * bz
+        s12 = diff * bx * by
+        s13 = diff * bx * bz
+        s23 = diff * by * bz
+        return (w, theta_eff, s11, s12, s13, s12, s22, s23, s13, s23, s33)
+    end
+    return (w, theta_eff, sig_perp, 0.0, 0.0, 0.0, sig_perp, 0.0, 0.0, 0.0, sig_perp)
+end
+
+function _add_body_collar_mm!(sim, dt::Float64)
+    bc = sim.body_collar
+    _has_collar_sigma(bc) || return nothing
+    grid = sim.grid
+    nlev = n_levels(grid)
+    is_fake_2d = grid.is_fake_2d
+    bcenter = grid.config.body_center
+    theta_base = sim.solver_cfg.theta
+    base0 = stencil_offset_to_idx(0, 0, 0, is_fake_2d) * 9
+    node_B_lorentz = lorentz_node_B(sim)
+
+    for lev in 0:(nlev - 1)
+        plo = prob_lo(grid, lev)
+        dx = cell_size(grid, lev)
+        M_mf = sim.node_mm[lev + 1]
+        B_mf = node_B_lorentz[lev + 1]
+        z_mid = plo[3] + 0.5 * dx[3]
+        AMReX.each_fab(M_mf) do mfi, vbx, m_arr
+            B_arr = AMReX.array4(B_mf, mfi)
+            rx, ry, rz = AMReX.bounds(vbx)
+            @inbounds for k in rz, j in ry, i in rx
+                x = plo[1] + i * dx[1]
+                y = plo[2] + j * dx[2]
+                z = is_fake_2d ? z_mid : (plo[3] + k * dx[3])
+                w, _, s11, s21, s31, s12, s22, s32, s13, s23, s33 = _collar_tensor_at(
+                    Float64(B_arr[i, j, k, 1]), Float64(B_arr[i, j, k, 2]), Float64(B_arr[i, j, k, 3]),
+                    x, y, z, bcenter, is_fake_2d, theta_base, dt, bc,
+                )
+                w <= 0.0 && continue
+                m_arr[i, j, k, base0 + 1] += s11
+                m_arr[i, j, k, base0 + 2] += s21
+                m_arr[i, j, k, base0 + 3] += s31
+                m_arr[i, j, k, base0 + 4] += s12
+                m_arr[i, j, k, base0 + 5] += s22
+                m_arr[i, j, k, base0 + 6] += s32
+                m_arr[i, j, k, base0 + 7] += s13
+                m_arr[i, j, k, base0 + 8] += s23
+                m_arr[i, j, k, base0 + 9] += s33
+            end
+        end
+    end
+    return nothing
+end
+
+function _add_body_collar_J_level!(sim, lev::Int, E_mf::AMReX.JlMultiFab, J_mf::AMReX.JlMultiFab, dt::Float64)
+    bc = sim.body_collar
+    _has_collar_sigma(bc) || return nothing
+    grid = sim.grid
+    is_fake_2d = grid.is_fake_2d
+    bcenter = grid.config.body_center
+    theta_base = sim.solver_cfg.theta
+    B_mf = lorentz_node_B(sim)[lev + 1]
+    plo = prob_lo(grid, lev)
+    dx = cell_size(grid, lev)
+    z_mid = plo[3] + 0.5 * dx[3]
+
+    AMReX.each_fab(J_mf) do mfi, vbx, j_arr
+        e_arr = AMReX.array4(E_mf, mfi)
+        B_arr = AMReX.array4(B_mf, mfi)
+        rx, ry, rz = AMReX.bounds(vbx)
+        @inbounds for k in rz, j in ry, i in rx
+            x = plo[1] + i * dx[1]
+            y = plo[2] + j * dx[2]
+            z = is_fake_2d ? z_mid : (plo[3] + k * dx[3])
+            w, _, s11, s21, s31, s12, s22, s32, s13, s23, s33 = _collar_tensor_at(
+                Float64(B_arr[i, j, k, 1]), Float64(B_arr[i, j, k, 2]), Float64(B_arr[i, j, k, 3]),
+                x, y, z, bcenter, is_fake_2d, theta_base, dt, bc,
+            )
+            w <= 0.0 && continue
+            ex = Float64(e_arr[i, j, k, 1])
+            ey = Float64(e_arr[i, j, k, 2])
+            ez = Float64(e_arr[i, j, k, 3])
+            j_arr[i, j, k, 1] += s11 * ex + s12 * ey + s13 * ez
+            j_arr[i, j, k, 2] += s21 * ex + s22 * ey + s23 * ez
+            j_arr[i, j, k, 3] += s31 * ex + s32 * ey + s33 * ez
+        end
+    end
+    return nothing
+end
+
+function _add_body_collar_J!(sim, E_mf_vec, J_mf_vec, dt::Float64)
+    _has_collar_sigma(sim.body_collar) || return nothing
+    for lev in 0:(n_levels(sim.grid) - 1)
+        _add_body_collar_J_level!(sim, lev, E_mf_vec[lev + 1], J_mf_vec[lev + 1], dt)
+    end
+    return nothing
+end

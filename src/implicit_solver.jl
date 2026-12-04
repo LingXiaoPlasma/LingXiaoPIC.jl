@@ -171,6 +171,7 @@ mutable struct ImplicitPICSimulation <: AbstractTimedObject
     const bc_rng::MersenneTwister
     const sheath_state::Union{Nothing, BodySheathState}
     const body_reservoir::Union{Nothing, BodyReservoirConfig}
+    const body_collar::Union{Nothing, BodyCollarConfig}
     const timer::TimerOutput
 end
 
@@ -210,10 +211,18 @@ function ImplicitPICSimulation(
         bc_rng::Union{Nothing, AbstractRNG} = nothing,
         sheath_cfg::Union{Nothing, LogicalSheathConfig} = nothing,
         body_reservoir::Union{Nothing, BodyReservoirConfig} = nothing,
+        body_collar::Union{Nothing, BodyCollarConfig} = nothing,
     )
     solver_cfg.shape_order == 1 || throw(
         ArgumentError("ImplicitPICSimulation ECsim mass matrix currently supports shape_order == 1 (CIC); got $(solver_cfg.shape_order)")
     )
+    if solver_cfg.charge_conserving && _has_tapered_theta(body_collar)
+        throw(
+            ArgumentError(
+                "ImplicitPICSimulation with charge_conserving=true requires uniform theta=0.5 (cannot use BodyCollarConfig.taper_theta=true)."
+            )
+        )
+    end
     disc_resolved = _resolve_disc_bc(units, disc_bc, grid, species_cfgs, solver_cfg, field_bc)
     if disc_resolved !== nothing && !_has_inflow_field_bc(field_bc, grid.is_fake_2d) && !_has_inflow_pbc(part_bc, grid.is_fake_2d)
         @warn "ImplicitPICSimulation: `disc_bc` was provided without any `BC_INFLOW` or `PBC_INFLOW` boundary face."
@@ -286,6 +295,7 @@ function ImplicitPICSimulation(
         inflow_cfg, disc_resolved, wave_bc, has_inflow_inj, has_open_inj, has_dir_e, rng_main,
         _is_sheath_body_pbc(part_bc) ? BodySheathState(something(sheath_cfg, LogicalSheathConfig()), grid) : nothing,
         body_reservoir,
+        body_collar,
         TimerOutput("LingXiaoPIC Implicit-PIC")
     )
 end
@@ -710,10 +720,10 @@ end
 end
 
 @inline function _calc_mass_matrix_tile!(
-        j_arr, B_arr, m_arr::AMReX.Array4View{T},
+        j_arr, B_arr, E_arr, m_arr::AMReX.Array4View{T},
         idv, pxv, pyv, pzv, qpv, upv, vpv, wpv, np::Int,
         plo::NTuple{3, Float64}, inv_dx::NTuple{3, Float64}, inv_vol::Float64,
-        qdto2mc::Float64, q_factor::Float64, is_fake_2d::Bool, relativistic::Bool,
+        qdto2mc::Float64, q_factor::Float64, is_fake_2d::Bool, relativistic::Bool, pusher::PusherType,
     ) where {T}
     m_ptr = pointer(m_arr)
     m_ox, m_oy, m_oz = m_arr.lo
@@ -738,11 +748,15 @@ end
         bx, by, bz = interpolate_node_vector_cic(B_arr, i0, j0, k0, weights, is_fake_2d)
 
         if relativistic
-            inv_g = 1.0 / sqrt(1.0 + up * up + vp * vp + wp * wp)
-            qdto2mc_eff = qdto2mc * inv_g
-            vx = up * inv_g
-            vy = vp * inv_g
-            vz = wp * inv_g
+            ex_n, ey_n, ez_n = interpolate_node_vector_cic(E_arr, i0, j0, k0, weights, is_fake_2d)
+            up_p, vp_p, wp_p = push_velocity_4vel(pusher, up, vp, wp, ex_n, ey_n, ez_n, bx, by, bz, qdto2mc)
+            g0 = sqrt(1.0 + up * up + vp * vp + wp * wp)
+            g1 = sqrt(1.0 + up_p * up_p + vp_p * vp_p + wp_p * wp_p)
+            inv_gbar = 2.0 / (g0 + g1)
+            qdto2mc_eff = qdto2mc * inv_gbar
+            vx = up * inv_gbar
+            vy = vp * inv_gbar
+            vz = wp * inv_gbar
         else
             qdto2mc_eff = qdto2mc
             vx = up
@@ -831,9 +845,9 @@ end
 end
 
 @inline function _calc_mass_matrix_tile!(
-        j_arr, B_arr, m_arr, idv, pxv, pyv, pzv, qpv, upv, vpv, wpv, np::Int,
+        j_arr, B_arr, E_arr, m_arr, idv, pxv, pyv, pzv, qpv, upv, vpv, wpv, np::Int,
         plo::NTuple{3, Float64}, inv_dx::NTuple{3, Float64}, inv_vol::Float64,
-        qdto2mc::Float64, q_factor::Float64, is_fake_2d::Bool, relativistic::Bool
+        qdto2mc::Float64, q_factor::Float64, is_fake_2d::Bool, relativistic::Bool, pusher::PusherType,
     )
     m_raw = parent(m_arr)
     m_ax = axes(m_arr)
@@ -861,11 +875,15 @@ end
         bx, by, bz = interpolate_node_vector_cic(B_arr, i0, j0, k0, weights, is_fake_2d)
 
         if relativistic
-            inv_g = 1.0 / sqrt(1.0 + up * up + vp * vp + wp * wp)
-            qdto2mc_eff = qdto2mc * inv_g
-            vx = up * inv_g
-            vy = vp * inv_g
-            vz = wp * inv_g
+            ex_n, ey_n, ez_n = interpolate_node_vector_cic(E_arr, i0, j0, k0, weights, is_fake_2d)
+            up_p, vp_p, wp_p = push_velocity_4vel(pusher, up, vp, wp, ex_n, ey_n, ez_n, bx, by, bz, qdto2mc)
+            g0 = sqrt(1.0 + up * up + vp * vp + wp * wp)
+            g1 = sqrt(1.0 + up_p * up_p + vp_p * vp_p + wp_p * wp_p)
+            inv_gbar = 2.0 / (g0 + g1)
+            qdto2mc_eff = qdto2mc * inv_gbar
+            vx = up * inv_gbar
+            vy = vp * inv_gbar
+            vz = wp * inv_gbar
         else
             qdto2mc_eff = qdto2mc
             vx = up
@@ -946,11 +964,16 @@ function calc_mass_matrix!(sim::ImplicitPICSimulation, dt::Float64)
     nlev = n_levels(grid)
     is_fake_2d = grid.is_fake_2d
     relativistic = sim.solver_cfg.relativistic
+    pusher = sim.solver_cfg.pusher
     use_threads = Threads.nthreads() > 1
 
     for lev in 0:(nlev - 1)
         AMReX.set_val!(sim.node_J_hat[lev + 1], 0.0)
         AMReX.set_val!(sim.node_mm[lev + 1], 0.0)
+        if relativistic
+            AMReX.fill_boundary!(sim.node_E[lev + 1], geometry(grid, lev))
+            apply_fake2d_k_clamp!(sim.node_E[lev + 1], is_fake_2d)
+        end
     end
 
     node_B_lorentz = lorentz_node_B(sim)
@@ -972,6 +995,7 @@ function calc_mass_matrix!(sim::ImplicitPICSimulation, dt::Float64)
             inv_dx = inv_cell_size(grid, lev)
             inv_vol = inv_cell_volume(grid, lev)
             B_mf = node_B_lorentz[lev + 1]
+            E_mf = sim.node_E[lev + 1]
             J_mf = sim.node_J_hat[lev + 1]
             M_mf = sim.node_mm[lev + 1]
             lev_has_p[] = false
@@ -984,18 +1008,19 @@ function calc_mass_matrix!(sim::ImplicitPICSimulation, dt::Float64)
                     np == 0 && return
                     lev_has_p[] = true
                     B_arr = AMReX.array4(B_mf, mfi)
+                    E_arr = AMReX.array4(E_mf, mfi)
                     m_arr = AMReX.array4(M_mf, mfi)
                     sv = AMReX.tile_soa_views(sp.pc, lev, gidx, tidx, Val(4), Val(0))
                     _calc_mass_matrix_tile!(
-                        j_arr, B_arr, m_arr, sv.idcpu, sv.px, sv.py, sv.pz,
+                        j_arr, B_arr, E_arr, m_arr, sv.idcpu, sv.px, sv.py, sv.pz,
                         sv.real[1], sv.real[2], sv.real[3], sv.real[4], np,
-                        plo, inv_dx, inv_vol, qdto2mc, q_factor, is_fake_2d, relativistic
+                        plo, inv_dx, inv_vol, qdto2mc, q_factor, is_fake_2d, relativistic, pusher
                     )
                 end
             else
                 Arr4 = AMReX.Array4View{AMReX.AMREX_REAL_TYPE}
                 TileDesc = Tuple{
-                    Arr4, Arr4, Arr4,
+                    Arr4, Arr4, Arr4, Arr4,
                     AMReX.PtrVector{UInt64}, AMReX.PtrVector{Float64}, AMReX.PtrVector{Float64}, AMReX.PtrVector{Float64},
                     AMReX.PtrVector{Float64}, AMReX.PtrVector{Float64}, AMReX.PtrVector{Float64}, AMReX.PtrVector{Float64}, Int,
                 }
@@ -1007,11 +1032,12 @@ function calc_mass_matrix!(sim::ImplicitPICSimulation, dt::Float64)
                     np == 0 && return
                     lev_has_p[] = true
                     B_arr = AMReX.array4(B_mf, mfi)
+                    E_arr = AMReX.array4(E_mf, mfi)
                     m_arr = AMReX.array4(M_mf, mfi)
                     sv = AMReX.tile_soa_views(sp.pc, lev, gidx, tidx, Val(4), Val(0))
                     push!(
                         tiles, (
-                            j_arr, B_arr, m_arr, sv.idcpu, sv.px, sv.py, sv.pz,
+                            j_arr, B_arr, E_arr, m_arr, sv.idcpu, sv.px, sv.py, sv.pz,
                             sv.real[1], sv.real[2], sv.real[3], sv.real[4], np,
                         )
                     )
@@ -1019,18 +1045,18 @@ function calc_mass_matrix!(sim::ImplicitPICSimulation, dt::Float64)
                 if !isempty(tiles)
                     if Threads.nthreads() > 1 && length(tiles) > 1
                         Threads.@threads :static for t in eachindex(tiles)
-                            j_arr, B_arr, m_arr, idv, pxv, pyv, pzv, qpv, upv, vpv, wpv, np = tiles[t]
+                            j_arr, B_arr, E_arr, m_arr, idv, pxv, pyv, pzv, qpv, upv, vpv, wpv, np = tiles[t]
                             _calc_mass_matrix_tile!(
-                                j_arr, B_arr, m_arr, idv, pxv, pyv, pzv, qpv, upv, vpv, wpv, np,
-                                plo, inv_dx, inv_vol, qdto2mc, q_factor, is_fake_2d, relativistic
+                                j_arr, B_arr, E_arr, m_arr, idv, pxv, pyv, pzv, qpv, upv, vpv, wpv, np,
+                                plo, inv_dx, inv_vol, qdto2mc, q_factor, is_fake_2d, relativistic, pusher
                             )
                         end
                     else
                         for t in eachindex(tiles)
-                            j_arr, B_arr, m_arr, idv, pxv, pyv, pzv, qpv, upv, vpv, wpv, np = tiles[t]
+                            j_arr, B_arr, E_arr, m_arr, idv, pxv, pyv, pzv, qpv, upv, vpv, wpv, np = tiles[t]
                             _calc_mass_matrix_tile!(
-                                j_arr, B_arr, m_arr, idv, pxv, pyv, pzv, qpv, upv, vpv, wpv, np,
-                                plo, inv_dx, inv_vol, qdto2mc, q_factor, is_fake_2d, relativistic
+                                j_arr, B_arr, E_arr, m_arr, idv, pxv, pyv, pzv, qpv, upv, vpv, wpv, np,
+                                plo, inv_dx, inv_vol, qdto2mc, q_factor, is_fake_2d, relativistic, pusher
                             )
                         end
                     end
@@ -1065,6 +1091,7 @@ function calc_mass_matrix!(sim::ImplicitPICSimulation, dt::Float64)
         AMReX.sum_boundary!(sim.node_mm[lev + 1], geom)
         apply_fake2d_k_clamp!(sim.node_mm[lev + 1], is_fake_2d)
     end
+    _add_body_collar_mm!(sim, dt)
     return nothing
 end
 
@@ -1075,6 +1102,32 @@ Compute the RHS of the implicit Maxwell equation:
 `RHS = E^n + θ * dt * (curl(B^n) - 4π * J_hat)`
 and apply electric field boundary conditions.
 """
+@noinline function _assemble_implicit_rhs_tapered!(
+        rhs::AMReX.JlMultiFab, nE::AMReX.JlMultiFab, nCurlB::AMReX.JlMultiFab, nJ::AMReX.JlMultiFab,
+        plo::NTuple{3, Float64}, dx::NTuple{3, Float64}, bcenter::NTuple{3, Float64},
+        is_fake_2d::Bool, theta::Float64, dt::Float64, bc::BodyCollarConfig,
+    )
+    z_mid = plo[3] + 0.5 * dx[3]
+    AMReX.each_fab(rhs) do mfi, vbx, r_arr
+        e_arr = AMReX.array4(nE, mfi)
+        cb_arr = AMReX.array4(nCurlB, mfi)
+        j_arr = AMReX.array4(nJ, mfi)
+        rx, ry, rz = AMReX.bounds(vbx)
+        @inbounds for k in rz, j in ry, i in rx
+            x = plo[1] + i * dx[1]
+            y = plo[2] + j * dx[2]
+            z = is_fake_2d ? z_mid : (plo[3] + k * dx[3])
+            w = _collar_weight_at(x, y, z, bcenter, is_fake_2d, bc)
+            th_dt_loc = _collar_theta(w, theta, bc) * dt
+            for c in 1:3
+                r_arr[i, j, k, c] = e_arr[i, j, k, c] +
+                    th_dt_loc * (cb_arr[i, j, k, c] - fourPI * j_arr[i, j, k, c])
+            end
+        end
+    end
+    return nothing
+end
+
 function assemble_implicit_rhs!(sim::ImplicitPICSimulation, dt::Float64)
     grid = sim.grid
     grid.is_gpu && return _gpu_assemble_implicit_rhs!(sim, dt)
@@ -1082,6 +1135,8 @@ function assemble_implicit_rhs!(sim::ImplicitPICSimulation, dt::Float64)
     theta = sim.solver_cfg.theta
     th_dt = theta * dt
     t_theta = sim.time + th_dt
+    bc = sim.body_collar
+    is_fake_2d = grid.is_fake_2d
 
     for lev in 0:(nlev - 1)
         inv_dx = inv_cell_size(grid, lev)
@@ -1092,16 +1147,23 @@ function assemble_implicit_rhs!(sim::ImplicitPICSimulation, dt::Float64)
         rhs = sim.node_rhs[lev + 1]
 
         _apply_sim_center_B_bc!(sim, lev, cB; time = sim.time, clamp_lev_boundary = (lev == 0))
-        curl_center_to_node!(cB, nCurlB, inv_dx; is_fake_2d = grid.is_fake_2d)
+        curl_center_to_node!(cB, nCurlB, inv_dx; is_fake_2d = is_fake_2d)
 
-        AMReX.each_fab(rhs) do mfi, vbx, r_arr
-            e_arr = AMReX.array4(nE, mfi)
-            cb_arr = AMReX.array4(nCurlB, mfi)
-            j_arr = AMReX.array4(nJ, mfi)
-            rx, ry, rz = AMReX.bounds(vbx)
-            @inbounds for c in 1:3, k in rz, j in ry, i in rx
-                r_arr[i, j, k, c] = e_arr[i, j, k, c] +
-                    th_dt * (cb_arr[i, j, k, c] - fourPI * j_arr[i, j, k, c])
+        if bc !== nothing && _has_tapered_theta(bc)
+            _assemble_implicit_rhs_tapered!(
+                rhs, nE, nCurlB, nJ, prob_lo(grid, lev), cell_size(grid, lev),
+                grid.config.body_center, is_fake_2d, theta, dt, bc,
+            )
+        else
+            AMReX.each_fab(rhs) do mfi, vbx, r_arr
+                e_arr = AMReX.array4(nE, mfi)
+                cb_arr = AMReX.array4(nCurlB, mfi)
+                j_arr = AMReX.array4(nJ, mfi)
+                rx, ry, rz = AMReX.bounds(vbx)
+                @inbounds for c in 1:3, k in rz, j in ry, i in rx
+                    r_arr[i, j, k, c] = e_arr[i, j, k, c] +
+                        th_dt * (cb_arr[i, j, k, c] - fourPI * j_arr[i, j, k, c])
+                end
             end
         end
         _apply_sim_node_E_bc!(
@@ -1170,6 +1232,132 @@ or the identity `I` otherwise.
     return (mx, my, mz)
 end
 
+@inline function _cb_stab_coeff(
+        di::Int, dj::Int, dk::Int,
+        idx2::Float64, idy2::Float64, idz2::Float64, is_fake_2d::Bool,
+    )::Float64
+    sx = di == 0 ? 2.0 : -1.0
+    sy = dj == 0 ? 2.0 : -1.0
+    wx = di == 0 ? 0.5 : 0.25
+    wy = dj == 0 ? 0.5 : 0.25
+    if is_fake_2d
+        return sx * idx2 * ((dj == 0 ? 1.0 : 0.0) - wy) +
+               sy * idy2 * ((di == 0 ? 1.0 : 0.0) - wx)
+    end
+    sz = dk == 0 ? 2.0 : -1.0
+    wz = dk == 0 ? 0.5 : 0.25
+    cx = sx * idx2 * ((dj == 0 && dk == 0 ? 1.0 : 0.0) - wy * wz)
+    cy = sy * idy2 * ((di == 0 && dk == 0 ? 1.0 : 0.0) - wx * wz)
+    cz = sz * idz2 * ((di == 0 && dj == 0 ? 1.0 : 0.0) - wx * wy)
+    return cx + cy + cz
+end
+
+function _add_checkerboard_stab!(
+        nCC_E::AMReX.JlMultiFab, E_in::AMReX.JlMultiFab,
+        ratio::Float64, inv_dx::NTuple{3, Float64}, geom::AMReX.JlGeometry, is_fake_2d::Bool,
+    )
+    ratio > 0.0 || return nothing
+    AMReX.fill_boundary!(E_in, geom)
+    apply_fake2d_k_clamp!(E_in, is_fake_2d)
+    idx2 = inv_dx[1]^2
+    idy2 = inv_dx[2]^2
+    idz2 = is_fake_2d ? 0.0 : inv_dx[3]^2
+
+    AMReX.each_fab(nCC_E) do mfi, vbx, cc_arr
+        in_arr = AMReX.array4(E_in, mfi)
+        rx, ry, rz = AMReX.bounds(vbx)
+        if is_fake_2d
+            @inbounds for c in 1:3, k in rz, j in ry, i in rx
+                l1x_0 = in_arr[i + 1, j, 0, c] - 2.0 * in_arr[i, j, 0, c] + in_arr[i - 1, j, 0, c]
+                l1x_m = in_arr[i + 1, j - 1, 0, c] - 2.0 * in_arr[i, j - 1, 0, c] + in_arr[i - 1, j - 1, 0, c]
+                l1x_p = in_arr[i + 1, j + 1, 0, c] - 2.0 * in_arr[i, j + 1, 0, c] + in_arr[i - 1, j + 1, 0, c]
+                l1y_0 = in_arr[i, j + 1, 0, c] - 2.0 * in_arr[i, j, 0, c] + in_arr[i, j - 1, 0, c]
+                l1y_m = in_arr[i - 1, j + 1, 0, c] - 2.0 * in_arr[i - 1, j, 0, c] + in_arr[i - 1, j - 1, 0, c]
+                l1y_p = in_arr[i + 1, j + 1, 0, c] - 2.0 * in_arr[i + 1, j, 0, c] + in_arr[i + 1, j - 1, 0, c]
+                dcb_x = idx2 * (-0.5 * l1x_0 + 0.25 * (l1x_m + l1x_p))
+                dcb_y = idy2 * (-0.5 * l1y_0 + 0.25 * (l1y_m + l1y_p))
+                cc_arr[i, j, k, c] += ratio * (dcb_x + dcb_y)
+            end
+        else
+            @inbounds for c in 1:3, k in rz, j in ry, i in rx
+                l1x_0 = in_arr[i + 1, j, k, c] - 2.0 * in_arr[i, j, k, c] + in_arr[i - 1, j, k, c]
+                l1y_0 = in_arr[i, j + 1, k, c] - 2.0 * in_arr[i, j, k, c] + in_arr[i, j - 1, k, c]
+                l1z_0 = in_arr[i, j, k + 1, c] - 2.0 * in_arr[i, j, k, c] + in_arr[i, j, k - 1, c]
+                stag_x = 0.0
+                stag_y = 0.0
+                stag_z = 0.0
+                for b in -1:1, a in -1:1
+                    wt = (a == 0 ? 0.5 : 0.25) * (b == 0 ? 0.5 : 0.25)
+                    stag_x += wt * (in_arr[i + 1, j + a, k + b, c] - 2.0 * in_arr[i, j + a, k + b, c] + in_arr[i - 1, j + a, k + b, c])
+                    stag_y += wt * (in_arr[i + a, j + 1, k + b, c] - 2.0 * in_arr[i + a, j, k + b, c] + in_arr[i + a, j - 1, k + b, c])
+                    stag_z += wt * (in_arr[i + a, j + b, k + 1, c] - 2.0 * in_arr[i + a, j + b, k, c] + in_arr[i + a, j + b, k - 1, c])
+                end
+                cc_arr[i, j, k, c] += ratio * (idx2 * (stag_x - l1x_0) + idy2 * (stag_y - l1y_0) + idz2 * (stag_z - l1z_0))
+            end
+        end
+    end
+    return nothing
+end
+
+@noinline function _matvec_combine_smooth_tapered!(
+        E_out::AMReX.JlMultiFab, E_in::AMReX.JlMultiFab, nCC_E::AMReX.JlMultiFab,
+        plo::NTuple{3, Float64}, dx::NTuple{3, Float64}, bcenter::NTuple{3, Float64},
+        is_fake_2d::Bool, theta::Float64, dt::Float64, bc::BodyCollarConfig,
+    )
+    z_mid = plo[3] + 0.5 * dx[3]
+    AMReX.each_fab(E_out) do mfi, vbx, out_arr
+        in_arr = AMReX.array4(E_in, mfi)
+        cc_arr = AMReX.array4(nCC_E, mfi)
+        rx, ry, rz = AMReX.bounds(vbx)
+        @inbounds for k in rz, j in ry, i in rx
+            x = plo[1] + i * dx[1]
+            y = plo[2] + j * dx[2]
+            z = is_fake_2d ? z_mid : (plo[3] + k * dx[3])
+            th_dt_loc = _collar_theta(_collar_weight_at(x, y, z, bcenter, is_fake_2d, bc), theta, bc) * dt
+            c_curl2_loc = th_dt_loc * th_dt_loc
+            c_mm_loc = fourPI * th_dt_loc
+            for c in 1:3
+                out_arr[i, j, k, c] = in_arr[i, j, k, c] + c_curl2_loc * cc_arr[i, j, k, c] + c_mm_loc * out_arr[i, j, k, c]
+            end
+        end
+    end
+    return nothing
+end
+
+@noinline function _matvec_apply_fused_tapered!(
+        E_out::AMReX.JlMultiFab, E_in::AMReX.JlMultiFab, nCC_E::AMReX.JlMultiFab, M_mf::AMReX.JlMultiFab,
+        plo::NTuple{3, Float64}, dx::NTuple{3, Float64}, bcenter::NTuple{3, Float64},
+        is_fake_2d::Bool, theta::Float64, dt::Float64, bc::BodyCollarConfig,
+    )
+    z_mid = plo[3] + 0.5 * dx[3]
+    AMReX.each_fab(E_out) do mfi, vbx, out_arr
+        in_arr = AMReX.array4(E_in, mfi)
+        cc_arr = AMReX.array4(nCC_E, mfi)
+        m_arr = AMReX.array4(M_mf, mfi)
+        m_ptr = pointer(m_arr)
+        m_ox, m_oy, m_oz = m_arr.lo
+        m_sy = m_arr.dims[1]
+        m_sz = m_sy * m_arr.dims[2]
+        m_sc = m_sz * m_arr.dims[3]
+        rx, ry, rz = AMReX.bounds(vbx)
+
+        @inbounds for k in rz, j in ry, i in rx
+            lin_ijk = 1 + (i - m_ox) + m_sy * (j - m_oy) + m_sz * (k - m_oz)
+            mx, my, mz = _mass_matrix_node_mul(m_ptr, lin_ijk, m_sc, in_arr, i, j, k, is_fake_2d)
+            x = plo[1] + i * dx[1]
+            y = plo[2] + j * dx[2]
+            z = is_fake_2d ? z_mid : (plo[3] + k * dx[3])
+            th_dt_loc = _collar_theta(_collar_weight_at(x, y, z, bcenter, is_fake_2d, bc), theta, bc) * dt
+            c_curl2_loc = th_dt_loc * th_dt_loc
+            c_mm_loc = fourPI * th_dt_loc
+            out_arr[i, j, k, 1] = in_arr[i, j, k, 1] + c_curl2_loc * cc_arr[i, j, k, 1] + c_mm_loc * mx
+            out_arr[i, j, k, 2] = in_arr[i, j, k, 2] + c_curl2_loc * cc_arr[i, j, k, 2] + c_mm_loc * my
+            out_arr[i, j, k, 3] = in_arr[i, j, k, 3] + c_curl2_loc * cc_arr[i, j, k, 3] + c_mm_loc * mz
+        end
+    end
+    return nothing
+end
+
 function apply_maxwell_matvec!(
         sim::ImplicitPICSimulation, dt::Float64;
         raw_input::Bool = false,
@@ -1186,6 +1374,8 @@ function apply_maxwell_matvec!(
     c_mm = fourPI * th_dt
     do_smooth = cfg.smooth_E && cfg.n_smooth_E > 0
     has_dir = sim.has_dirichlet_E_bc
+    ratio_cb = cfg.ratio_div_c2c
+    bc = sim.body_collar
 
     for lev in 0:(nlev - 1)
         geom = geometry(grid, lev)
@@ -1208,11 +1398,14 @@ function apply_maxwell_matvec!(
             end
         end
 
-        # 1. curl(curl(E_in)) on unsmoothed E_in
+        # 1. curl(curl(E_in)) + optional checkerboard stabilizer on unsmoothed E_in
         curl_node_to_center!(E_in, cCurlE, inv_dx; is_fake_2d = is_fake_2d)
         AMReX.fill_boundary!(cCurlE, geom)
         apply_fake2d_k_clamp!(cCurlE, is_fake_2d)
         curl_center_to_node!(cCurlE, nCC_E, inv_dx; is_fake_2d = is_fake_2d)
+        if ratio_cb > 0.0
+            _add_checkerboard_stab!(nCC_E, E_in, ratio_cb, inv_dx, geom, is_fake_2d)
+        end
 
         # 2. Mass-matrix action: M ⋅ E_in (or S ⋅ M ⋅ S ⋅ E_in for Lapenta 2023 energy-conserving smoothing)
         if do_smooth
@@ -1249,32 +1442,46 @@ function apply_maxwell_matvec!(
 
             apply_ec_smooth!(E_out, sim.smooth_scratch3[lev + 1], grid, lev, cfg.n_smooth_E, cfg.coef_smooth_E)
 
-            AMReX.each_fab(E_out) do mfi, vbx, out_arr
-                in_arr = AMReX.array4(E_in, mfi)
-                cc_arr = AMReX.array4(nCC_E, mfi)
-                rx, ry, rz = AMReX.bounds(vbx)
-                @inbounds for c in 1:3, k in rz, j in ry, i in rx
-                    out_arr[i, j, k, c] = in_arr[i, j, k, c] + c_curl2 * cc_arr[i, j, k, c] + c_mm * out_arr[i, j, k, c]
+            if bc !== nothing && _has_tapered_theta(bc)
+                _matvec_combine_smooth_tapered!(
+                    E_out, E_in, nCC_E, prob_lo(grid, lev), cell_size(grid, lev),
+                    grid.config.body_center, is_fake_2d, theta, dt, bc,
+                )
+            else
+                AMReX.each_fab(E_out) do mfi, vbx, out_arr
+                    in_arr = AMReX.array4(E_in, mfi)
+                    cc_arr = AMReX.array4(nCC_E, mfi)
+                    rx, ry, rz = AMReX.bounds(vbx)
+                    @inbounds for c in 1:3, k in rz, j in ry, i in rx
+                        out_arr[i, j, k, c] = in_arr[i, j, k, c] + c_curl2 * cc_arr[i, j, k, c] + c_mm * out_arr[i, j, k, c]
+                    end
                 end
             end
         else
-            AMReX.each_fab(E_out) do mfi, vbx, out_arr
-                in_arr = AMReX.array4(E_in, mfi)
-                cc_arr = AMReX.array4(nCC_E, mfi)
-                m_arr = AMReX.array4(M_mf, mfi)
-                m_ptr = pointer(m_arr)
-                m_ox, m_oy, m_oz = m_arr.lo
-                m_sy = m_arr.dims[1]
-                m_sz = m_sy * m_arr.dims[2]
-                m_sc = m_sz * m_arr.dims[3]
-                rx, ry, rz = AMReX.bounds(vbx)
+            if bc !== nothing && _has_tapered_theta(bc)
+                _matvec_apply_fused_tapered!(
+                    E_out, E_in, nCC_E, M_mf, prob_lo(grid, lev), cell_size(grid, lev),
+                    grid.config.body_center, is_fake_2d, theta, dt, bc,
+                )
+            else
+                AMReX.each_fab(E_out) do mfi, vbx, out_arr
+                    in_arr = AMReX.array4(E_in, mfi)
+                    cc_arr = AMReX.array4(nCC_E, mfi)
+                    m_arr = AMReX.array4(M_mf, mfi)
+                    m_ptr = pointer(m_arr)
+                    m_ox, m_oy, m_oz = m_arr.lo
+                    m_sy = m_arr.dims[1]
+                    m_sz = m_sy * m_arr.dims[2]
+                    m_sc = m_sz * m_arr.dims[3]
+                    rx, ry, rz = AMReX.bounds(vbx)
 
-                @inbounds for k in rz, j in ry, i in rx
-                    lin_ijk = 1 + (i - m_ox) + m_sy * (j - m_oy) + m_sz * (k - m_oz)
-                    mx, my, mz = _mass_matrix_node_mul(m_ptr, lin_ijk, m_sc, in_arr, i, j, k, is_fake_2d)
-                    out_arr[i, j, k, 1] = in_arr[i, j, k, 1] + c_curl2 * cc_arr[i, j, k, 1] + c_mm * mx
-                    out_arr[i, j, k, 2] = in_arr[i, j, k, 2] + c_curl2 * cc_arr[i, j, k, 2] + c_mm * my
-                    out_arr[i, j, k, 3] = in_arr[i, j, k, 3] + c_curl2 * cc_arr[i, j, k, 3] + c_mm * mz
+                    @inbounds for k in rz, j in ry, i in rx
+                        lin_ijk = 1 + (i - m_ox) + m_sy * (j - m_oy) + m_sz * (k - m_oz)
+                        mx, my, mz = _mass_matrix_node_mul(m_ptr, lin_ijk, m_sc, in_arr, i, j, k, is_fake_2d)
+                        out_arr[i, j, k, 1] = in_arr[i, j, k, 1] + c_curl2 * cc_arr[i, j, k, 1] + c_mm * mx
+                        out_arr[i, j, k, 2] = in_arr[i, j, k, 2] + c_curl2 * cc_arr[i, j, k, 2] + c_mm * my
+                        out_arr[i, j, k, 3] = in_arr[i, j, k, 3] + c_curl2 * cc_arr[i, j, k, 3] + c_mm * mz
+                    end
                 end
             end
         end
@@ -1298,6 +1505,59 @@ end
 # Flat DOFs <-> MultiFab Packing and Preconditioner for Krylov.jl
 # ---------------------------------------------------------------------------
 
+@noinline function _collect_owned_node_dofs_tapered!(
+        dofs::Vector{Tuple{Int, Int, Int, Int, SMatrix{3, 3, Float64, 9}}},
+        m_mf::AMReX.JlMultiFab, ns_mf::AMReX.JliMultiFab, lev::Int,
+        plo::NTuple{3, Float64}, dx::NTuple{3, Float64}, bcenter::NTuple{3, Float64},
+        is_fake_2d::Bool, theta::Float64, dt::Float64, bc::BodyCollarConfig,
+        d_cc_x::Float64, d_cc_y::Float64, d_cc_z::Float64,
+        base0::Int, ptype::PrecondType, use_body::Bool, bmode::BodyFieldBCType,
+        active_only::Bool, I3::SMatrix{3, 3, Float64, 9},
+    )
+    z_mid = plo[3] + 0.5 * dx[3]
+    AMReX.each_fab(m_mf) do mfi, vbx, m_arr
+        ns_arr = AMReX.iarray4(ns_mf, mfi)
+        rx, ry, rz = AMReX.bounds(vbx)
+        @inbounds for k in rz, j in ry, i in rx
+            st = ns_arr[i, j, k, 1]
+            if Bit.is_owner(st) && (!active_only || Bit.is_kinetic_active(st))
+                x = plo[1] + i * dx[1]
+                y = plo[2] + j * dx[2]
+                z = is_fake_2d ? z_mid : (plo[3] + k * dx[3])
+                th_dt_loc = _collar_theta(_collar_weight_at(x, y, z, bcenter, is_fake_2d, bc), theta, bc) * dt
+                c_curl2_loc = th_dt_loc * th_dt_loc
+                c_mm_loc = fourPI * th_dt_loc
+                if ptype == PRECOND_NONE || _is_full_dirichlet_body(st, use_body, bmode)
+                    inv_B = I3
+                elseif ptype == PRECOND_DIAG
+                    d1 = 1.0 + c_curl2_loc * d_cc_x + c_mm_loc * m_arr[i, j, k, base0 + 1]
+                    d2 = 1.0 + c_curl2_loc * d_cc_y + c_mm_loc * m_arr[i, j, k, base0 + 5]
+                    d3 = 1.0 + c_curl2_loc * d_cc_z + c_mm_loc * m_arr[i, j, k, base0 + 9]
+                    inv_B = SMatrix{3, 3, Float64, 9}(
+                        1.0 / d1, 0.0, 0.0,
+                        0.0, 1.0 / d2, 0.0,
+                        0.0, 0.0, 1.0 / d3
+                    )
+                else
+                    a11 = 1.0 + c_curl2_loc * d_cc_x + c_mm_loc * m_arr[i, j, k, base0 + 1]
+                    a21 = c_mm_loc * m_arr[i, j, k, base0 + 2]
+                    a31 = c_mm_loc * m_arr[i, j, k, base0 + 3]
+                    a12 = c_mm_loc * m_arr[i, j, k, base0 + 4]
+                    a22 = 1.0 + c_curl2_loc * d_cc_y + c_mm_loc * m_arr[i, j, k, base0 + 5]
+                    a32 = c_mm_loc * m_arr[i, j, k, base0 + 6]
+                    a13 = c_mm_loc * m_arr[i, j, k, base0 + 7]
+                    a23 = c_mm_loc * m_arr[i, j, k, base0 + 8]
+                    a33 = 1.0 + c_curl2_loc * d_cc_z + c_mm_loc * m_arr[i, j, k, base0 + 9]
+                    blk = SMatrix{3, 3, Float64, 9}(a11, a21, a31, a12, a22, a32, a13, a23, a33)
+                    inv_B = inv(blk)
+                end
+                push!(dofs, (lev, i, j, k, inv_B))
+            end
+        end
+    end
+    return nothing
+end
+
 function collect_owned_node_dofs(sim::ImplicitPICSimulation, dt::Float64; active_only::Bool = false)
     grid = sim.grid
     nlev = n_levels(grid)
@@ -1309,6 +1569,9 @@ function collect_owned_node_dofs(sim::ImplicitPICSimulation, dt::Float64; active
     center_s_idx = stencil_offset_to_idx(0, 0, 0, is_fake_2d)
     base0 = center_s_idx * 9
     ptype = sim.solver_cfg.precond_type
+    ratio_cb = sim.solver_cfg.ratio_div_c2c
+    bc = sim.body_collar
+    bcenter = grid.config.body_center
 
     dofs = sim.owned_dofs
     empty!(dofs)
@@ -1320,48 +1583,57 @@ function collect_owned_node_dofs(sim::ImplicitPICSimulation, dt::Float64; active
         idx2 = inv_dx[1]^2
         idy2 = inv_dx[2]^2
         idz2 = is_fake_2d ? 0.0 : inv_dx[3]^2
+        d_cb_0 = ratio_cb * _cb_stab_coeff(0, 0, 0, idx2, idy2, idz2, is_fake_2d)
 
-        # Diagonal of curl(curl(E)) at node (i,j,k)
-    c_wt = is_fake_2d ? 1.0 : 0.5
-    d_cc_x = c_wt * (idy2 + idz2)
-    d_cc_y = c_wt * (idx2 + idz2)
-    d_cc_z = c_wt * (idx2 + idy2)
-    use_body = grid.config.use_body
-    bmode = sim.field_bc.body_mode != BODY_NONE ? sim.field_bc.body_mode : grid.config.body_field_bc
-    I3 = SMatrix{3, 3, Float64, 9}(1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0)
+        # Diagonal of curl(curl(E)) (+ checkerboard stabilizer) at node (i,j,k)
+        c_wt = is_fake_2d ? 1.0 : 0.5
+        d_cc_x = c_wt * (idy2 + idz2) + d_cb_0
+        d_cc_y = c_wt * (idx2 + idz2) + d_cb_0
+        d_cc_z = c_wt * (idx2 + idy2) + d_cb_0
+        use_body = grid.config.use_body
+        bmode = sim.field_bc.body_mode != BODY_NONE ? sim.field_bc.body_mode : grid.config.body_field_bc
+        I3 = SMatrix{3, 3, Float64, 9}(1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0)
 
-    AMReX.each_fab(m_mf) do mfi, vbx, m_arr
-        ns_arr = AMReX.iarray4(ns_mf, mfi)
-        rx, ry, rz = AMReX.bounds(vbx)
-        @inbounds for k in rz, j in ry, i in rx
-            st = ns_arr[i, j, k, 1]
-            if Bit.is_owner(st) && (!active_only || Bit.is_kinetic_active(st))
-                if ptype == PRECOND_NONE || _is_full_dirichlet_body(st, use_body, bmode)
-                    inv_B = I3
-                elseif ptype == PRECOND_DIAG
-                        d1 = 1.0 + c_curl2 * d_cc_x + c_mm * m_arr[i, j, k, base0 + 1]
-                        d2 = 1.0 + c_curl2 * d_cc_y + c_mm * m_arr[i, j, k, base0 + 5]
-                        d3 = 1.0 + c_curl2 * d_cc_z + c_mm * m_arr[i, j, k, base0 + 9]
-                        inv_B = SMatrix{3, 3, Float64, 9}(
-                            1.0 / d1, 0.0, 0.0,
-                            0.0, 1.0 / d2, 0.0,
-                            0.0, 0.0, 1.0 / d3
-                        )
-                    else
-                        # 3x3 Block-Jacobi / BILU diagonal block inverse
-                        a11 = 1.0 + c_curl2 * d_cc_x + c_mm * m_arr[i, j, k, base0 + 1]
-                        a21 = c_mm * m_arr[i, j, k, base0 + 2]
-                        a31 = c_mm * m_arr[i, j, k, base0 + 3]
-                        a12 = c_mm * m_arr[i, j, k, base0 + 4]
-                        a22 = 1.0 + c_curl2 * d_cc_y + c_mm * m_arr[i, j, k, base0 + 5]
-                        a32 = c_mm * m_arr[i, j, k, base0 + 6]
-                        a13 = c_mm * m_arr[i, j, k, base0 + 7]
-                        a23 = c_mm * m_arr[i, j, k, base0 + 8]
-                        a33 = 1.0 + c_curl2 * d_cc_z + c_mm * m_arr[i, j, k, base0 + 9]
-                        blk = SMatrix{3, 3, Float64, 9}(a11, a21, a31, a12, a22, a32, a13, a23, a33)
-                        inv_B = inv(blk)
+        if bc !== nothing && _has_tapered_theta(bc)
+            _collect_owned_node_dofs_tapered!(
+                dofs, m_mf, ns_mf, lev, prob_lo(grid, lev), cell_size(grid, lev),
+                bcenter, is_fake_2d, theta, dt, bc,
+                d_cc_x, d_cc_y, d_cc_z, base0, ptype, use_body, bmode, active_only, I3,
+            )
+        else
+            AMReX.each_fab(m_mf) do mfi, vbx, m_arr
+                ns_arr = AMReX.iarray4(ns_mf, mfi)
+                rx, ry, rz = AMReX.bounds(vbx)
+                @inbounds for k in rz, j in ry, i in rx
+                    st = ns_arr[i, j, k, 1]
+                    if Bit.is_owner(st) && (!active_only || Bit.is_kinetic_active(st))
+                        if ptype == PRECOND_NONE || _is_full_dirichlet_body(st, use_body, bmode)
+                            inv_B = I3
+                        elseif ptype == PRECOND_DIAG
+                            d1 = 1.0 + c_curl2 * d_cc_x + c_mm * m_arr[i, j, k, base0 + 1]
+                            d2 = 1.0 + c_curl2 * d_cc_y + c_mm * m_arr[i, j, k, base0 + 5]
+                            d3 = 1.0 + c_curl2 * d_cc_z + c_mm * m_arr[i, j, k, base0 + 9]
+                            inv_B = SMatrix{3, 3, Float64, 9}(
+                                1.0 / d1, 0.0, 0.0,
+                                0.0, 1.0 / d2, 0.0,
+                                0.0, 0.0, 1.0 / d3
+                            )
+                        else
+                            # 3x3 Block-Jacobi / BILU diagonal block inverse
+                            a11 = 1.0 + c_curl2 * d_cc_x + c_mm * m_arr[i, j, k, base0 + 1]
+                            a21 = c_mm * m_arr[i, j, k, base0 + 2]
+                            a31 = c_mm * m_arr[i, j, k, base0 + 3]
+                            a12 = c_mm * m_arr[i, j, k, base0 + 4]
+                            a22 = 1.0 + c_curl2 * d_cc_y + c_mm * m_arr[i, j, k, base0 + 5]
+                            a32 = c_mm * m_arr[i, j, k, base0 + 6]
+                            a13 = c_mm * m_arr[i, j, k, base0 + 7]
+                            a23 = c_mm * m_arr[i, j, k, base0 + 8]
+                            a33 = 1.0 + c_curl2 * d_cc_z + c_mm * m_arr[i, j, k, base0 + 9]
+                            blk = SMatrix{3, 3, Float64, 9}(a11, a21, a31, a12, a22, a32, a13, a23, a33)
+                            inv_B = inv(blk)
+                        end
+                        push!(dofs, (lev, i, j, k, inv_B))
                     end
-                    push!(dofs, (lev, i, j, k, inv_B))
                 end
             end
         end
@@ -1530,14 +1802,12 @@ end
     return inv(fallback)
 end
 
-function _build_block_ilu(
+@noinline function _build_block_ilu_core(
         sim::ImplicitPICSimulation, dt::Float64,
         dofs::Vector{Tuple{Int, Int, Int, Int, SMatrix{3, 3, Float64, 9}}},
-        ptype::PrecondType; active_only::Bool = false
-    )::Union{Nothing, _BlockILUFactors}
-    (ptype == PRECOND_DILU || ptype == PRECOND_MBILU || ptype == PRECOND_BILU) || return nothing
+        ptype::PrecondType, active_only::Bool,
+    )::_BlockILUFactors
     n_nodes = length(dofs)
-    n_nodes == 0 && return nothing
 
     grid = sim.grid
     nlev = n_levels(grid)
@@ -1603,9 +1873,19 @@ function _build_block_ilu(
         end
     end
 
+    ratio_cb = sim.solver_cfg.ratio_div_c2c
+    bc_raw = sim.body_collar
+    has_taper_th = bc_raw !== nothing && _has_tapered_theta(bc_raw)
+    bc_val::BodyCollarConfig = has_taper_th ? bc_raw : BodyCollarConfig()
+    theta = sim.solver_cfg.theta
+    bcenter = grid.config.body_center
+
     for lev in 0:(nlev - 1)
         m_mf = sim.node_mm[lev + 1]
         ns_mf = grid.node_status[lev + 1]
+        plo = prob_lo(grid, lev)
+        dx = cell_size(grid, lev)
+        z_mid = plo[3] + 0.5 * dx[3]
         idx, idy, idz = lev_inv_dx[lev + 1]
         idx2 = idx * idx; idy2 = idy * idy; idz2 = is_fake_2d ? 0.0 : (idz * idz)
         xlo_d, ylo_d, zlo_d = dom_lo[lev + 1]
@@ -1627,6 +1907,17 @@ function _build_block_ilu(
                     D_tilde[u] = I3
                     continue
                 end
+                if has_taper_th
+                    x = plo[1] + i * dx[1]
+                    y = plo[2] + j * dx[2]
+                    z = is_fake_2d ? z_mid : (plo[3] + k * dx[3])
+                    th_dt_loc = _collar_theta(_collar_weight_at(x, y, z, bcenter, is_fake_2d, bc_val), theta, bc_val) * dt
+                    c_curl2_loc = th_dt_loc * th_dt_loc
+                    c_mm_loc = fourPI * th_dt_loc
+                else
+                    c_curl2_loc = c_curl2
+                    c_mm_loc = c_mm
+                end
 
                 for dk in k_range, dj in -1:1, di in -1:1
                     base = stencil_offset_to_idx(di, dj, dk, is_fake_2d) * 9
@@ -1636,7 +1927,11 @@ function _build_block_ilu(
                         m_arr[i, j, k, base + 7], m_arr[i, j, k, base + 8], m_arr[i, j, k, base + 9],
                     )
                     C_blk = _curl_curl_block(di, dj, dk, idx2, idy2, idz2, idx, idy, idz, is_fake_2d)
-                    A_blk = c_curl2 * C_blk + c_mm * M_blk
+                    if ratio_cb > 0.0
+                        dcb = ratio_cb * _cb_stab_coeff(di, dj, dk, idx2, idy2, idz2, is_fake_2d)
+                        C_blk = C_blk + dcb * I3
+                    end
+                    A_blk = c_curl2_loc * C_blk + c_mm_loc * M_blk
                     if di == 0 && dj == 0 && dk == 0
                         D_blk = I3 + A_blk
                         D_orig[u] = D_blk
@@ -1738,6 +2033,16 @@ function _build_block_ilu(
     end
 
     return _BlockILUFactors(invD, L_ptr, L_col, L_val, U_ptr, U_col, U_val, Vector{Float64}(undef, 3 * n_nodes), is_dilu)
+end
+
+function _build_block_ilu(
+        sim::ImplicitPICSimulation, dt::Float64,
+        dofs::Vector{Tuple{Int, Int, Int, Int, SMatrix{3, 3, Float64, 9}}},
+        ptype::PrecondType; active_only::Bool = false,
+    )::Union{Nothing, _BlockILUFactors}
+    (ptype == PRECOND_DILU || ptype == PRECOND_MBILU || ptype == PRECOND_BILU) || return nothing
+    isempty(dofs) && return nothing
+    return _build_block_ilu_core(sim, dt, dofs, ptype, active_only)
 end
 
 struct _ImplicitPrecondOp
@@ -2019,6 +2324,56 @@ end
 Implicit midpoint particle mover (`ParticlesMover.cpp`): iterates `n_pc_iter` times on each particle's
 time-centered position `x_bar = x^n + 0.5 * v_bar * dt` and velocity `v^{n+1}` in `(E^θ, B^n)`.
 """
+@inline function _implicit_pc_step(
+        E_arr, B_arr, xp::Float64, yp::Float64, zp::Float64,
+        u0::Float64, v0::Float64, w0::Float64,
+        dt::Float64, qdto2mc::Float64,
+        plo::NTuple{3, Float64}, inv_dx::NTuple{3, Float64},
+        n_pc_iter::Int, is_fake_2d::Bool, relativistic::Bool, pusher::PusherType,
+        ex_lo::Int, ex_hi::Int, ey_lo::Int, ey_hi::Int, ez_lo::Int, ez_hi::Int,
+    )
+    if relativistic
+        inv_g0 = 1.0 / sqrt(1.0 + u0 * u0 + v0 * v0 + w0 * w0)
+        vx0 = u0 * inv_g0; vy0 = v0 * inv_g0; vz0 = w0 * inv_g0
+        u_bar = vx0; v_bar = vy0; w_bar = vz0
+        unp1 = u0; vnp1 = v0; wnp1 = w0
+        for iter in 1:n_pc_iter
+            x_eval = iter == 1 ? xp : (xp + 0.5 * u_bar * dt)
+            y_eval = iter == 1 ? yp : (yp + 0.5 * v_bar * dt)
+            z_eval = is_fake_2d ? 0.0 : (iter == 1 ? zp : (zp + 0.5 * w_bar * dt))
+            (i0, j0, k0), _, weights = find_node_interpolation_cic(x_eval, y_eval, z_eval, plo, inv_dx, is_fake_2d)
+            i0 = clamp(i0, ex_lo, ex_hi); j0 = clamp(j0, ey_lo, ey_hi)
+            k0 = is_fake_2d ? k0 : clamp(k0, ez_lo, ez_hi)
+            ex, ey, ez = interpolate_node_vector_cic(E_arr, i0, j0, k0, weights, is_fake_2d)
+            bx, by, bz = interpolate_node_vector_cic(B_arr, i0, j0, k0, weights, is_fake_2d)
+            unp1, vnp1, wnp1 = push_velocity_4vel(pusher, u0, v0, w0, ex, ey, ez, bx, by, bz, qdto2mc)
+            inv_g1 = 1.0 / sqrt(1.0 + unp1 * unp1 + vnp1 * vnp1 + wnp1 * wnp1)
+            u_bar = 0.5 * (vx0 + unp1 * inv_g1)
+            v_bar = 0.5 * (vy0 + vnp1 * inv_g1)
+            w_bar = 0.5 * (vz0 + wnp1 * inv_g1)
+        end
+        return (unp1, vnp1, wnp1, u_bar, v_bar, w_bar)
+    else
+        u_bar = u0; v_bar = v0; w_bar = w0
+        unp1 = u0; vnp1 = v0; wnp1 = w0
+        for iter in 1:n_pc_iter
+            x_eval = iter == 1 ? xp : (xp + 0.5 * u_bar * dt)
+            y_eval = iter == 1 ? yp : (yp + 0.5 * v_bar * dt)
+            z_eval = is_fake_2d ? 0.0 : (iter == 1 ? zp : (zp + 0.5 * w_bar * dt))
+            (i0, j0, k0), _, weights = find_node_interpolation_cic(x_eval, y_eval, z_eval, plo, inv_dx, is_fake_2d)
+            i0 = clamp(i0, ex_lo, ex_hi); j0 = clamp(j0, ey_lo, ey_hi)
+            k0 = is_fake_2d ? k0 : clamp(k0, ez_lo, ez_hi)
+            ex, ey, ez = interpolate_node_vector_cic(E_arr, i0, j0, k0, weights, is_fake_2d)
+            bx, by, bz = interpolate_node_vector_cic(B_arr, i0, j0, k0, weights, is_fake_2d)
+            unp1, vnp1, wnp1 = boris_push_nonrelativistic(u0, v0, w0, ex, ey, ez, bx, by, bz, qdto2mc)
+            u_bar = 0.5 * (u0 + unp1)
+            v_bar = 0.5 * (v0 + vnp1)
+            w_bar = 0.5 * (w0 + wnp1)
+        end
+        return (unp1, vnp1, wnp1, u_bar, v_bar, w_bar)
+    end
+end
+
 @inline function _push_particles_implicit_tile!(
         E_arr, B_arr, j_arr, has_current::Bool,
         idv, pxv, pyv, pzv, qpv, upv, vpv, wpv, np::Int,
@@ -2028,8 +2383,15 @@ time-centered position `x_bar = x^n + 0.5 * v_bar * dt` and velocity `v^{n+1}` i
         n_pc_iter::Int, is_neutral::Bool, is_fake_2d::Bool, is_per::NTuple{3, Bool},
         use_body::Bool, bcenter::NTuple{3, Float64}, body_radius::Float64, brad2::Float64,
         pbc::ParticleBCConfig, relativistic::Bool, pusher::PusherType,
-        defer_body_bc::Bool = false
+        defer_body_bc::Bool = false,
+        max_subcycles::Int = 1,
+        wc_dt_max::Float64 = 0.25,
     )
+    e_ax = axes(E_arr)
+    ex_lo = first(e_ax[1]); ex_hi = last(e_ax[1]) - 1
+    ey_lo = first(e_ax[2]); ey_hi = last(e_ax[2]) - 1
+    ez_lo = first(e_ax[3]); ez_hi = last(e_ax[3]) - 1
+
     @inbounds for p in 1:np
         if !AMReX.is_valid_idcpu(idv[p])
             continue
@@ -2063,89 +2425,95 @@ time-centered position `x_bar = x^n + 0.5 * v_bar * dt` and velocity `v^{n+1}` i
             continue
         end
 
-        if relativistic
-            inv_g0 = 1.0 / sqrt(1.0 + u0 * u0 + v0 * v0 + w0 * w0)
-            vx0 = u0 * inv_g0
-            vy0 = v0 * inv_g0
-            vz0 = w0 * inv_g0
-            u_bar = vx0
-            v_bar = vy0
-            w_bar = vz0
-            unp1 = u0
-            vnp1 = v0
-            wnp1 = w0
-
-            for iter in 1:n_pc_iter
-                x_eval = iter == 1 ? xp : (xp + 0.5 * u_bar * dt)
-                y_eval = iter == 1 ? yp : (yp + 0.5 * v_bar * dt)
-                z_eval = is_fake_2d ? 0.0 : (iter == 1 ? zp : (zp + 0.5 * w_bar * dt))
-
-                (i0, j0, k0), _, weights = find_node_interpolation_cic(
-                    x_eval, y_eval, z_eval, plo, inv_dx, is_fake_2d
-                )
-                ex, ey, ez = interpolate_node_vector_cic(E_arr, i0, j0, k0, weights, is_fake_2d)
-                bx, by, bz = interpolate_node_vector_cic(B_arr, i0, j0, k0, weights, is_fake_2d)
-
-                unp1, vnp1, wnp1 = push_velocity_4vel(
-                    pusher, u0, v0, w0, ex, ey, ez, bx, by, bz, qdto2mc
-                )
-                inv_g1 = 1.0 / sqrt(1.0 + unp1 * unp1 + vnp1 * vnp1 + wnp1 * wnp1)
-                u_bar = 0.5 * (vx0 + unp1 * inv_g1)
-                v_bar = 0.5 * (vy0 + vnp1 * inv_g1)
-                w_bar = 0.5 * (vz0 + wnp1 * inv_g1)
+        n_sub = 1
+        if max_subcycles > 1
+            (i0_b, j0_b, k0_b), _, w_b = find_node_interpolation_cic(xp, yp, zp, plo, inv_dx, is_fake_2d)
+            i0_b = clamp(i0_b, ex_lo, ex_hi); j0_b = clamp(j0_b, ey_lo, ey_hi)
+            k0_b = is_fake_2d ? k0_b : clamp(k0_b, ez_lo, ez_hi)
+            bx0, by0, bz0 = interpolate_node_vector_cic(B_arr, i0_b, j0_b, k0_b, w_b, is_fake_2d)
+            bmag = sqrt(bx0 * bx0 + by0 * by0 + bz0 * bz0)
+            wcdt = abs(2.0 * qdto2mc) * bmag
+            if relativistic
+                wcdt /= sqrt(1.0 + u0 * u0 + v0 * v0 + w0 * w0)
             end
-        else
-            u_bar = u0
-            v_bar = v0
-            w_bar = w0
-            unp1 = u0
-            vnp1 = v0
-            wnp1 = w0
-
-            for iter in 1:n_pc_iter
-                x_eval = iter == 1 ? xp : (xp + 0.5 * u_bar * dt)
-                y_eval = iter == 1 ? yp : (yp + 0.5 * v_bar * dt)
-                z_eval = is_fake_2d ? 0.0 : (iter == 1 ? zp : (zp + 0.5 * w_bar * dt))
-
-                (i0, j0, k0), _, weights = find_node_interpolation_cic(
-                    x_eval, y_eval, z_eval, plo, inv_dx, is_fake_2d
-                )
-                ex, ey, ez = interpolate_node_vector_cic(E_arr, i0, j0, k0, weights, is_fake_2d)
-                bx, by, bz = interpolate_node_vector_cic(B_arr, i0, j0, k0, weights, is_fake_2d)
-
-                unp1, vnp1, wnp1 = boris_push_nonrelativistic(
-                    u0, v0, w0, ex, ey, ez, bx, by, bz, qdto2mc
-                )
-                u_bar = 0.5 * (u0 + unp1)
-                v_bar = 0.5 * (v0 + vnp1)
-                w_bar = 0.5 * (w0 + wnp1)
-            end
+            n_sub = clamp(ceil(Int, wcdt / max(wc_dt_max, 0.05)), 1, max_subcycles)
         end
 
-        x_new = xp + u_bar * dt
-        y_new = yp + v_bar * dt
-        z_new = is_fake_2d ? 0.0 : (zp + w_bar * dt)
-
-        if has_current
-            deposit_esirkepov!(
-                j_arr, (xp, yp, zp), (x_new, y_new, z_new),
-                q_factor * qpv[p], w_bar,
-                plo, inv_dx, dx, inv_dt, inv_vol, is_fake_2d
+        if n_sub == 1
+            unp1, vnp1, wnp1, u_bar, v_bar, w_bar = _implicit_pc_step(
+                E_arr, B_arr, xp, yp, zp, u0, v0, w0, dt, qdto2mc,
+                plo, inv_dx, n_pc_iter, is_fake_2d, relativistic, pusher,
+                ex_lo, ex_hi, ey_lo, ey_hi, ez_lo, ez_hi,
             )
+            x_new = xp + u_bar * dt
+            y_new = yp + v_bar * dt
+            z_new = is_fake_2d ? 0.0 : (zp + w_bar * dt)
+
+            if has_current
+                deposit_esirkepov!(
+                    j_arr, (xp, yp, zp), (x_new, y_new, z_new),
+                    q_factor * qpv[p], w_bar,
+                    plo, inv_dx, dx, inv_dt, inv_vol, is_fake_2d
+                )
+            end
+            u_fin = unp1; v_fin = vnp1; w_fin = wnp1
+        else
+            inv_nsub = 1.0 / n_sub
+            dt_sub = dt * inv_nsub
+            qdto2mc_sub = qdto2mc * inv_nsub
+            x_cur = xp; y_cur = yp; z_cur = zp
+            u_cur = u0; v_cur = v0; w_cur = w0
+            qp_p = q_factor * qpv[p]
+            was_absorbed = false
+            for _sub in 1:n_sub
+                unp1, vnp1, wnp1, u_bar, v_bar, w_bar = _implicit_pc_step(
+                    E_arr, B_arr, x_cur, y_cur, z_cur, u_cur, v_cur, w_cur, dt_sub, qdto2mc_sub,
+                    plo, inv_dx, n_pc_iter, is_fake_2d, relativistic, pusher,
+                    ex_lo, ex_hi, ey_lo, ey_hi, ez_lo, ez_hi,
+                )
+                x_s = x_cur + u_bar * dt_sub
+                y_s = y_cur + v_bar * dt_sub
+                z_s = is_fake_2d ? 0.0 : (z_cur + w_bar * dt_sub)
+                if has_current
+                    deposit_esirkepov!(
+                        j_arr, (x_cur, y_cur, z_cur), (x_s, y_s, z_s),
+                        qp_p, w_bar * inv_nsub,
+                        plo, inv_dx, dx, inv_dt, inv_vol, is_fake_2d
+                    )
+                end
+                x_cur = x_s; y_cur = y_s; z_cur = z_s
+                u_cur = unp1; v_cur = vnp1; w_cur = wnp1
+                if use_body && !(defer_body_bc && !is_neutral)
+                    absorbed_s, xb, yb, zb, ub, vb, wb = _apply_particle_body_bc(
+                        x_cur, y_cur, z_cur, u_cur, v_cur, w_cur,
+                        bcenter, body_radius, brad2, _body_pbc_absorbs(pbc), is_fake_2d,
+                    )
+                    if absorbed_s
+                        idv[p] = AMReX.make_invalid_idcpu(idv[p])
+                        was_absorbed = true
+                        break
+                    end
+                    x_cur = xb; y_cur = yb; z_cur = zb
+                    u_cur = ub; v_cur = vb; w_cur = wb
+                end
+            end
+            was_absorbed && continue
+            x_new = x_cur; y_new = y_cur; z_new = z_cur
+            u_fin = u_cur; v_fin = v_cur; w_fin = w_cur
         end
 
-        upv[p] = unp1
-        vpv[p] = vnp1
-        wpv[p] = wnp1
+        upv[p] = u_fin
+        vpv[p] = v_fin
+        wpv[p] = w_fin
         pxv[p] = x_new
         pyv[p] = y_new
         if !is_fake_2d
             pzv[p] = z_new
         end
 
-        if use_body && !(defer_body_bc && !is_neutral)
+        if n_sub == 1 && use_body && !(defer_body_bc && !is_neutral)
             absorbed_b, xb, yb, zb, ub, vb, wb = _apply_particle_body_bc(
-                x_new, y_new, z_new, unp1, vnp1, wnp1,
+                x_new, y_new, z_new, u_fin, v_fin, w_fin,
                 bcenter, body_radius, brad2, _body_pbc_absorbs(pbc), is_fake_2d,
             )
             if absorbed_b
@@ -2176,11 +2544,12 @@ function push_particles_implicit_pc!(
         dt::Float64; n_pc_iter::Int = 1, pbc::ParticleBCConfig = ParticleBCConfig(),
         current_mf::Union{Nothing, AbstractVector{<:AMReX.JlMultiFab}} = nothing,
         relativistic::Bool = false, pusher::PusherType = PUSHER_BORIS,
-        defer_body_bc::Bool = false, do_redistribute::Bool = true
+        defer_body_bc::Bool = false, do_redistribute::Bool = true,
+        max_subcycles::Int = 1, wc_dt_max::Float64 = 0.25,
     )
     grid.is_gpu && return _gpu_push_particles_implicit_pc!(
         sp, grid, node_E_theta, node_B, dt, n_pc_iter, pbc, current_mf, relativistic, pusher,
-        defer_body_bc, do_redistribute,
+        defer_body_bc, do_redistribute, max_subcycles, wc_dt_max,
     )
     nlev = n_levels(grid)
     qdto2mc = sp.qom * 0.5 * dt
@@ -2222,7 +2591,8 @@ function push_particles_implicit_pc!(
                     plo, phi, dx, inv_dx, inv_vol,
                     dt, inv_dt, qdto2mc, q_factor,
                     n_pc_iter, is_neutral, is_fake_2d, is_per,
-                    use_body, bcenter, body_radius, brad2, pbc, relativistic, pusher, defer_body_bc
+                    use_body, bcenter, body_radius, brad2, pbc, relativistic, pusher, defer_body_bc,
+                    max_subcycles, wc_dt_max,
                 )
             end
         else
@@ -2258,7 +2628,8 @@ function push_particles_implicit_pc!(
                             plo, phi, dx, inv_dx, inv_vol,
                             dt, inv_dt, qdto2mc, q_factor,
                             n_pc_iter, is_neutral, is_fake_2d, is_per,
-                            use_body, bcenter, body_radius, brad2, pbc, relativistic, pusher, defer_body_bc
+                            use_body, bcenter, body_radius, brad2, pbc, relativistic, pusher, defer_body_bc,
+                            max_subcycles, wc_dt_max,
                         )
                     end
                 else
@@ -2270,7 +2641,8 @@ function push_particles_implicit_pc!(
                             plo, phi, dx, inv_dx, inv_vol,
                             dt, inv_dt, qdto2mc, q_factor,
                             n_pc_iter, is_neutral, is_fake_2d, is_per,
-                            use_body, bcenter, body_radius, brad2, pbc, relativistic, pusher, defer_body_bc
+                            use_body, bcenter, body_radius, brad2, pbc, relativistic, pusher, defer_body_bc,
+                            max_subcycles, wc_dt_max,
                         )
                     end
                 end
@@ -2290,6 +2662,30 @@ end
 Advance `center_B` via `B^{n+1} = B^n - dt * curl(E^θ)`, update `node_B`, and update `node_E`
 via `E^{n+1} = (1/θ) * E^θ - ((1-θ)/θ) * E^n` matching `PicFieldSolver.cpp`.
 """
+@noinline function _update_E_tapered_theta_cpu!(
+        nE::AMReX.JlMultiFab, nEth::AMReX.JlMultiFab,
+        plo::NTuple{3, Float64}, dx::NTuple{3, Float64}, bcenter::NTuple{3, Float64},
+        is_f2d::Bool, theta::Float64, bc::BodyCollarConfig,
+    )
+    z_mid = plo[3] + 0.5 * dx[3]
+    AMReX.each_fab(nE) do mfi, vbx, e_arr
+        eth_arr = AMReX.array4(nEth, mfi)
+        rx, ry, rz = AMReX.bounds(vbx)
+        @inbounds for k in rz, j in ry, i in rx
+            x = plo[1] + i * dx[1]
+            y = plo[2] + j * dx[2]
+            z = is_f2d ? z_mid : (plo[3] + k * dx[3])
+            th_loc = _collar_theta(_collar_weight_at(x, y, z, bcenter, is_f2d, bc), theta, bc)
+            inv_th_loc = 1.0 / th_loc
+            c_old_loc = 1.0 - inv_th_loc
+            for c in 1:3
+                e_arr[i, j, k, c] = inv_th_loc * eth_arr[i, j, k, c] + c_old_loc * e_arr[i, j, k, c]
+            end
+        end
+    end
+    return nothing
+end
+
 function update_fields_from_E_theta!(sim::ImplicitPICSimulation, dt::Float64)
     grid = sim.grid
     cfg = sim.solver_cfg
@@ -2299,6 +2695,9 @@ function update_fields_from_E_theta!(sim::ImplicitPICSimulation, dt::Float64)
     c_old = 1.0 - inv_th
     t_theta = sim.time + theta * dt
     t_end = sim.time + dt
+    bc_raw = sim.body_collar
+    has_taper_th = bc_raw !== nothing && _has_tapered_theta(bc_raw)
+    bc_val::BodyCollarConfig = has_taper_th ? bc_raw : BodyCollarConfig()
 
     _with_gpu_stream(grid) do
         for lev in 0:(nlev - 1)
@@ -2358,7 +2757,18 @@ function update_fields_from_E_theta!(sim::ImplicitPICSimulation, dt::Float64)
             average_center_to_node!(cB, sim.node_B[lev + 1]; is_fake_2d = grid.is_fake_2d)
             _apply_sim_node_B_bc!(sim, lev, sim.node_B[lev + 1]; time = t_end, clamp_lev_boundary = (lev == 0))
 
-            AMReX.lincomb!(nE, inv_th, nEth, 0, c_old, nE, 0, 0, 3, Int(AMReX.n_grow(nE)))
+            if has_taper_th
+                if grid.is_gpu
+                    _gpu_update_E_tapered_theta!(nE, nEth, grid, lev, theta, bc_val)
+                else
+                    _update_E_tapered_theta_cpu!(
+                        nE, nEth, prob_lo(grid, lev), cell_size(grid, lev),
+                        grid.config.body_center, grid.is_fake_2d, theta, bc_val,
+                    )
+                end
+            else
+                AMReX.lincomb!(nE, inv_th, nEth, 0, c_old, nE, 0, 0, 3, Int(AMReX.n_grow(nE)))
+            end
             _apply_sim_node_E_bc!(sim, lev, nE; time = t_end, clamp_lev_boundary = (lev == 0))
         end
 
@@ -2612,7 +3022,8 @@ function _shift_particles_divE!(
         sp::PicParticles, grid::PICGrid,
         node_grad_phi::AbstractVector{<:AMReX.JlMultiFab},
         shift_mode::Symbol = :sign,
-        max_shift::Float64 = 0.1,
+        max_shift::Float64 = 0.1;
+        body_collar::Union{Nothing, BodyCollarConfig} = nothing,
     )
     if sp.config.is_neutral
         return nothing
@@ -2625,6 +3036,9 @@ function _shift_particles_divE!(
     bcenter = grid.config.body_center
     body_radius = grid.config.body_radius
     brad2 = body_radius^2
+    mask_collar = body_collar !== nothing && _has_active_collar(body_collar) && body_collar.mask_divE
+    mask_thresh = mask_collar ? body_collar.mask_divE_threshold : 1.0
+    bc_val::BodyCollarConfig = mask_collar ? body_collar : BodyCollarConfig()
     drx, dry, drz = grid.domain_bounds[1]
     dlo = (first(drx), first(dry), first(drz))
     dhi = (last(drx) + 1, last(dry) + 1, last(drz) + 1)
@@ -2650,6 +3064,9 @@ function _shift_particles_divE!(
                 xp = pxv[p]
                 yp = pyv[p]
                 zp = is_fake_2d ? 0.0 : pzv[p]
+                if mask_collar && _collar_weight_at(xp, yp, zp, bcenter, is_fake_2d, bc_val) >= mask_thresh
+                    continue
+                end
 
                 (i0, j0, k0), _, weights = find_node_interpolation_cic(
                     xp, yp, zp, plo, inv_dx, is_fake_2d
@@ -3023,9 +3440,17 @@ function divE_cleaning!(sim::ImplicitPICSimulation, dt::Float64 = 0.0; active_on
 
         # Assemble cell-centered RHS = 4π * average_node_to_center(S(rho_q)) - div_node_to_center(E)
         idx_ref[] = 1
+        bc_div = sim.body_collar
+        mask_collar = bc_div !== nothing && _has_active_collar(bc_div) && bc_div.mask_divE
+        mask_thresh = mask_collar ? bc_div.mask_divE_threshold : 1.0
+        bc_val_div::BodyCollarConfig = mask_collar ? bc_div : BodyCollarConfig()
+        bcenter = grid.config.body_center
         for lev in 0:(nlev - 1)
             cDivE = sim.center_div_E[lev + 1]
             cRhs = sim.center_divE_rhs[lev + 1]
+            plo_d = prob_lo(grid, lev)
+            dx_d = cell_size(grid, lev)
+            z_mid = plo_d[3] + 0.5 * dx_d[3]
 
             if do_smooth
                 n_sm = sim.node_smooth_E[lev + 1]
@@ -3045,7 +3470,14 @@ function divE_cleaning!(sim::ImplicitPICSimulation, dt::Float64 = 0.0; active_on
                 k_idx = idx_ref[]
                 @inbounds for k in rz, j in ry, i in rx
                     st = st_arr[i, j, k, 1]
-                    r_val = (exclude_body && Bit.is_body(st)) ? 0.0 : (fourPI * r_arr[i, j, k, 1] - de_arr[i, j, k, 1])
+                    zero_cell = exclude_body && Bit.is_body(st)
+                    if !zero_cell && mask_collar
+                        xc = plo_d[1] + (i + 0.5) * dx_d[1]
+                        yc = plo_d[2] + (j + 0.5) * dx_d[2]
+                        zc = is_fake_2d ? z_mid : (plo_d[3] + (k + 0.5) * dx_d[3])
+                        zero_cell = _collar_weight_at(xc, yc, zc, bcenter, is_fake_2d, bc_val_div) >= mask_thresh
+                    end
+                    r_val = zero_cell ? 0.0 : (fourPI * r_arr[i, j, k, 1] - de_arr[i, j, k, 1])
                     r_arr[i, j, k, 1] = r_val
                     if Bit.is_owner(st) && !Bit.is_refined(st) &&
                             (!active_only || Bit.is_kinetic_active(st)) &&
@@ -3199,7 +3631,10 @@ function divE_cleaning!(sim::ImplicitPICSimulation, dt::Float64 = 0.0; active_on
 
         # Shift charged particle positions instead of modifying node_E
         for sp in sim.species
-            _shift_particles_divE!(sp, grid, sim.node_grad_phi, cfg.divE_shift_mode, cfg.divE_max_shift)
+            _shift_particles_divE!(
+                sp, grid, sim.node_grad_phi, cfg.divE_shift_mode, cfg.divE_max_shift;
+                body_collar = sim.body_collar,
+            )
         end
         did_shift = true
     end
@@ -3728,6 +4163,9 @@ function _eval_cc_residual!(
                 grid, lev, cfg.n_smooth_E, cfg.coef_smooth_E
             )
         end
+        if _has_collar_sigma(sim.body_collar)
+            _add_body_collar_J_level!(sim, lev, sim.node_E_theta[lev + 1], sim.node_J_tot[lev + 1], dt)
+        end
 
         nEth = sim.node_E_theta[lev + 1]
         nCC = sim.node_curl_curl_E[lev + 1]
@@ -3805,8 +4243,8 @@ end
 function _step_implicit_pic_cc!(sim::ImplicitPICSimulation, dt::Float64)
     grid = sim.grid
     if grid.is_gpu
-        if sim.sheath_state !== nothing || sim.body_reservoir !== nothing
-            throw(ArgumentError("GPU charge-conserving Mode 2 does not yet support logical sheath or body reservoir."))
+        if sim.sheath_state !== nothing || sim.body_reservoir !== nothing || _has_active_collar(sim.body_collar)
+            throw(ArgumentError("GPU charge-conserving Mode 2 does not yet support logical sheath, body reservoir, or body collar."))
         end
         return _gpu_step_implicit_pic_cc!(sim, dt)
     end
@@ -4131,6 +4569,7 @@ function step_implicit_pic!(
                         n_pc_iter = 1, pbc = sim.part_bc, current_mf = sim.node_J_tot,
                         relativistic = cfg.relativistic, pusher = cfg.pusher,
                         defer_body_bc = defer_sheath, do_redistribute = !defer_sheath,
+                        max_subcycles = cfg.max_mode1_subcycles, wc_dt_max = cfg.subcycle_wc_dt,
                     )
                 end
                 if sim.has_inflow_injection
@@ -4236,6 +4675,7 @@ function step_implicit_pic!(
                     n_pc_iter = 1, pbc = sim.part_bc, current_mf = sim.node_J_tot,
                     relativistic = cfg.relativistic, pusher = cfg.pusher,
                     defer_body_bc = defer_sheath, do_redistribute = !defer_sheath,
+                    max_subcycles = cfg.max_mode1_subcycles, wc_dt_max = cfg.subcycle_wc_dt,
                 )
             end
             if sim.has_inflow_injection

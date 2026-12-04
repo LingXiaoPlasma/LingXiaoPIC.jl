@@ -407,6 +407,128 @@ try
         end
     end
     AMReX.parallel_barrier()
+
+    # 6. Multi-rank Implicit BodyCollar + Checkerboard Seam Consistency (x = 0 seam)
+    gcfg_col_mpi = GridConfig(
+        n_cells = (16, 8, 1),
+        prob_lo = (-1.0, -0.5, -0.0625),
+        prob_hi = (1.0, 0.5, 0.0625),
+        is_periodic = (true, true, true),
+        max_grid_size = 8,
+        use_body = false,
+        body_center = (0.0, 0.0, 0.0),
+    )
+    grid_col_mpi = PICGrid(gcfg_col_mpi)
+    bcol_loc_mpi = BodyCollarConfig(
+        r_min = 0.0, r_max = 0.35, taper_width = 0.0,
+        sigma_par = 2.0, sigma_perp = 0.0,
+        taper_theta = false, deadbeat_cap = true,
+    )
+    bcol_unif_mpi = BodyCollarConfig(
+        r_min = 0.0, r_max = 5.0, taper_width = 0.0,
+        sigma_par = 2.0, sigma_perp = 0.0,
+        taper_theta = false, deadbeat_cap = true,
+    )
+    sp_col_e = SpeciesConfig(name = "e", charge = -1.0, mass = 1.0, ppc = (1, 1, 1), density = 0.0)
+    sp_col_i = SpeciesConfig(name = "i", charge = 1.0, mass = 25.0, ppc = (1, 1, 1), density = 0.0)
+    icfg_col_mpi = ImplicitSolverConfig(
+        theta = 0.5, tol = 1.0e-12, max_iter = 60,
+        precond_type = PRECOND_BLOCK_JACOBI, ratio_div_c2c = 0.2,
+    )
+    sim_loc_mpi = ImplicitPICSimulation(
+        grid_col_mpi, [sp_col_e, sp_col_i];
+        solver_cfg = icfg_col_mpi, body_collar = bcol_loc_mpi,
+    )
+    AMReX.set_val!(sim_loc_mpi.center_B[1], 0.0)
+    AMReX.each_fab(sim_loc_mpi.center_B[1]) do _, vbx, arr
+        rx_b, ry_b, rz_b = AMReX.bounds(vbx)
+        for k in rz_b, j in ry_b, i in rx_b
+            arr[i, j, k, 1] = 1.0
+        end
+    end
+    average_center_to_node!(sim_loc_mpi.center_B[1], sim_loc_mpi.node_B[1]; is_fake_2d = true)
+    calc_mass_matrix!(sim_loc_mpi, 0.05)
+
+    mm_00_base = LingXiaoPIC.stencil_offset_to_idx(0, 0, 0, true) * 9 + 1
+    loc_seam_mm = 0.0
+    loc_out_mm = 0.0
+    loc_seam_cnt = 0
+    AMReX.each_fab(sim_loc_mpi.node_mm[1]) do mfi, vbx, marr
+        ns_arr = AMReX.iarray4(grid_col_mpi.node_status[1], mfi)
+        rx_b, ry_b, rz_b = AMReX.bounds(vbx)
+        for k in rz_b, j in ry_b, i in rx_b
+            LingXiaoPIC.Bit.is_owner(ns_arr[i, j, k, 1]) || continue
+            if i == 8 && j == 4
+                loc_seam_mm = marr[i, j, k, mm_00_base]
+                loc_seam_cnt = 1
+            elseif i == 0 && j == 0
+                loc_out_mm = marr[i, j, k, mm_00_base]
+            end
+        end
+    end
+    loc_cnt_glob = round(Int, Float64(AMReX.parallel_reduce_sum_real(Float64(loc_seam_cnt))))
+    loc_seam_mm_glob = Float64(AMReX.parallel_reduce_sum_real(loc_seam_mm))
+    loc_out_mm_glob = Float64(AMReX.parallel_reduce_sum_real(loc_out_mm))
+
+    sim_col_mpi = ImplicitPICSimulation(
+        grid_col_mpi, [sp_col_e, sp_col_i];
+        solver_cfg = icfg_col_mpi, body_collar = bcol_unif_mpi,
+    )
+    AMReX.set_val!(sim_col_mpi.center_B[1], 0.0)
+    AMReX.each_fab(sim_col_mpi.center_B[1]) do _, vbx, arr
+        rx_b, ry_b, rz_b = AMReX.bounds(vbx)
+        for k in rz_b, j in ry_b, i in rx_b
+            arr[i, j, k, 1] = 1.0
+        end
+    end
+    average_center_to_node!(sim_col_mpi.center_B[1], sim_col_mpi.node_B[1]; is_fake_2d = true)
+    AMReX.set_val!(sim_col_mpi.node_E[1], 0.0)
+    AMReX.each_fab(sim_col_mpi.node_E[1]) do _, vbx, arr
+        rx_b, ry_b, rz_b = AMReX.bounds(vbx)
+        for k in rz_b, j in ry_b, i in rx_b
+            arr[i, j, k, 1] = 1.0
+            arr[i, j, k, 2] = 1.0
+        end
+    end
+
+    dt_col = 0.05
+    step_implicit_pic!(sim_col_mpi, dt_col)
+
+    # Analytical single-mode amplification at collar node (0, 0) on the x=0 seam (no double-counting!)
+    g_expected = (1.0 - 4.0 * π * 0.5 * 2.0 * dt_col) / (1.0 + 4.0 * π * 0.5 * 2.0 * dt_col)
+    seam_mm_local = 0.0
+    seam_ex_local = 0.0
+    seam_ey_local = 0.0
+    seam_count_local = 0
+    AMReX.each_fab(sim_col_mpi.node_E[1]) do mfi, vbx, earr
+        marr = AMReX.array4(sim_col_mpi.node_mm[1], mfi)
+        ns_arr = AMReX.iarray4(grid_col_mpi.node_status[1], mfi)
+        rx_b, ry_b, rz_b = AMReX.bounds(vbx)
+        for k in rz_b, j in ry_b, i in rx_b
+            if i == 8 && j == 4 && LingXiaoPIC.Bit.is_owner(ns_arr[i, j, k, 1])
+                seam_mm_local = marr[i, j, k, mm_00_base]
+                seam_ex_local = earr[i, j, k, 1]
+                seam_ey_local = earr[i, j, k, 2]
+                seam_count_local = 1
+            end
+        end
+    end
+    seam_count_glob = round(Int, Float64(AMReX.parallel_reduce_sum_real(Float64(seam_count_local))))
+    seam_mm_glob = Float64(AMReX.parallel_reduce_sum_real(seam_mm_local))
+    seam_ex_glob = Float64(AMReX.parallel_reduce_sum_real(seam_ex_local))
+    seam_ey_glob = Float64(AMReX.parallel_reduce_sum_real(seam_ey_local))
+    if rank == 0
+        @testset "MPI ($nprocs ranks) BodyCollar Seam MM & Damping Consistency" begin
+            @test loc_cnt_glob == 1
+            @test isapprox(loc_seam_mm_glob, 2.0; atol = 1.0e-12)
+            @test isapprox(loc_out_mm_glob, 0.0; atol = 1.0e-12)
+            @test seam_count_glob == 1
+            @test isapprox(seam_mm_glob, 2.0; atol = 1.0e-12)
+            @test isapprox(seam_ex_glob, g_expected; atol = 1.0e-10)
+            @test isapprox(seam_ey_glob, 1.0; atol = 1.0e-10)
+        end
+    end
+    AMReX.parallel_barrier()
 finally
     GC.gc()
     AMReX.amrex_finalize()

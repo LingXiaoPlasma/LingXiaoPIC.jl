@@ -144,19 +144,23 @@ Base.@kwdef struct FieldBCConfig
 end
 
 @doc raw"""
-    ParticleBCConfig(; lo, hi, absorb_at_body=true, body_mode=...)
+    ParticleBCConfig(; lo, hi, absorb_at_body=true, body_mode=..., pair_couple_bc=false)
 
 Configuration for domain and internal body macro-particle boundary conditions.
 When `body_mode == BODY_PBC_REFLECT` (or `absorb_at_body == false`), particles hitting
 $r \le R_{\text{body}}$ undergo specular reflection. When `body_mode` is
 `BODY_PBC_LOGICAL_SHEATH` or `BODY_PBC_IONO_SHEATH`, sub-grid Debye logical sheath
-boundary handling is applied via [`LogicalSheathConfig`](@ref).
+boundary handling is applied via [`LogicalSheathConfig`](@ref). When `pair_couple_bc` is
+`true`, domain `PBC_INFLOW` and `PBC_OPEN` boundary injection emits charge-neutral
+co-located/pair-coupled ion+electron pairs (see [`inject_inflow_pairs!`](@ref) and
+[`inject_open_pairs!`](@ref)).
 """
 Base.@kwdef struct ParticleBCConfig
     lo::NTuple{3, ParticleBCType} = (PBC_PERIODIC, PBC_PERIODIC, PBC_PERIODIC)
     hi::NTuple{3, ParticleBCType} = (PBC_PERIODIC, PBC_PERIODIC, PBC_PERIODIC)
     absorb_at_body::Bool = true
     body_mode::BodyParticleBCType = absorb_at_body ? BODY_PBC_ABSORB : BODY_PBC_REFLECT
+    pair_couple_bc::Bool = false
 end
 
 function ParticleBCConfig(
@@ -165,7 +169,16 @@ function ParticleBCConfig(
         absorb_at_body::Bool,
     )
     mode = absorb_at_body ? BODY_PBC_ABSORB : BODY_PBC_REFLECT
-    return ParticleBCConfig(lo, hi, absorb_at_body, mode)
+    return ParticleBCConfig(lo, hi, absorb_at_body, mode, false)
+end
+
+function ParticleBCConfig(
+        lo::NTuple{3, ParticleBCType},
+        hi::NTuple{3, ParticleBCType},
+        absorb_at_body::Bool,
+        body_mode::BodyParticleBCType,
+    )
+    return ParticleBCConfig(lo, hi, absorb_at_body, body_mode, false)
 end
 
 @inline _is_sheath_body_pbc(pbc::ParticleBCConfig) =
@@ -238,6 +251,65 @@ Base.@kwdef struct BodyReservoirConfig
     cool_species::Symbol = :electrons
     cadence::Int = 1
     use_ExB_drift::Bool = true
+end
+
+@doc raw"""
+    BodyCollarConfig(; kwargs...)
+
+Configuration for an implicit tapered parallel-conductivity collar
+``\boldsymbol{\sigma}(r) = \sigma_\parallel(r)\,\hat{\mathbf{b}}\hat{\mathbf{b}}^{\mathsf{T}} + \sigma_\perp(r)(\mathbf{I} - \hat{\mathbf{b}}\hat{\mathbf{b}}^{\mathsf{T}})``
+around an internal body (`r_min <= r < r_max`) in [`ImplicitPICSimulation`](@ref).
+
+Supports:
+- Radial smooth cosine tapering across `[max(r_min, r_max - taper_width), r_max]` when `taper_width > 0`.
+- Optional spatial tapering of the implicitness parameter ``\theta(r)`` from `theta_inner`
+  (e.g., `1.0` backward Euler) at full collar weight `w = 1` to the solver's `theta` outside `r_max`.
+- Optional deadbeat Nyquist cap (`deadbeat_cap = true`), clamping
+  ``4\pi (1 - \theta_{\mathrm{eff}})\sigma \Delta t \le \text{max\_damping}`` so ``\theta < 1``
+  collars cannot produce alternating-sign ``E_\parallel`` oscillations.
+- Optional suppression of GL-ECSIM ``\nabla\cdot\mathbf{E}`` particle-shift cleaning where
+  collar weight exceeds `mask_divE_threshold` (`mask_divE = true`).
+
+All fields are strictly `isbits` (`Float64` and `Bool`) for zero-allocation CPU/GPU kernels.
+"""
+Base.@kwdef struct BodyCollarConfig
+    r_min::Float64 = 0.0
+    r_max::Float64 = 0.0
+    taper_width::Float64 = 0.0
+    sigma_par::Float64 = 0.0
+    sigma_perp::Float64 = 0.0
+    taper_theta::Bool = false
+    theta_inner::Float64 = 1.0
+    deadbeat_cap::Bool = true
+    max_damping::Float64 = 0.99
+    mask_divE::Bool = true
+    mask_divE_threshold::Float64 = 0.5
+
+    function BodyCollarConfig(
+            r_min::Real, r_max::Real, taper_width::Real,
+            sigma_par::Real, sigma_perp::Real,
+            taper_theta::Bool, theta_inner::Real,
+            deadbeat_cap::Bool, max_damping::Real,
+            mask_divE::Bool, mask_divE_threshold::Real,
+        )
+        rmin = Float64(r_min)
+        rmax = Float64(r_max)
+        tw = Float64(taper_width)
+        sp = Float64(sigma_par)
+        sperp = Float64(sigma_perp)
+        thi = Float64(theta_inner)
+        md = Float64(max_damping)
+        mth = Float64(mask_divE_threshold)
+        rmin >= 0.0 || throw(ArgumentError("BodyCollarConfig requires r_min >= 0 (got $rmin)."))
+        rmax >= rmin || throw(ArgumentError("BodyCollarConfig requires r_max >= r_min (got r_max=$rmax < r_min=$rmin)."))
+        tw >= 0.0 || throw(ArgumentError("BodyCollarConfig requires taper_width >= 0 (got $tw)."))
+        sp >= 0.0 || throw(ArgumentError("BodyCollarConfig requires sigma_par >= 0 (got $sp)."))
+        sperp >= 0.0 || throw(ArgumentError("BodyCollarConfig requires sigma_perp >= 0 (got $sperp)."))
+        (0.5 <= thi <= 1.0) || throw(ArgumentError("BodyCollarConfig requires 0.5 <= theta_inner <= 1.0 (got $thi)."))
+        (0.0 < md <= 1.0) || throw(ArgumentError("BodyCollarConfig requires 0 < max_damping <= 1.0 (got $md)."))
+        (0.0 <= mth <= 1.0) || throw(ArgumentError("BodyCollarConfig requires 0 <= mask_divE_threshold <= 1.0 (got $mth)."))
+        return new(rmin, rmax, tw, sp, sperp, taper_theta, thi, deadbeat_cap, md, mask_divE, mth)
+    end
 end
 
 """
@@ -402,14 +474,15 @@ Numerical parameters for the energy-conserving semi-implicit ($\theta = 0.5$ ECs
 `ImplicitPICSimulation` solver, including `Krylov.jl` tolerances, preconditioner choice,
 Lapenta (2023) symmetric smoothing (`smooth_E`), optional exact energy- and charge-conserving
 nonlinear mode (`charge_conserving = true` with Anderson-accelerated ECsim-preconditioned
-quasi-Newton / JFNK and adaptive orbit sub-cycling), and GL-ECSIM particle-position-adjustment
-$\nabla\cdot\mathbf{E}$ cleaning (`correct_divE = true`, Chen & Tóth 2019).
-Only `theta == 0.5` is permitted so that exact discrete energy conservation and second-order
-temporal accuracy are preserved.
+quasi-Newton / JFNK and adaptive orbit sub-cycling), GL-ECSIM particle-position-adjustment
+$\nabla\cdot\mathbf{E}$ cleaning (`correct_divE = true`, Chen & Tóth 2019), checkerboard
+stabilizer blending (`ratio_div_c2c`), and strong-field Mode 1 predictor-corrector orbit
+subcycling (`max_mode1_subcycles`).
+Mode 1 (ECSIM) allows `0.5 <= theta <= 1.0`; `charge_conserving = true` (Mode 2) requires
+`theta == 0.5` for exact discrete energy and charge conservation.
 """
 Base.@kwdef struct ImplicitSolverConfig
     theta::Float64 = 0.5
-    rho_theta::Float64 = 1.0
     tol::Float64 = 1.0e-8
     max_iter::Int = 200
     krylov_type::KrylovSolverType = SOLVER_GMRES
@@ -430,12 +503,8 @@ Base.@kwdef struct ImplicitSolverConfig
     hyp_decay::Float64 = 0.1
     use_upwind_B::Bool = false
     use_curl_upwind_B::Bool = false
-    limiter_theta_B::Float64 = 1.0
     fixed_upwind_vel::Float64 = 0.0
-    use_upwind_E::Bool = false
-    c_max_E::Float64 = 1.0
     solve_em::Bool = true
-    comoving_vel::NTuple{3, Float64} = (0.0, 0.0, 0.0)
     cfl::Float64 = 0.5
     fixed_umax::Float64 = -1.0
     smooth_E::Bool = false
@@ -450,30 +519,40 @@ Base.@kwdef struct ImplicitSolverConfig
     vacuum_density::Float64 = 0.0
     umax_cap::Float64 = 0.0
     dt_growth_max::Float64 = 0.0
+    ratio_div_c2c::Float64 = 0.0
+    max_mode1_subcycles::Int = 1
 
     function ImplicitSolverConfig(
-            theta::Real, rho_theta::Real, tol::Real, max_iter::Integer,
+            theta::Real, tol::Real, max_iter::Integer,
             krylov_type::KrylovSolverType, precond_type::PrecondType,
             charge_conserving::Bool, nl_tol::Real, nl_max_iter::Integer,
             anderson_m::Integer, subcycle_cfl::Real, subcycle_wc_dt::Real,
             use_jfnk::Bool, jfnk_eps::Real,
             correct_divE::Bool, n_divE_iter::Integer, divE_tol::Real, divE_max_iter::Integer,
             use_hyperbolic_divB_cleaning::Bool, hyp_decay::Real,
-            use_upwind_B::Bool, use_curl_upwind_B::Bool, limiter_theta_B::Real, fixed_upwind_vel::Real,
-            use_upwind_E::Bool, c_max_E::Real, solve_em::Bool, comoving_vel::NTuple{3, Real},
+            use_upwind_B::Bool, use_curl_upwind_B::Bool, fixed_upwind_vel::Real,
+            solve_em::Bool,
             cfl::Real, fixed_umax::Real,
             smooth_E::Bool, n_smooth_E::Integer, coef_smooth_E::Real,
             pusher::PusherType, relativistic::Bool, shape_order::Integer,
             divE_solver::Symbol,
             divE_shift_mode::Symbol, divE_max_shift::Real,
             vacuum_density::Real, umax_cap::Real, dt_growth_max::Real,
+            ratio_div_c2c::Real, max_mode1_subcycles::Integer,
         )
         th = Float64(theta)
-        th == 0.5 || throw(
+        (0.5 <= th <= 1.0) || throw(
             ArgumentError(
-                "ImplicitSolverConfig requires theta == 0.5 for exact discrete energy conservation (got theta = $th)."
+                "ImplicitSolverConfig requires 0.5 <= theta <= 1.0 (got theta = $th)."
             )
         )
+        if charge_conserving && th != 0.5
+            throw(
+                ArgumentError(
+                    "ImplicitSolverConfig with charge_conserving=true requires theta == 0.5 (got theta = $th)."
+                )
+            )
+        end
         so = Int(shape_order)
         (1 <= so <= 3) || throw(ArgumentError("ImplicitSolverConfig requires 1 <= shape_order <= 3 (got $so)."))
         (divE_solver === :gmres || divE_solver === :mlmg) || throw(
@@ -484,21 +563,26 @@ Base.@kwdef struct ImplicitSolverConfig
         )
         dmax = Float64(divE_max_shift)
         dmax > 0.0 || throw(ArgumentError("ImplicitSolverConfig requires divE_max_shift > 0 (got $dmax)."))
+        rdc = Float64(ratio_div_c2c)
+        (0.0 <= rdc <= 1.0) || throw(ArgumentError("ImplicitSolverConfig requires 0.0 <= ratio_div_c2c <= 1.0 (got $rdc)."))
+        ms = Int(max_mode1_subcycles)
+        ms >= 1 || throw(ArgumentError("ImplicitSolverConfig requires max_mode1_subcycles >= 1 (got $ms)."))
         return new(
-            th, Float64(rho_theta), Float64(tol), Int(max_iter),
+            th, Float64(tol), Int(max_iter),
             krylov_type, precond_type,
             charge_conserving, Float64(nl_tol), Int(nl_max_iter),
             Int(anderson_m), Float64(subcycle_cfl), Float64(subcycle_wc_dt),
             use_jfnk, Float64(jfnk_eps),
             correct_divE, Int(n_divE_iter), Float64(divE_tol), Int(divE_max_iter),
             use_hyperbolic_divB_cleaning, Float64(hyp_decay),
-            use_upwind_B, use_curl_upwind_B, Float64(limiter_theta_B), Float64(fixed_upwind_vel),
-            use_upwind_E, Float64(c_max_E), solve_em, (Float64(comoving_vel[1]), Float64(comoving_vel[2]), Float64(comoving_vel[3])),
+            use_upwind_B, use_curl_upwind_B, Float64(fixed_upwind_vel),
+            solve_em,
             Float64(cfl), Float64(fixed_umax),
             smooth_E, Int(n_smooth_E), Float64(coef_smooth_E),
             pusher, relativistic, so, divE_solver,
             divE_shift_mode, dmax,
             Float64(vacuum_density), Float64(umax_cap), Float64(dt_growth_max),
+            rdc, ms,
         )
     end
 end

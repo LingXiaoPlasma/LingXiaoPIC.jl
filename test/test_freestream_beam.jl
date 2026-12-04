@@ -117,10 +117,12 @@
                 u_bulk = (0.0, 0.0, 0.0), u_th = (0.001, 0.001, 0.001),
                 quiet_start = true
             )
-            # Verify ImplicitSolverConfig enforces theta == 0.5
-            @test_throws ArgumentError ImplicitSolverConfig(theta = 0.51)
-            @test_throws ArgumentError ImplicitSolverConfig(theta = 0.55)
+            # Verify ImplicitSolverConfig enforces 0.5 <= theta <= 1.0 (and theta == 0.5 for charge_conserving)
             @test_throws ArgumentError ImplicitSolverConfig(theta = 0.49)
+            @test_throws ArgumentError ImplicitSolverConfig(theta = 1.01)
+            @test_throws ArgumentError ImplicitSolverConfig(theta = 0.55, charge_conserving = true)
+            @test ImplicitSolverConfig(theta = 0.55).theta == 0.55
+            @test ImplicitSolverConfig(theta = 1.0).theta == 1.0
 
             # Verify exact discrete energy conservation at theta = 0.5 both unsmoothed and
             # with Lapenta (2023) symmetric energy-conserving smoothing (S * M * S)

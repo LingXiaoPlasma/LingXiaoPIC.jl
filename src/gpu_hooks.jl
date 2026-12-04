@@ -180,6 +180,18 @@ end
     return _ka_ext_missing("_gpu_inject_open_particles!")
 end
 
+@noinline function _gpu_inject_inflow_pairs!(
+        ::Any, ::Any, ::Any, ::ParticleBCConfig, ::Any, ::Float64, ::Float64, ::Any, ::Any, ::Any,
+    )::Int
+    return _ka_ext_missing("_gpu_inject_inflow_pairs!")
+end
+
+@noinline function _gpu_inject_open_pairs!(
+        ::Any, ::Any, ::Any, ::ParticleBCConfig, ::Any, ::Any, ::Float64, ::Any, ::Float64, ::Bool,
+    )::Int
+    return _ka_ext_missing("_gpu_inject_open_pairs!")
+end
+
 # ---------------------------------------------------------------------------
 # Intrinsic B0 & External Coils
 # ---------------------------------------------------------------------------
@@ -337,12 +349,19 @@ end
 @noinline function _gpu_push_particles_implicit_pc!(
         ::Any, ::Any, ::Any, ::Any, ::Float64, ::Int,
         ::ParticleBCConfig, ::Any, ::Bool, ::PusherType, ::Bool, ::Bool,
+        ::Int, ::Float64,
     )::Nothing
     return _ka_ext_missing("_gpu_push_particles_implicit_pc!")
 end
 
 @noinline function _gpu_add_curl_upwind_E!(::Any, ::Any, ::Any, ::Float64, ::Bool, ::Bool)::Nothing
     return _ka_ext_missing("_gpu_add_curl_upwind_E!")
+end
+
+@noinline function _gpu_update_E_tapered_theta!(
+        ::Any, ::Any, ::Any, ::Int, ::Float64, ::BodyCollarConfig,
+    )::Nothing
+    return _ka_ext_missing("_gpu_update_E_tapered_theta!")
 end
 
 @noinline function _gpu_calc_implicit_dt(::Any, ::Float64)::Float64

@@ -104,7 +104,7 @@ export BodyParticleBCType, BODY_PBC_ABSORB, BODY_PBC_REFLECT, BODY_PBC_LOGICAL_S
 export PrecondType, PRECOND_NONE, PRECOND_DIAG, PRECOND_BLOCK_JACOBI, PRECOND_DILU, PRECOND_MBILU, PRECOND_BILU
 export KrylovSolverType, SOLVER_GMRES, SOLVER_BICGSTAB
 export PusherType, PUSHER_BORIS, PUSHER_VAY, PUSHER_HIGUERA_CARY
-export FieldBCConfig, ParticleBCConfig, LogicalSheathConfig, BodyReservoirConfig, AbsorbLayerConfig, CPMLConfig, CPMLState
+export FieldBCConfig, ParticleBCConfig, LogicalSheathConfig, BodyReservoirConfig, BodyCollarConfig, AbsorbLayerConfig, CPMLConfig, CPMLState
 export BodySheathState, apply_body_logical_sheath!, apply_body_reservoir!
 export InflowSpeciesState, InflowBCConfig
 export RegionalDissipation, GridConfig, SpeciesConfig, HybridSolverConfig, ImplicitSolverConfig, SplitMergeConfig
@@ -116,7 +116,7 @@ export DiscontinuityType, DISC_TD, DISC_RD, DISC_GENERAL
 export DiscontinuitySpeciesState, DiscontinuityBC, phase_distance, alpha_at
 export eval_disc_B, eval_disc_u_bulk, eval_disc_E, eval_disc_species
 export apply_absorbing_layer!, apply_silver_muller_bc!, apply_cpml_curl_E!, apply_cpml_curl_B!, drifting_maxwellian_inward_flux, sample_drifting_maxwellian_flux
-export inject_inflow_particles!, inject_open_particles!
+export inject_inflow_particles!, inject_open_particles!, inject_inflow_pairs!, inject_open_pairs!
 
 export AbstractGeoShape, BoxShape, SphereShape, ShellShape, ParaboloidShape, contains_point
 export find_node_interpolation_cic, bspline_weights_1d
@@ -257,6 +257,8 @@ export compute_power_spectrum_1d, compute_dispersion_wk
         _ = ParticleBCConfig(; body_mode = BODY_PBC_LOGICAL_SHEATH)
         _ = LogicalSheathConfig(; n_theta = 4, n_phi = 8)
         _ = BodyReservoirConfig(; r_min = 1.5, r_max = 2.0, n_floor = 1.0)
+        bcol_wl = BodyCollarConfig(; r_min = 1.0, r_max = 1.5, taper_width = 0.25, sigma_par = 10.0)
+        _ = _collar_tensor_at(0.0, 0.0, 1.0, 1.1, 0.0, 0.0, (0.0, 0.0, 0.0), true, 0.5, 0.1, bcol_wl)
         _ = _ray_sphere_hit_back(1.2, 0.0, 0.0, 0.8, 0.0, 0.0, (0.0, 0.0, 0.0), 1.0, true)
         _ = _normal_barrier_energy(-0.2, 0.0, 0.0, 1.0, 0.0, 0.0, 25.0, false)
         _ = _normal_barrier_energy(-0.2, 0.0, 0.0, 1.0, 0.0, 0.0, 25.0, true)

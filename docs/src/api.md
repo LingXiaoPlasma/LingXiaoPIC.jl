@@ -20,6 +20,7 @@ FieldBCConfig
 ParticleBCConfig
 LogicalSheathConfig
 BodyReservoirConfig
+BodyCollarConfig
 AbsorbLayerConfig
 InflowSpeciesState
 InflowBCConfig
@@ -96,6 +97,8 @@ drifting_maxwellian_inward_flux
 sample_drifting_maxwellian_flux
 inject_inflow_particles!
 inject_open_particles!
+inject_inflow_pairs!
+inject_open_pairs!
 WaveComponent
 eval_wave_component
 WaveWindow
