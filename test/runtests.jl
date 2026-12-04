@@ -34,6 +34,7 @@ const TEST_SUITES = [
     ("bc", "test_bc.jl", ["bc", "bc_reflecting", "bc_absorb", "bc_outflow", "bc_inflow", "bc_wave"]),
     ("discontinuity", "test_discontinuity.jl", ["discontinuity", "bc_discontinuity", "td", "rd", "hfa"]),
     ("body", "test_body.jl", ["body", "body_rarefaction"]),
+    ("body_tier1", "test_body_tier1.jl", ["body_tier1", "sheath", "reservoir"]),
     ("amr_splitmerge", "test_amr_splitmerge.jl", ["amr", "constantppv", "amr_equilibrium", "wave_amr_3d", "splitmerge"]),
     ("particle_tracker", "test_particle_tracker.jl", ["tracker", "particle_tracker", "boris"]),
     ("units", "test_units.jl", ["units", "unitful", "normalization"]),

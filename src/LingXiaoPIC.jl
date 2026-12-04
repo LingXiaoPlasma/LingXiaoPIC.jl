@@ -73,6 +73,7 @@ include("wave_bc.jl")
 include("discontinuity_bc.jl")
 include("bc.jl")
 include("particles.jl")
+include("body_boundary.jl")
 include("hybrid_solver.jl")
 include("implicit_solver.jl")
 include("explicit_solver.jl")
@@ -99,10 +100,12 @@ export Bit
 export FieldBCType, BC_PERIODIC, BC_FIXED, BC_INFLOW, BC_OUTFLOW, BC_CONDUCTING, BC_WAVE, BC_ABSORB, BC_VACUUM, BC_SILVER_MULLER
 export ParticleBCType, PBC_PERIODIC, PBC_ABSORB, PBC_REFLECT, PBC_OPEN, PBC_INFLOW, PBC_OUTFLOW
 export BodyFieldBCType, BODY_NONE, BODY_INSULATING, BODY_LINETIED, BODY_CONDUCTING, BODY_IONOSPHERE
+export BodyParticleBCType, BODY_PBC_ABSORB, BODY_PBC_REFLECT, BODY_PBC_LOGICAL_SHEATH, BODY_PBC_IONO_SHEATH
 export PrecondType, PRECOND_NONE, PRECOND_DIAG, PRECOND_BLOCK_JACOBI, PRECOND_DILU, PRECOND_MBILU, PRECOND_BILU
 export KrylovSolverType, SOLVER_GMRES, SOLVER_BICGSTAB
 export PusherType, PUSHER_BORIS, PUSHER_VAY, PUSHER_HIGUERA_CARY
-export FieldBCConfig, ParticleBCConfig, AbsorbLayerConfig, CPMLConfig, CPMLState
+export FieldBCConfig, ParticleBCConfig, LogicalSheathConfig, BodyReservoirConfig, AbsorbLayerConfig, CPMLConfig, CPMLState
+export BodySheathState, apply_body_logical_sheath!, apply_body_reservoir!
 export InflowSpeciesState, InflowBCConfig
 export RegionalDissipation, GridConfig, SpeciesConfig, HybridSolverConfig, ImplicitSolverConfig, SplitMergeConfig
 export WaveProfileType, WAVE_MONO, WAVE_PACKET, WAVE_SPECTRAL, WAVE_CUSTOM
@@ -251,6 +254,13 @@ export compute_power_spectrum_1d, compute_dispersion_wk
         _ = eval_disc_B(dbc, (0.05, 0.0, 0.0), 0.5)
         _ = eval_disc_E(dbc, (0.05, 0.0, 0.0), 0.5)
         _ = eval_disc_species(dbc, 1, (0.05, 0.0, 0.0), 0.5)
+        _ = ParticleBCConfig(; body_mode = BODY_PBC_LOGICAL_SHEATH)
+        _ = LogicalSheathConfig(; n_theta = 4, n_phi = 8)
+        _ = BodyReservoirConfig(; r_min = 1.5, r_max = 2.0, n_floor = 1.0)
+        _ = _ray_sphere_hit_back(1.2, 0.0, 0.0, 0.8, 0.0, 0.0, (0.0, 0.0, 0.0), 1.0, true)
+        _ = _normal_barrier_energy(-0.2, 0.0, 0.0, 1.0, 0.0, 0.0, 25.0, false)
+        _ = _normal_barrier_energy(-0.2, 0.0, 0.0, 1.0, 0.0, 0.0, 25.0, true)
+        _ = _reservoir_taper(1.8, 1.5, 2.0, 0.4)
 
         precompile(PICGrid, (GridConfig,))
         precompile(HybridSimulation, (PICGrid, Vector{SpeciesConfig}))

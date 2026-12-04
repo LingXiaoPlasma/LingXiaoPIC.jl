@@ -714,7 +714,7 @@ end
         @Const(body_radius::FT), @Const(brad2::FT),
         @Const(pbc::LP.ParticleBCConfig), @Const(trial_only::Bool),
         @Const(relativistic::Bool), @Const(pusher::LP.PusherType),
-        shape_val::Val{Order},
+        shape_val::Val{Order}, @Const(defer_body_bc::Bool),
     ) where {FT <: AbstractFloat, Order}
     p = @index(Global, Linear)
     @inbounds if p <= np
@@ -817,10 +817,10 @@ end
                     end
 
                     absorbed = false
-                    if use_body
+                    if use_body && !(defer_body_bc && !is_neutral)
                         absorbed, xb, yb, zb, ub, vb, wb = LP._apply_particle_body_bc(
                             x_new, y_new, z_new, unp1, vnp1, wnp1,
-                            bcenter, body_radius, brad2, pbc.absorb_at_body, is_fake_2d,
+                            bcenter, body_radius, brad2, LP._body_pbc_absorbs(pbc), is_fake_2d,
                         )
                         if absorbed
                             soa.idcpu[p] = AMReX.make_invalid_idcpu(id)
@@ -854,6 +854,7 @@ function LP._gpu_push_particles_impl!(
         dt::Float64, dt_next::Float64, push_stage::Int,
         pbc::LP.ParticleBCConfig, current_mf,
         trial_only::Bool, relativistic::Bool, pusher::LP.PusherType, shape_val::Val{Order},
+        defer_body_bc::Bool, do_redistribute::Bool,
     )::Nothing where {Order}
     nlev = LP.n_levels(grid)
     qdto2mc = sp.qom * 0.5 * dt
@@ -900,7 +901,7 @@ function LP._gpu_push_particles_impl!(
                     _FT(dt), _FT(dt_loc), _FT(inv_dt), _FT(qdto2mc), _FT(q_factor),
                     push_stage, is_neutral, is_fake_2d, is_per,
                     use_body, _FT.(bcenter), _FT(body_radius), _FT(brad2), pbc, trial_only,
-                    relativistic, pusher, shape_val;
+                    relativistic, pusher, shape_val, defer_body_bc;
                     ndrange = np,
                 )
             end
@@ -913,7 +914,7 @@ function LP._gpu_push_particles_impl!(
             end
         end
 
-        if !trial_only
+        if !trial_only && do_redistribute
             AMReX.redistribute!(sp.pc)
         end
     end

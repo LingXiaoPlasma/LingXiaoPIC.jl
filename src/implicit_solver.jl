@@ -169,6 +169,8 @@ mutable struct ImplicitPICSimulation <: AbstractTimedObject
     const has_open_injection::Bool
     const has_dirichlet_E_bc::Bool
     const bc_rng::MersenneTwister
+    const sheath_state::Union{Nothing, BodySheathState}
+    const body_reservoir::Union{Nothing, BodyReservoirConfig}
     const timer::TimerOutput
 end
 
@@ -206,6 +208,8 @@ function ImplicitPICSimulation(
         disc_bc = nothing,
         wave_bc::Union{Nothing, WaveBoundaryManager} = nothing,
         bc_rng::Union{Nothing, AbstractRNG} = nothing,
+        sheath_cfg::Union{Nothing, LogicalSheathConfig} = nothing,
+        body_reservoir::Union{Nothing, BodyReservoirConfig} = nothing,
     )
     solver_cfg.shape_order == 1 || throw(
         ArgumentError("ImplicitPICSimulation ECsim mass matrix currently supports shape_order == 1 (CIC); got $(solver_cfg.shape_order)")
@@ -280,6 +284,8 @@ function ImplicitPICSimulation(
         0, 0.0, 0, 0.0, 0.0, 0,
         ionosphere,
         inflow_cfg, disc_resolved, wave_bc, has_inflow_inj, has_open_inj, has_dir_e, rng_main,
+        _is_sheath_body_pbc(part_bc) ? BodySheathState(something(sheath_cfg, LogicalSheathConfig()), grid) : nothing,
+        body_reservoir,
         TimerOutput("LingXiaoPIC Implicit-PIC")
     )
 end
@@ -2021,7 +2027,8 @@ time-centered position `x_bar = x^n + 0.5 * v_bar * dt` and velocity `v^{n+1}` i
         dt::Float64, inv_dt::Float64, qdto2mc::Float64, q_factor::Float64,
         n_pc_iter::Int, is_neutral::Bool, is_fake_2d::Bool, is_per::NTuple{3, Bool},
         use_body::Bool, bcenter::NTuple{3, Float64}, body_radius::Float64, brad2::Float64,
-        pbc::ParticleBCConfig, relativistic::Bool, pusher::PusherType
+        pbc::ParticleBCConfig, relativistic::Bool, pusher::PusherType,
+        defer_body_bc::Bool = false
     )
     @inbounds for p in 1:np
         if !AMReX.is_valid_idcpu(idv[p])
@@ -2136,10 +2143,10 @@ time-centered position `x_bar = x^n + 0.5 * v_bar * dt` and velocity `v^{n+1}` i
             pzv[p] = z_new
         end
 
-        if use_body
+        if use_body && !(defer_body_bc && !is_neutral)
             absorbed_b, xb, yb, zb, ub, vb, wb = _apply_particle_body_bc(
                 x_new, y_new, z_new, unp1, vnp1, wnp1,
-                bcenter, body_radius, brad2, pbc.absorb_at_body, is_fake_2d,
+                bcenter, body_radius, brad2, _body_pbc_absorbs(pbc), is_fake_2d,
             )
             if absorbed_b
                 idv[p] = AMReX.make_invalid_idcpu(idv[p])
@@ -2168,10 +2175,12 @@ function push_particles_implicit_pc!(
         node_E_theta::AbstractVector{<:AMReX.JlMultiFab}, node_B::AbstractVector{<:AMReX.JlMultiFab},
         dt::Float64; n_pc_iter::Int = 1, pbc::ParticleBCConfig = ParticleBCConfig(),
         current_mf::Union{Nothing, AbstractVector{<:AMReX.JlMultiFab}} = nothing,
-        relativistic::Bool = false, pusher::PusherType = PUSHER_BORIS
+        relativistic::Bool = false, pusher::PusherType = PUSHER_BORIS,
+        defer_body_bc::Bool = false, do_redistribute::Bool = true
     )
     grid.is_gpu && return _gpu_push_particles_implicit_pc!(
         sp, grid, node_E_theta, node_B, dt, n_pc_iter, pbc, current_mf, relativistic, pusher,
+        defer_body_bc, do_redistribute,
     )
     nlev = n_levels(grid)
     qdto2mc = sp.qom * 0.5 * dt
@@ -2213,7 +2222,7 @@ function push_particles_implicit_pc!(
                     plo, phi, dx, inv_dx, inv_vol,
                     dt, inv_dt, qdto2mc, q_factor,
                     n_pc_iter, is_neutral, is_fake_2d, is_per,
-                    use_body, bcenter, body_radius, brad2, pbc, relativistic, pusher
+                    use_body, bcenter, body_radius, brad2, pbc, relativistic, pusher, defer_body_bc
                 )
             end
         else
@@ -2249,7 +2258,7 @@ function push_particles_implicit_pc!(
                             plo, phi, dx, inv_dx, inv_vol,
                             dt, inv_dt, qdto2mc, q_factor,
                             n_pc_iter, is_neutral, is_fake_2d, is_per,
-                            use_body, bcenter, body_radius, brad2, pbc, relativistic, pusher
+                            use_body, bcenter, body_radius, brad2, pbc, relativistic, pusher, defer_body_bc
                         )
                     end
                 else
@@ -2261,7 +2270,7 @@ function push_particles_implicit_pc!(
                             plo, phi, dx, inv_dx, inv_vol,
                             dt, inv_dt, qdto2mc, q_factor,
                             n_pc_iter, is_neutral, is_fake_2d, is_per,
-                            use_body, bcenter, body_radius, brad2, pbc, relativistic, pusher
+                            use_body, bcenter, body_radius, brad2, pbc, relativistic, pusher, defer_body_bc
                         )
                     end
                 end
@@ -2269,7 +2278,9 @@ function push_particles_implicit_pc!(
         end
     end
 
-    AMReX.redistribute!(sp.pc)
+    if do_redistribute
+        AMReX.redistribute!(sp.pc)
+    end
     return nothing
 end
 
@@ -3224,6 +3235,8 @@ function _push_particles_esirkepov_subcycled!(
         dt::Float64;
         commit::Bool = false,
         pbc::ParticleBCConfig = ParticleBCConfig(),
+        defer_body_bc::Bool = false,
+        do_redistribute::Bool = true,
         cfl_max::Float64 = 0.5,
         wc_dt_max::Float64 = 0.25,
         picard_tol::Float64 = 1.0e-13,
@@ -3236,8 +3249,9 @@ function _push_particles_esirkepov_subcycled!(
     nlev = n_levels(grid)
     is_fake_2d = grid.is_fake_2d
     qom = sp.qom
+    is_neutral = sp.config.is_neutral
     # `qp` already stores signed `sp.charge * n * vol / npcel`.
-    q_factor = sp.config.is_neutral ? 0.0 : 1.0
+    q_factor = is_neutral ? 0.0 : 1.0
     is_per = grid.config.is_periodic
     use_body = grid.config.use_body
     bcenter = grid.config.body_center
@@ -3504,10 +3518,11 @@ function _push_particles_esirkepov_subcycled!(
                     t_rem -= dt_try
                     sub_count += 1
 
-                    if use_body
+                    if use_body && !(commit && defer_body_bc && !is_neutral)
+                        abs_flag = (!commit && defer_body_bc && !is_neutral) ? (sp.charge > 0.0) : _body_pbc_absorbs(pbc)
                         abs_b, xb, yb, zb, ub, vb, wb = _apply_particle_body_bc(
                             x_cur, y_cur, z_cur, u_cur, v_cur, w_cur,
-                            bcenter, body_radius, brad2, pbc.absorb_at_body, is_fake_2d,
+                            bcenter, body_radius, brad2, abs_flag, is_fake_2d,
                         )
                         if abs_b
                             was_absorbed = true
@@ -3561,7 +3576,7 @@ function _push_particles_esirkepov_subcycled!(
         end
     end
 
-    if commit
+    if commit && do_redistribute
         AMReX.redistribute!(sp.pc)
     end
     return nothing
@@ -3675,11 +3690,13 @@ function _eval_cc_residual!(
         E_push = sim.node_smooth_E
     end
 
+    defer_sheath = sim.sheath_state !== nothing && grid.config.use_body && _is_sheath_body_pbc(sim.part_bc)
     sim.lev_has_p_ref[] = true
     for sp in sim.species
         _push_particles_esirkepov_subcycled!(
             sp, grid, E_push, sim.node_B_half, sim.node_J_tot, dt;
             commit = commit, pbc = sim.part_bc,
+            defer_body_bc = defer_sheath, do_redistribute = !defer_sheath,
             cfl_max = cfg.subcycle_cfl, wc_dt_max = cfg.subcycle_wc_dt,
             picard_tol = picard_tol,
             relativistic = cfg.relativistic, pusher = cfg.pusher,
@@ -3787,7 +3804,12 @@ end
 
 function _step_implicit_pic_cc!(sim::ImplicitPICSimulation, dt::Float64)
     grid = sim.grid
-    grid.is_gpu && return _gpu_step_implicit_pic_cc!(sim, dt)
+    if grid.is_gpu
+        if sim.sheath_state !== nothing || sim.body_reservoir !== nothing
+            throw(ArgumentError("GPU charge-conserving Mode 2 does not yet support logical sheath or body reservoir."))
+        end
+        return _gpu_step_implicit_pic_cc!(sim, dt)
+    end
     cfg = sim.solver_cfg
     nlev = n_levels(grid)
     th_dt = 0.5 * dt
@@ -4022,6 +4044,14 @@ function _step_implicit_pic_cc!(sim::ImplicitPICSimulation, dt::Float64)
 
     # 3. Commit particle positions/velocities using converged E^{n+1/2} and B^{n+1/2}
     _eval_cc_residual!(res, x_best, sim, b_field, dt; commit = true, picard_tol = 1.0e-13)
+    if sim.sheath_state !== nothing && grid.config.use_body && _is_sheath_body_pbc(sim.part_bc)
+        apply_body_logical_sheath!(
+            sim.sheath_state, sim.species, grid, dt;
+            current_mf = sim.node_J_tot, center_B = sim.center_B,
+            pbc = sim.part_bc, relativistic = cfg.relativistic,
+            sum_current_boundary = true, rng = sim.bc_rng,
+        )
+    end
     if sim.has_inflow_injection
         _inject_sim_inflow_particles!(sim, dt, sim.time + th_dt)
     end
@@ -4041,6 +4071,14 @@ function _step_implicit_pic_cc!(sim::ImplicitPICSimulation, dt::Float64)
             grid, sim.center_B, sim.node_B, sim.node_E, sim.field_bc;
             time = sim.time + dt, disc_bc = sim.disc_bc, wave_bc = sim.wave_bc, b0 = sim.b0,
             ionosphere = sim.ionosphere,
+        )
+    end
+
+    if sim.body_reservoir !== nothing && (sim.step + 1) % max(1, sim.body_reservoir.cadence) == 0
+        dt_res = max(1, sim.body_reservoir.cadence) * dt
+        apply_body_reservoir!(
+            sim.body_reservoir, sim.species, grid, dt_res;
+            node_E = sim.node_E, node_B = lorentz_node_B(sim), rng = sim.bc_rng,
         )
     end
 
@@ -4079,6 +4117,8 @@ function step_implicit_pic!(
             update_ionosphere!(sim.ionosphere, sim)
         end
 
+        defer_sheath = sim.sheath_state !== nothing && grid.config.use_body && _is_sheath_body_pbc(sim.part_bc)
+
         if !cfg.solve_em
             # Frozen electromagnetic fields: push particles directly in (node_E, node_B)
             for lev in 0:(n_levels(grid) - 1)
@@ -4090,6 +4130,7 @@ function step_implicit_pic!(
                         sp, grid, sim.node_E, lorentz_node_B(sim), dt;
                         n_pc_iter = 1, pbc = sim.part_bc, current_mf = sim.node_J_tot,
                         relativistic = cfg.relativistic, pusher = cfg.pusher,
+                        defer_body_bc = defer_sheath, do_redistribute = !defer_sheath,
                     )
                 end
                 if sim.has_inflow_injection
@@ -4101,6 +4142,14 @@ function step_implicit_pic!(
                         vacuum_density = max(1.0e-12, sim.solver_cfg.vacuum_density),
                     )
                 end
+                if defer_sheath
+                    apply_body_logical_sheath!(
+                        sim.sheath_state, sim.species, grid, dt;
+                        current_mf = sim.node_J_tot, center_B = sim.center_B,
+                        pbc = sim.part_bc, relativistic = cfg.relativistic,
+                        sum_current_boundary = false, rng = sim.bc_rng,
+                    )
+                end
             end
             for lev in 0:(n_levels(grid) - 1)
                 geom = geometry(grid, lev)
@@ -4108,6 +4157,13 @@ function step_implicit_pic!(
                 AMReX.sum_boundary!(sim.node_J_tot[lev + 1], geom)
                 AMReX.fill_boundary!(sim.node_J_tot[lev + 1], geom)
                 apply_fake2d_k_clamp!(sim.node_J_tot[lev + 1], grid.is_fake_2d)
+            end
+            if sim.body_reservoir !== nothing && (sim.step + 1) % max(1, sim.body_reservoir.cadence) == 0
+                dt_res = max(1, sim.body_reservoir.cadence) * dt
+                apply_body_reservoir!(
+                    sim.body_reservoir, sim.species, grid, dt_res;
+                    node_E = sim.node_E, node_B = lorentz_node_B(sim), rng = sim.bc_rng,
+                )
             end
             sum_implicit_species_moments!(sim)
             sim.time += dt
@@ -4179,6 +4235,7 @@ function step_implicit_pic!(
                     sp, grid, E_push, lorentz_node_B(sim), dt;
                     n_pc_iter = 1, pbc = sim.part_bc, current_mf = sim.node_J_tot,
                     relativistic = cfg.relativistic, pusher = cfg.pusher,
+                    defer_body_bc = defer_sheath, do_redistribute = !defer_sheath,
                 )
             end
             if sim.has_inflow_injection
@@ -4188,6 +4245,14 @@ function step_implicit_pic!(
                 _inject_sim_open_particles!(
                     sim, dt;
                     vacuum_density = max(1.0e-12, sim.solver_cfg.vacuum_density),
+                )
+            end
+            if defer_sheath
+                apply_body_logical_sheath!(
+                    sim.sheath_state, sim.species, grid, dt;
+                    current_mf = sim.node_J_tot, center_B = sim.center_B,
+                    pbc = sim.part_bc, relativistic = cfg.relativistic,
+                    sum_current_boundary = false, rng = sim.bc_rng,
                 )
             end
         end
@@ -4219,6 +4284,14 @@ function step_implicit_pic!(
                 grid, sim.center_B, sim.node_B, sim.node_E, sim.field_bc;
                 time = sim.time + dt, disc_bc = sim.disc_bc, wave_bc = sim.wave_bc, b0 = sim.b0,
                 ionosphere = sim.ionosphere,
+            )
+        end
+
+        if sim.body_reservoir !== nothing && (sim.step + 1) % max(1, sim.body_reservoir.cadence) == 0
+            dt_res = max(1, sim.body_reservoir.cadence) * dt
+            apply_body_reservoir!(
+                sim.body_reservoir, sim.species, grid, dt_res;
+                node_E = sim.node_E, node_B = lorentz_node_B(sim), rng = sim.bc_rng,
             )
         end
 

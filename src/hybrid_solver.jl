@@ -66,6 +66,7 @@ mutable struct HybridSimulation <: AbstractTimedObject
     const has_open_injection::Bool
     const bc_rng::MersenneTwister
     const bc_rng_backup::MersenneTwister
+    const body_reservoir::Union{Nothing, BodyReservoirConfig}
     const timer::TimerOutput
 end
 
@@ -136,6 +137,10 @@ function HybridSimulation(
         disc_bc = nothing,
         wave_bc::Union{Nothing, WaveBoundaryManager} = nothing,
         bc_rng::Union{Nothing, AbstractRNG} = nothing,
+        body_reservoir::Union{Nothing, BodyReservoirConfig} = nothing,
+    )
+    _is_sheath_body_pbc(part_bc) && throw(
+        ArgumentError("HybridSimulation uses fluid massless electrons and does not support kinetic electron logical sheath body BCs.")
     )
     (1 <= solver_cfg.shape_order <= 3) || throw(
         ArgumentError("HybridSolverConfig: shape_order must be 1, 2, or 3 (got $(solver_cfg.shape_order))")
@@ -208,6 +213,7 @@ function HybridSimulation(
         zeros(Float64, nspec), 0.0, 0.0, 0,
         ionosphere,
         inflow_cfg, disc_resolved, wave_bc, has_inflow_inj, has_open_inj, rng_main, rng_bak,
+        body_reservoir,
         TimerOutput("LingXiaoPIC Hybrid-PIC")
     )
 end
@@ -1090,6 +1096,13 @@ function step_hybrid!(
             end
 
             # 2. Save J^{n-1/2} moments to prev and deposit fresh J^{n+1/2} moments at x^{n+1}
+            if sim.body_reservoir !== nothing && (sim.step + 1) % max(1, sim.body_reservoir.cadence) == 0
+                dt_res = max(1, sim.body_reservoir.cadence) * dt
+                apply_body_reservoir!(
+                    sim.body_reservoir, sim.species, grid, dt_res;
+                    node_E = sim.node_E, node_B = lorentz_node_B(sim), rng = sim.bc_rng,
+                )
+            end
             @timeit sim.timer "sum_all_species_moments!" begin
                 save_current_moments_to_prev!(sim)
                 sum_all_species_moments!(sim)
@@ -1201,6 +1214,13 @@ function step_hybrid!(
                 if inflow_inject_cb !== nothing
                     inflow_inject_cb(sim, dt, t_mid)
                 end
+            end
+            if sim.body_reservoir !== nothing && (sim.step + 1) % max(1, sim.body_reservoir.cadence) == 0
+                dt_res = max(1, sim.body_reservoir.cadence) * dt
+                apply_body_reservoir!(
+                    sim.body_reservoir, sim.species, grid, dt_res;
+                    node_E = sim.node_E, node_B = lorentz_node_B(sim), rng = sim.bc_rng,
+                )
             end
             @timeit sim.timer "sum_all_species_moments!" begin
                 sum_all_species_moments!(sim)

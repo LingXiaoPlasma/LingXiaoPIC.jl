@@ -1294,7 +1294,7 @@ end
         push_stage::Int, is_neutral::Bool, is_fake_2d::Bool, is_per::NTuple{3, Bool},
         use_body::Bool, bcenter::NTuple{3, Float64}, body_radius::Float64, brad2::Float64,
         pbc::ParticleBCConfig, trial_only::Bool, relativistic::Bool,
-        pusher::PusherType, shape_val::Val{Order}
+        pusher::PusherType, shape_val::Val{Order}, defer_body_bc::Bool = false
     ) where {Order}
     @inbounds for p in 1:np
         if !AMReX.is_valid_idcpu(idv[p])
@@ -1398,10 +1398,10 @@ end
             pzv[p] = z_new
         end
 
-        if use_body
+        if use_body && !(defer_body_bc && !is_neutral)
             absorbed_b, xb, yb, zb, ub, vb, wb = _apply_particle_body_bc(
                 x_new, y_new, z_new, unp1, vnp1, wnp1,
-                bcenter, body_radius, brad2, pbc.absorb_at_body, is_fake_2d,
+                bcenter, body_radius, brad2, _body_pbc_absorbs(pbc), is_fake_2d,
             )
             if absorbed_b
                 idv[p] = AMReX.make_invalid_idcpu(idv[p])
@@ -1431,11 +1431,12 @@ function _push_particles_impl!(
         dt::Float64, dt_next::Float64, push_stage::Int,
         pbc::ParticleBCConfig,
         current_mf::Union{Nothing, AbstractVector{<:AMReX.JlMultiFab}},
-        trial_only::Bool, relativistic::Bool, pusher::PusherType, shape_val::Val{Order}
+        trial_only::Bool, relativistic::Bool, pusher::PusherType, shape_val::Val{Order},
+        defer_body_bc::Bool = false, do_redistribute::Bool = true
     ) where {Order}
     grid.is_gpu && return _gpu_push_particles_impl!(
         sp, grid, node_E, node_B, dt, dt_next, push_stage, pbc,
-        current_mf, trial_only, relativistic, pusher, shape_val,
+        current_mf, trial_only, relativistic, pusher, shape_val, defer_body_bc, do_redistribute,
     )
     nlev = n_levels(grid)
     qdto2mc = sp.qom * 0.5 * dt
@@ -1483,7 +1484,7 @@ function _push_particles_impl!(
                     dt, dt_loc, inv_dt, qdto2mc, q_factor,
                     push_stage, is_neutral, is_fake_2d, is_per,
                     use_body, bcenter, body_radius, brad2, pbc, trial_only,
-                    relativistic, pusher, shape_val
+                    relativistic, pusher, shape_val, defer_body_bc
                 )
             end
         else
@@ -1519,7 +1520,7 @@ function _push_particles_impl!(
                         dt, dt_loc, inv_dt, qdto2mc, q_factor,
                         push_stage, is_neutral, is_fake_2d, is_per,
                         use_body, bcenter, body_radius, brad2, pbc, trial_only,
-                        relativistic, pusher, shape_val
+                        relativistic, pusher, shape_val, defer_body_bc
                     )
                 end
             else
@@ -1532,7 +1533,7 @@ function _push_particles_impl!(
                         dt, dt_loc, inv_dt, qdto2mc, q_factor,
                         push_stage, is_neutral, is_fake_2d, is_per,
                         use_body, bcenter, body_radius, brad2, pbc, trial_only,
-                        relativistic, pusher, shape_val
+                        relativistic, pusher, shape_val, defer_body_bc
                     )
                 end
             end
@@ -1546,7 +1547,7 @@ function _push_particles_impl!(
         end
     end
 
-    if !trial_only
+    if !trial_only && do_redistribute
         AMReX.redistribute!(sp.pc)
     end
     return nothing
@@ -1559,22 +1560,26 @@ function push_particles!(
         pbc::ParticleBCConfig = ParticleBCConfig(),
         current_mf::Union{Nothing, AbstractVector{<:AMReX.JlMultiFab}} = nothing,
         trial_only::Bool = false, relativistic::Bool = false,
-        pusher::PusherType = PUSHER_BORIS, shape_order::Int = 1
+        pusher::PusherType = PUSHER_BORIS, shape_order::Int = 1,
+        defer_body_bc::Bool = false, do_redistribute::Bool = true
     )
     if shape_order == 1
         return _push_particles_impl!(
             sp, grid, node_E, node_B, dt, dt_next, push_stage, pbc,
-            current_mf, trial_only, relativistic, pusher, Val(1)
+            current_mf, trial_only, relativistic, pusher, Val(1),
+            defer_body_bc, do_redistribute
         )
     elseif shape_order == 2
         return _push_particles_impl!(
             sp, grid, node_E, node_B, dt, dt_next, push_stage, pbc,
-            current_mf, trial_only, relativistic, pusher, Val(2)
+            current_mf, trial_only, relativistic, pusher, Val(2),
+            defer_body_bc, do_redistribute
         )
     elseif shape_order == 3
         return _push_particles_impl!(
             sp, grid, node_E, node_B, dt, dt_next, push_stage, pbc,
-            current_mf, trial_only, relativistic, pusher, Val(3)
+            current_mf, trial_only, relativistic, pusher, Val(3),
+            defer_body_bc, do_redistribute
         )
     else
         throw(ArgumentError("push_particles!: shape_order must be 1, 2, or 3 (got $shape_order)"))

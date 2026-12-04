@@ -1293,6 +1293,7 @@ end
         @Const(ncells::Int), @Const(plo::NTuple{3, Float64}), @Const(dx::NTuple{3, Float64}),
         @Const(center::NTuple{3, Float64}), @Const(vth::Float64), @Const(q_coef::Float64),
         @Const(em_ppc::Int), @Const(is_fake_2d::Bool),
+        @Const(v_mode::Int), @Const(v_out::Float64),
         @Const(lev::Int), @Const(s::Int), @Const(step::Int),
     )
     cid = @index(Global, Linear)
@@ -1317,12 +1318,17 @@ end
                 end
                 rx_c = xp - center[1]; ry_c = yp - center[2]
                 rz_c = is_fake_2d ? 0.0 : (zp - center[3])
+                rmag = sqrt(rx_c * rx_c + ry_c * ry_c + rz_c * rz_c)
+                inv_rm = rmag > 1.0e-30 ? (1.0 / rmag) : 0.0
                 g1, g2, rng_s = _sm64_randn2(rng_s)
                 g3, _, rng_s = _sm64_randn2(rng_s)
                 vx = vth * g1; vy = vth * g2; vz = vth * g3
-                if vx * rx_c + vy * ry_c + vz * rz_c < 0.0
+                if v_mode == 0 && (vx * rx_c + vy * ry_c + vz * rz_c < 0.0)
                     vx = -vx; vy = -vy; vz = -vz
                 end
+                vx += v_out * rx_c * inv_rm
+                vy += v_out * ry_c * inv_rm
+                vz += v_out * rz_c * inv_rm
                 slot = Int(Atomix.@atomic d_count[1] += Int32(1))
                 buf.px[slot] = xp; buf.py[slot] = yp; buf.pz[slot] = zp
                 buf.qp[slot] = q
@@ -1336,6 +1342,7 @@ end
         @Const(i_buf::_MccSpawnGpuBuf), @Const(n_ions::Int),
         e_buf::_MccSpawnGpuBuf, @Const(center::NTuple{3, Float64}),
         @Const(vte::Float64), @Const(neg_efrac::Float64), @Const(is_fake_2d::Bool),
+        @Const(v_mode::Int), @Const(v_out::Float64),
         @Const(seed_tag::UInt64),
     )
     idx = @index(Global, Linear)
@@ -1343,13 +1350,18 @@ end
         xp = i_buf.px[idx]; yp = i_buf.py[idx]; zp = i_buf.pz[idx]
         rx_c = xp - center[1]; ry_c = yp - center[2]
         rz_c = is_fake_2d ? 0.0 : (zp - center[3])
+        rmag = sqrt(rx_c * rx_c + ry_c * ry_c + rz_c * rz_c)
+        inv_rm = rmag > 1.0e-30 ? (1.0 / rmag) : 0.0
         rng_s = _sm64_seed(seed_tag, idx, 17, 0, 0)
         g1, g2, rng_s = _sm64_randn2(rng_s)
         g3, _, rng_s = _sm64_randn2(rng_s)
         vex = vte * g1; vey = vte * g2; vez = vte * g3
-        if vex * rx_c + vey * ry_c + vez * rz_c < 0.0
+        if v_mode == 0 && (vex * rx_c + vey * ry_c + vez * rz_c < 0.0)
             vex = -vex; vey = -vey; vez = -vez
         end
+        vex += v_out * rx_c * inv_rm
+        vey += v_out * ry_c * inv_rm
+        vez += v_out * rz_c * inv_rm
         e_buf.px[idx] = xp; e_buf.py[idx] = yp; e_buf.pz[idx] = zp
         e_buf.qp[idx] = neg_efrac * i_buf.qp[idx]
         e_buf.up[idx] = vex; e_buf.vp[idx] = vey; e_buf.wp[idx] = vez
@@ -1371,6 +1383,21 @@ function LP._gpu_emit_ionosphere_particles!(
     erate = sum((em.rates[e] * abs(species[e].charge) for e in eles if em.rates[e] > 0); init = 0.0)
     efrac = Float64[erate > 0 ? em.rates[e] * abs(species[e].charge) / erate : 1 / max(length(eles), 1) for e in eles]
     vte_vec = Float64[sqrt(em.temperatures[e] / species[e].mass) for e in eles]
+    v_mode = em.velocity_mode == :half_maxwellian ? 0 : (em.velocity_mode == :isotropic ? 1 : 2)
+    v_out = if v_mode == 2
+        if em.u_out > 0.0
+            em.u_out
+        elseif !isempty(ions)
+            i0 = ions[1]
+            Te_0 = isempty(eles) ? 0.0 : em.temperatures[eles[1]]
+            Ti_0 = em.temperatures[i0]
+            sqrt(max(0.0, Te_0 + Ti_0) / species[i0].mass)
+        else
+            0.0
+        end
+    else
+        em.u_out
+    end
     counts = zeros(Int, nS)
 
     _with_ext_stream(; sync_on_exit = true) do
@@ -1394,7 +1421,7 @@ function LP._gpu_emit_ionosphere_particles!(
                     _emit_ionosphere_cell_kernel!(backend, 128)(
                         W_arr, sc.i_buf, sc.d_counts,
                         nx, ny, first(rx), first(ry), first(rz), ncells,
-                        plo, dx, ctr, vth, q_coef, em.ppc, is_fake_2d, lev, s, step;
+                        plo, dx, ctr, vth, q_coef, em.ppc, is_fake_2d, v_mode, v_out, lev, s, step;
                         ndrange = ncells,
                     )
                     AMReX.sync_julia_stream!()
@@ -1406,7 +1433,7 @@ function LP._gpu_emit_ionosphere_particles!(
                             e_idx = eles[ie]
                             seed_tag = UInt64(997 * s + 131 * ie + step * 1000003)
                             _emit_ionosphere_electron_kernel!(backend, 256)(
-                                sc.i_buf, n_add, sc.e_buf, ctr, vte_vec[ie], -efrac[ie], is_fake_2d, seed_tag;
+                                sc.i_buf, n_add, sc.e_buf, ctr, vte_vec[ie], -efrac[ie], is_fake_2d, v_mode, v_out, seed_tag;
                                 ndrange = n_add,
                             )
                             counts[e_idx] += _append_gpu_spawn!(species[e_idx], lev, gidx, tidx, sc.e_buf, n_add, my_rank, backend)

@@ -117,21 +117,35 @@ struct IonosphereEmission
     ppc::Int
     rates::Vector{Float64}       # [particles / code time]
     temperatures::Vector{Float64}
+    velocity_mode::Symbol
+    u_out::Float64
+end
+function IonosphereEmission(
+        radius::Float64, dir::SVector{3, Float64}, noon::Float64, night::Float64,
+        ppc::Int, rates::Vector{Float64}, temperatures::Vector{Float64},
+    )
+    return IonosphereEmission(
+        radius, dir, noon, night, ppc, rates, temperatures, :half_maxwellian, 0.0,
+    )
 end
 function IonosphereEmission(
         us::AbstractUnitSystem; radius, solar_dir, noon::Real, night::Real, ppc::Int,
-        rates, temperatures
+        rates, temperatures, velocity_mode::Symbol = :half_maxwellian, u_out::Real = 0.0
     )
     d = SVector{3, Float64}(_vec3(solar_dir))
     (norm(d) > 0 && ppc >= 1) || throw(ArgumentError("IonosphereEmission: solar_dir and ppc must be positive"))
     r = to_code(us, :length, radius)
     r > 0 || throw(ArgumentError("IonosphereEmission: radius must be positive"))
+    velocity_mode in (:half_maxwellian, :isotropic, :ambipolar) ||
+        throw(ArgumentError("IonosphereEmission: velocity_mode must be :half_maxwellian, :isotropic, or :ambipolar (got :$velocity_mode)"))
+    u_code = Float64(to_code(us, :velocity, u_out))
+    u_code >= 0.0 || throw(ArgumentError("IonosphereEmission: u_out must be >= 0"))
     rt = Float64[to_code(us, :frequency, q) for q in rates]
     Ts = Float64[to_code(us, :temperature, T) for T in temperatures]
     (any(<(0), rt) || any(<(0), Ts)) && throw(ArgumentError("IonosphereEmission: rates and temperatures must be >= 0"))
     length(rt) == length(Ts) || throw(ArgumentError("IonosphereEmission: one rate and temperature per species"))
     # rates are "particles per unit time": a count, not a density, so only the time unit converts
-    return IonosphereEmission(r, d / norm(d), Float64(noon), Float64(night), ppc, rt, Ts)
+    return IonosphereEmission(r, d / norm(d), Float64(noon), Float64(night), ppc, rt, Ts, velocity_mode, u_code)
 end
 
 # ---------------------------------------------------------------------------
@@ -981,6 +995,21 @@ function emit_ionosphere_particles!(
     erate = sum((em.rates[e] * abs(species[e].charge) for e in eles if em.rates[e] > 0); init = 0.0)
     efrac = Float64[erate > 0 ? em.rates[e] * abs(species[e].charge) / erate : 1 / max(length(eles), 1) for e in eles]
     vte_vec = Float64[sqrt(em.temperatures[e] / species[e].mass) for e in eles]
+    v_mode = em.velocity_mode == :half_maxwellian ? 0 : (em.velocity_mode == :isotropic ? 1 : 2)
+    v_out = if v_mode == 2
+        if em.u_out > 0.0
+            em.u_out
+        elseif !isempty(ions)
+            i0 = ions[1]
+            Te_0 = isempty(eles) ? 0.0 : em.temperatures[eles[1]]
+            Ti_0 = em.temperatures[i0]
+            sqrt(max(0.0, Te_0 + Ti_0) / species[i0].mass)
+        else
+            0.0
+        end
+    else
+        em.u_out
+    end
     counts = zeros(Int, nS)
     for s in ions
         sp = species[s]
@@ -1014,18 +1043,25 @@ function emit_ionosphere_particles!(
                         rx_c = xp - center[1]
                         ry_c = yp - center[2]
                         rz_c = is_fake_2d ? 0.0 : zp - center[3]
+                        rmag = sqrt(rx_c * rx_c + ry_c * ry_c + rz_c * rz_c)
+                        inv_rm = rmag > 1.0e-30 ? (1.0 / rmag) : 0.0
+                        ux_out = v_out * rx_c * inv_rm
+                        uy_out = v_out * ry_c * inv_rm
+                        uz_out = v_out * rz_c * inv_rm
                         vx = vth * randn(rng); vy = vth * randn(rng); vz = vth * randn(rng)
-                        if vx * rx_c + vy * ry_c + vz * rz_c < 0
+                        if v_mode == 0 && (vx * rx_c + vy * ry_c + vz * rz_c < 0)
                             vx = -vx; vy = -vy; vz = -vz
                         end
+                        vx += ux_out; vy += uy_out; vz += uz_out
                         push!(sc.new_px, xp); push!(sc.new_py, yp); push!(sc.new_pz, zp); push!(sc.new_qp, q)
                         push!(sc.new_up, vx); push!(sc.new_vp, vy); push!(sc.new_wp, vz)
                         for ie in eachindex(eles)
                             vte = vte_vec[ie]
                             vex = vte * randn(rng); vey = vte * randn(rng); vez = vte * randn(rng)
-                            if vex * rx_c + vey * ry_c + vez * rz_c < 0
+                            if v_mode == 0 && (vex * rx_c + vey * ry_c + vez * rz_c < 0)
                                 vex = -vex; vey = -vey; vez = -vez
                             end
+                            vex += ux_out; vey += uy_out; vez += uz_out
                             esc = species[eles[ie]].sm_scratch
                             push!(esc.new_px, xp); push!(esc.new_py, yp); push!(esc.new_pz, zp); push!(esc.new_qp, -efrac[ie] * q)
                             push!(esc.new_up, vex); push!(esc.new_vp, vey); push!(esc.new_wp, vez)

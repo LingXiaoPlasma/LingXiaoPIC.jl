@@ -54,6 +54,8 @@ mutable struct ExplicitPICSimulation <: AbstractTimedObject
     const has_inflow_injection::Bool
     const has_open_injection::Bool
     const bc_rng::MersenneTwister
+    const sheath_state::Union{Nothing, BodySheathState}
+    const body_reservoir::Union{Nothing, BodyReservoirConfig}
     time::Float64
     step::Int
     const timer::TimerOutput
@@ -72,6 +74,8 @@ function ExplicitPICSimulation(
         disc_bc = nothing,
         wave_bc::Union{Nothing, WaveBoundaryManager} = nothing,
         bc_rng::Union{Nothing, AbstractRNG} = nothing,
+        sheath_cfg::Union{Nothing, LogicalSheathConfig} = nothing,
+        body_reservoir::Union{Nothing, BodyReservoirConfig} = nothing,
     )
     solver_cfg.n_subcycle >= 1 || throw(ArgumentError("ExplicitSolverConfig: n_subcycle must be >= 1"))
     (1 <= solver_cfg.shape_order <= 3) || throw(
@@ -103,6 +107,8 @@ function ExplicitPICSimulation(
         cmf(3), nmf(3), nmf(3), nmf(1),
         node_plasma, zeros(Float64, nspec), 0.0,
         cpml, inflow_cfg, disc_resolved, wave_bc, has_inflow_inj, has_open_inj, rng_main,
+        _is_sheath_body_pbc(part_bc) ? BodySheathState(something(sheath_cfg, LogicalSheathConfig()), grid) : nothing,
+        body_reservoir,
         0.0, 0, TimerOutput("LingXiaoPIC Explicit-PIC")
     )
 end
@@ -268,6 +274,7 @@ function push_and_deposit_explicit!(
     for lev in 0:(nlev - 1)
         AMReX.set_val!(sim.node_J[lev + 1], 0.0)
     end
+    defer_sheath = !trial_only && sim.sheath_state !== nothing && grid.config.use_body && _is_sheath_body_pbc(sim.part_bc)
     for sp in sim.species
         # push_particles! zeroes its current buffer, so deposit into scratch and accumulate
         push_particles!(
@@ -275,6 +282,22 @@ function push_and_deposit_explicit!(
             current_mf = sim.node_curl_B, trial_only = trial_only,
             relativistic = cfg.relativistic, pusher = cfg.pusher,
             shape_order = cfg.shape_order,
+            defer_body_bc = defer_sheath, do_redistribute = !defer_sheath,
+        )
+        for lev in 0:(nlev - 1)
+            ng = Int(AMReX.n_grow(sim.node_J[lev + 1]))
+            AMReX.plus!(sim.node_J[lev + 1], sim.node_curl_B[lev + 1], 0, 0, 3, ng)
+        end
+    end
+    if defer_sheath
+        for lev in 0:(nlev - 1)
+            AMReX.set_val!(sim.node_curl_B[lev + 1], 0.0)
+        end
+        apply_body_logical_sheath!(
+            sim.sheath_state, sim.species, grid, dt;
+            current_mf = sim.node_curl_B, center_B = sim.center_B,
+            pbc = sim.part_bc, relativistic = cfg.relativistic,
+            sum_current_boundary = true, rng = sim.bc_rng,
         )
         for lev in 0:(nlev - 1)
             ng = Int(AMReX.n_grow(sim.node_J[lev + 1]))
@@ -476,6 +499,14 @@ function step_explicit_pic!(
             sync_amr_fields!(
                 sim.grid, sim.center_B, sim.node_B, sim.node_E, sim.field_bc;
                 time = sim.time + dt, disc_bc = sim.disc_bc, wave_bc = sim.wave_bc, b0 = sim.b0,
+            )
+        end
+        if sim.body_reservoir !== nothing && (sim.step + 1) % max(1, sim.body_reservoir.cadence) == 0
+            dt_res = max(1, sim.body_reservoir.cadence) * dt
+            Bl = total_node_B!(sim.b0, sim.node_B)
+            apply_body_reservoir!(
+                sim.body_reservoir, sim.species, sim.grid, dt_res;
+                node_E = sim.node_E, node_B = Bl, rng = sim.bc_rng,
             )
         end
         @timeit sim.timer "moments" sum_explicit_species_moments!(sim)

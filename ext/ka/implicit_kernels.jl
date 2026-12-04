@@ -1769,6 +1769,7 @@ end
         @Const(is_per::NTuple{3, Bool}), @Const(use_body::Bool),
         @Const(bcenter::NTuple{3, FT}), @Const(body_radius::FT), @Const(brad2::FT),
         @Const(pbc::LP.ParticleBCConfig), @Const(relativistic::Bool), @Const(pusher::LP.PusherType),
+        @Const(defer_body_bc::Bool),
     ) where {FT <: AbstractFloat}
     p = @index(Global, Linear)
     @inbounds if p <= np
@@ -1873,10 +1874,10 @@ end
                 end
 
                 absorbed = false
-                if use_body
+                if use_body && !(defer_body_bc && !is_neutral)
                     absorbed, xb, yb, zb, ub, vb, wb = LP._apply_particle_body_bc(
                         x_new, y_new, z_new, unp1, vnp1, wnp1,
-                        bcenter, body_radius, brad2, pbc.absorb_at_body, is_fake_2d,
+                        bcenter, body_radius, brad2, LP._body_pbc_absorbs(pbc), is_fake_2d,
                     )
                     if absorbed
                         soa.idcpu[p] = AMReX.make_invalid_idcpu(id)
@@ -1908,6 +1909,7 @@ function LP._gpu_push_particles_implicit_pc!(
         node_E_theta, node_B,
         dt::Float64, n_pc_iter::Int, pbc::LP.ParticleBCConfig,
         current_mf, relativistic::Bool, pusher::LP.PusherType,
+        defer_body_bc::Bool, do_redistribute::Bool,
     )::Nothing
     nlev = LP.n_levels(grid)
     qdto2mc = sp.qom * 0.5 * dt
@@ -1948,12 +1950,13 @@ function LP._gpu_push_particles_implicit_pc!(
                     _FT.(plo), _FT.(phi), _FT.(dx), _FT.(inv_dx), _FT(inv_vol),
                     _FT(dt), _FT(inv_dt), _FT(qdto2mc), _FT(q_factor),
                     n_pc_iter, is_neutral, is_fake_2d, is_per,
-                    use_body, _FT.(bcenter), _FT(body_radius), _FT(brad2), pbc, relativistic, pusher;
+                    use_body, _FT.(bcenter), _FT(body_radius), _FT(brad2), pbc, relativistic, pusher,
+                    defer_body_bc;
                     ndrange = np,
                 )
             end
         end
-        AMReX.redistribute!(sp.pc)
+        do_redistribute && AMReX.redistribute!(sp.pc)
     end
     return nothing
 end
@@ -3861,6 +3864,7 @@ end
         @Const(use_body::Bool), @Const(bcenter::NTuple{3, FT}),
         @Const(body_radius::FT), @Const(brad2::FT),
         @Const(pbc::LP.ParticleBCConfig), @Const(commit::Bool),
+        @Const(defer_body_bc::Bool), @Const(is_pos_charge::Bool),
         @Const(cfl_max::FT), @Const(wc_dt_max::FT),
         @Const(picard_tol::FT), @Const(picard_max_iter::Int), @Const(max_substeps::Int),
         @Const(relativistic::Bool), @Const(pusher::LP.PusherType),
@@ -4050,10 +4054,11 @@ end
                             t_rem -= dt_try
                             sub_count += 1
 
-                            if use_body
+                            if use_body && !(commit && defer_body_bc && !is_neutral)
+                                abs_flag = (!commit && defer_body_bc && !is_neutral) ? is_pos_charge : LP._body_pbc_absorbs(pbc)
                                 abs_b, xb, yb, zb, ub, vb, wb = LP._apply_particle_body_bc(
                                     x_cur, y_cur, z_cur, u_cur, v_cur, w_cur,
-                                    bcenter, body_radius, brad2, pbc.absorb_at_body, is_fake_2d,
+                                    bcenter, body_radius, brad2, abs_flag, is_fake_2d,
                                 )
                                 if abs_b
                                     was_absorbed = true
@@ -4112,6 +4117,7 @@ function _gpu_push_particles_esirkepov_subcycled!(
         sp::LP.PicParticles, grid::LP.PICGrid,
         node_E_push, node_B_half, current_mf, dt::Float64, backend;
         commit::Bool = false, pbc::LP.ParticleBCConfig = LP.ParticleBCConfig(),
+        defer_body_bc::Bool = false, do_redistribute::Bool = true,
         cfl_max::Float64 = 0.5, wc_dt_max::Float64 = 0.25,
         picard_tol::Float64 = 1.0e-13, picard_max_iter::Int = 16, max_substeps::Int = 64,
         relativistic::Bool = false, pusher::LP.PusherType = LP.PUSHER_BORIS,
@@ -4176,13 +4182,13 @@ function _gpu_push_particles_esirkepov_subcycled!(
                 _FT.(plo), _FT.(phi), _FT.(L), _FT.(inv_dx), _FT(inv_vol), _FT(dt),
                 _FT.(fab_lo), _FT.(fab_hi), _FT.(safe_lo), _FT.(safe_hi), safe_node,
                 is_fake_2d, is_per, use_body, _FT.(bcenter), _FT(body_radius), _FT(brad2), pbc,
-                commit, _FT(cfl_max), _FT(wc_dt_max), _FT(picard_tol), picard_max_iter, max_substeps,
+                commit, defer_body_bc, sp.charge > 0.0, _FT(cfl_max), _FT(wc_dt_max), _FT(picard_tol), picard_max_iter, max_substeps,
                 relativistic, pusher;
                 ndrange = np,
             )
         end
     end
-    commit && AMReX.redistribute!(sp.pc)
+    (commit && do_redistribute) && AMReX.redistribute!(sp.pc)
     return nothing
 end
 
@@ -4433,6 +4439,9 @@ function LinearAlgebra.mul!(y::AbstractVector{Float64}, op::_GpuJFNKLinearOp, v:
 end
 
 function LP._gpu_step_implicit_pic_cc!(sim::LP.ImplicitPICSimulation, dt::Float64)::Nothing
+    if sim.sheath_state !== nothing || sim.body_reservoir !== nothing
+        throw(ArgumentError("GPU charge-conserving Mode 2 does not yet support logical sheath or body reservoir."))
+    end
     grid = sim.grid
     cfg = sim.solver_cfg
     nlev = LP.n_levels(grid)

@@ -219,6 +219,7 @@ end
 @noinline function _gpu_push_particles_impl!(
         ::Any, ::Any, ::Any, ::Any, ::Float64, ::Float64, ::Int,
         ::ParticleBCConfig, ::Any, ::Bool, ::Bool, ::PusherType, ::Val{Order},
+        ::Bool, ::Bool,
     )::Nothing where {Order}
     return _ka_ext_missing("_gpu_push_particles_impl!")
 end
@@ -335,7 +336,7 @@ end
 
 @noinline function _gpu_push_particles_implicit_pc!(
         ::Any, ::Any, ::Any, ::Any, ::Float64, ::Int,
-        ::ParticleBCConfig, ::Any, ::Bool, ::PusherType,
+        ::ParticleBCConfig, ::Any, ::Bool, ::PusherType, ::Bool, ::Bool,
     )::Nothing
     return _ka_ext_missing("_gpu_push_particles_implicit_pc!")
 end
@@ -488,4 +489,16 @@ end
         ::Any, ::Any, ::Any, ::Float64, ::Any, ::Int, ::Any, ::AbstractRNG,
     )::Vector{Int}
     return _ka_ext_missing("_gpu_emit_ionosphere_particles!")
+end
+
+@noinline function _gpu_apply_body_logical_sheath!(
+        ::Any, ::Any, ::Any, ::Float64, ::Any, ::Any, ::ParticleBCConfig, ::Bool, ::AbstractRNG,
+    )::Nothing
+    return _ka_ext_missing("_gpu_apply_body_logical_sheath!")
+end
+
+@noinline function _gpu_apply_body_reservoir!(
+        ::Any, ::Any, ::Any, ::Float64, ::Any, ::Any, ::AbstractRNG,
+    )::Nothing
+    return _ka_ext_missing("_gpu_apply_body_reservoir!")
 end

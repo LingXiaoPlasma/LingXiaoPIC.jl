@@ -13,10 +13,13 @@ Bit
 FieldBCType
 ParticleBCType
 BodyFieldBCType
+BodyParticleBCType
 PrecondType
 KrylovSolverType
 FieldBCConfig
 ParticleBCConfig
+LogicalSheathConfig
+BodyReservoirConfig
 AbsorbLayerConfig
 InflowSpeciesState
 InflowBCConfig
@@ -85,6 +88,9 @@ apply_node_E_bc!
 apply_pe_zero_gradient_bc!
 fold_wall_ghost_nodes!
 apply_particle_domain_bc!
+BodySheathState
+apply_body_logical_sheath!
+apply_body_reservoir!
 apply_absorbing_layer!
 drifting_maxwellian_inward_flux
 sample_drifting_maxwellian_flux

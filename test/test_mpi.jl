@@ -304,6 +304,109 @@ try
         end
     end
     AMReX.parallel_barrier()
+
+    # Tier 1 Logical Sheath & FAC Ionospheric Sheath across multiple MPI ranks
+    grid_sh_mpi = PICGrid(
+        GridConfig(;
+            n_cells = (16, 16, 1),
+            prob_lo = (-2.0, -2.0, 0.0),
+            prob_hi = (2.0, 2.0, 1.0),
+            is_periodic = (true, true, true),
+            max_grid_size = 8,
+            use_body = true,
+            body_center = (0.0, 0.0, 0.0),
+            body_radius = 0.5,
+        ),
+    )
+    sp_i_sh = PicParticles(grid_sh_mpi, SpeciesConfig(; name = "i_sh", charge = 1.0, mass = 25.0, ppc = (1, 1, 1), density = 25.0), 1)
+    sp_e_sh = PicParticles(grid_sh_mpi, SpeciesConfig(; name = "e_sh", charge = -1.0, mass = 1.0, ppc = (1, 1, 1), density = 1.0), 2)
+    z_mid_mpi = 0.5
+    rng_sh = Random.MersenneTwister(8100 + rank)
+    # Place 100 ions & 500 electrons crossing into r < 0.5 in rank-local owned FABs spanning x < 0 vs x > 0
+    AMReX.each_fab(grid_sh_mpi.cell_status[1]) do mfi, vbx, _
+        gidx = Int(AMReX.grid_index(mfi))
+        tidx = Int(AMReX.local_tile_index(mfi))
+        rx_b, ry_b, _ = AMReX.bounds(vbx)
+        dx_m = cell_size(grid_sh_mpi, 0)
+        plo_m = prob_lo(grid_sh_mpi, 0)
+        bx_lo = plo_m[1] + first(rx_b) * dx_m[1]
+        bx_hi = plo_m[1] + (last(rx_b) + 1) * dx_m[1]
+        by_lo = plo_m[2] + first(ry_b) * dx_m[2]
+        by_hi = plo_m[2] + (last(ry_b) + 1) * dx_m[2]
+        cx_t = 0.5 * clamp(0.0, bx_lo + 0.02, bx_hi - 0.02) + 0.5 * clamp(bx_lo <= 0.0 <= bx_hi ? (bx_lo < 0.0 && abs(bx_lo) > abs(bx_hi) ? -0.15 : 0.15) : 0.0, bx_lo + 0.02, bx_hi - 0.02)
+        cy_t = clamp(0.0, by_lo + 0.02, by_hi - 0.02)
+        if cx_t^2 + cy_t^2 < 0.45^2 && bx_lo <= cx_t <= bx_hi && by_lo <= cy_t <= by_hi
+            AMReX.ensure_tile!(sp_i_sh.pc, Int32(0), Int32(gidx), Int32(tidx))
+            AMReX.resize_tile!(sp_i_sh.pc, Int32(0), Int32(gidx), Int32(tidx), 50)
+            svi = AMReX.tile_soa_views(sp_i_sh.pc, 0, gidx, tidx, Val(4), Val(1))
+            for p in 1:50
+                svi.idcpu[p] = AMReX.pack_idcpu(sp_i_sh.next_id, rank); sp_i_sh.next_id += 1
+                svi.px[p] = cx_t; svi.py[p] = cy_t; svi.pz[p] = z_mid_mpi
+                svi.real[iqp_][p] = 1.0; svi.real[iup_][p] = -0.05; svi.real[ivp_][p] = 0.0; svi.real[iwp_][p] = 0.0
+                svi.int[isupID_][p] = Int32(1)
+            end
+            AMReX.ensure_tile!(sp_e_sh.pc, Int32(0), Int32(0 + gidx), Int32(tidx))
+            AMReX.resize_tile!(sp_e_sh.pc, Int32(0), Int32(gidx), Int32(tidx), 250)
+            sve = AMReX.tile_soa_views(sp_e_sh.pc, 0, gidx, tidx, Val(4), Val(1))
+            for p in 1:250
+                sve.idcpu[p] = AMReX.pack_idcpu(sp_e_sh.next_id, rank); sp_e_sh.next_id += 1
+                sve.px[p] = cx_t; sve.py[p] = cy_t; sve.pz[p] = z_mid_mpi
+                sve.real[iqp_][p] = -1.0
+                sve.real[iup_][p] = -0.2 * sqrt(-2.0 * log(max(1.0e-12, rand(rng_sh)))) * (cx_t >= 0 ? 1.0 : -1.0)
+                sve.real[ivp_][p] = 0.0; sve.real[iwp_][p] = 0.0
+                sve.int[isupID_][p] = Int32(2)
+            end
+        end
+    end
+    AMReX.redistribute!(sp_i_sh.pc)
+    AMReX.redistribute!(sp_e_sh.pc)
+    sh_mpi = BodySheathState(LogicalSheathConfig(; n_theta = 1, n_phi = 1, min_electrons_per_patch = 1), grid_sh_mpi)
+    apply_body_logical_sheath!(
+        sh_mpi, [sp_i_sh, sp_e_sh], grid_sh_mpi, 0.05;
+        pbc = ParticleBCConfig(; body_mode = BODY_PBC_LOGICAL_SHEATH),
+        rng = Random.MersenneTwister(8200 + rank),
+    )
+
+    # Single-owner deterministic emission across ranks under BODY_PBC_IONO_SHEATH (downward FAC / excess positive exterior charge)
+    sp_i_dn = PicParticles(grid_sh_mpi, SpeciesConfig(; name = "i_dn", charge = 1.0, mass = 25.0, ppc = (1, 1, 1), density = 25.0), 1)
+    sp_e_dn = PicParticles(grid_sh_mpi, SpeciesConfig(; name = "e_dn", charge = -1.0, mass = 1.0, ppc = (1, 1, 1), density = 1.0), 2)
+    # Place one exterior positive ion charge +12 at (0.65, 0.0, 0.5) on owning rank
+    AMReX.each_fab(grid_sh_mpi.cell_status[1]) do mfi, vbx, _
+        gidx = Int(AMReX.grid_index(mfi)); tidx = Int(AMReX.local_tile_index(mfi))
+        rx_b, ry_b, _ = AMReX.bounds(vbx); dx_m = cell_size(grid_sh_mpi, 0); plo_m = prob_lo(grid_sh_mpi, 0)
+        bx_lo = plo_m[1] + first(rx_b) * dx_m[1]; bx_hi = plo_m[1] + (last(rx_b) + 1) * dx_m[1]
+        by_lo = plo_m[2] + first(ry_b) * dx_m[2]; by_hi = plo_m[2] + (last(ry_b) + 1) * dx_m[2]
+        if bx_lo <= 0.65 < bx_hi && by_lo <= 0.05 < by_hi
+            AMReX.ensure_tile!(sp_i_dn.pc, Int32(0), Int32(gidx), Int32(tidx))
+            AMReX.resize_tile!(sp_i_dn.pc, Int32(0), Int32(gidx), Int32(tidx), 1)
+            sv = AMReX.tile_soa_views(sp_i_dn.pc, 0, gidx, tidx, Val(4), Val(1))
+            sv.idcpu[1] = AMReX.pack_idcpu(1, rank)
+            sv.px[1] = 0.65; sv.py[1] = 0.05; sv.pz[1] = z_mid_mpi
+            sv.real[iqp_][1] = 12.0; sv.real[iup_][1] = 0.0; sv.real[ivp_][1] = 0.0; sv.real[iwp_][1] = 0.0
+            sv.int[isupID_][1] = Int32(1)
+        end
+    end
+    AMReX.redistribute!(sp_i_dn.pc)
+    sh_dn_mpi = BodySheathState(
+        LogicalSheathConfig(; n_theta = 1, n_phi = 1, alpha_q = 0.5, weight_cold_e = 1.0, T_cold_e = 0.01, min_electrons_per_patch = 1),
+        grid_sh_mpi,
+    )
+    apply_body_logical_sheath!(
+        sh_dn_mpi, [sp_i_dn, sp_e_dn], grid_sh_mpi, 0.05;
+        pbc = ParticleBCConfig(; body_mode = BODY_PBC_IONO_SHEATH),
+        rng = Random.MersenneTwister(8300 + rank),
+    )
+    n_emit_glob = Int(AMReX.total_number_of_particles(sp_e_dn.pc))
+    if rank == 0
+        @testset "MPI ($nprocs ranks) Logical Sheath & Single-Owner FAC Emission" begin
+            @test sh_mpi.Q_i_abs[1] > 0.0
+            @test isapprox(sh_mpi.Q_e_abs[1], sh_mpi.Q_i_abs[1]; rtol = 0.05)
+            # Q_net_ext = +12, alpha_q = 0.5 => target = -6 => exact single-owner emits 6 electrons globally (no duplicates)
+            @test n_emit_glob == 6
+            @test isapprox(sh_dn_mpi.Q_e_emit[1], 6.0; atol = 1.0e-12)
+        end
+    end
+    AMReX.parallel_barrier()
 finally
     GC.gc()
     AMReX.amrex_finalize()

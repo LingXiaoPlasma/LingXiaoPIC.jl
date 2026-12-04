@@ -65,6 +65,24 @@ Internal spherical obstacle (planetary body) boundary condition types:
 end
 
 @doc raw"""
+    BodyParticleBCType
+
+Internal spherical obstacle (planetary body) macro-particle boundary condition modes:
+- `BODY_PBC_ABSORB`: Absorb (invalidate) particles crossing $r \le R_{\text{body}}$.
+- `BODY_PBC_REFLECT`: Specularly reflect particles crossing $r \le R_{\text{body}}$.
+- `BODY_PBC_LOGICAL_SHEATH`: Sub-grid Debye floating logical sheath (Parker et al. 1993)
+  enforcing net-zero charge flux per angular patch by energy-sorting incident electrons.
+- `BODY_PBC_IONO_SHEATH`: FAC-aware ionospheric logical sheath matching parallel
+  Birkeland current $J_{\parallel}$ while regulating exterior net charge buildup.
+"""
+@enum BodyParticleBCType begin
+    BODY_PBC_ABSORB
+    BODY_PBC_REFLECT
+    BODY_PBC_LOGICAL_SHEATH
+    BODY_PBC_IONO_SHEATH
+end
+
+@doc raw"""
     PrecondType
 
 Preconditioner types for the matrix-free implicit Maxwell linear solver:
@@ -126,15 +144,100 @@ Base.@kwdef struct FieldBCConfig
 end
 
 @doc raw"""
-    ParticleBCConfig(; lo, hi, absorb_at_body=true)
+    ParticleBCConfig(; lo, hi, absorb_at_body=true, body_mode=...)
 
 Configuration for domain and internal body macro-particle boundary conditions.
-When `absorb_at_body == false`, particles hitting $r \le R_{\text{body}}$ undergo specular reflection.
+When `body_mode == BODY_PBC_REFLECT` (or `absorb_at_body == false`), particles hitting
+$r \le R_{\text{body}}$ undergo specular reflection. When `body_mode` is
+`BODY_PBC_LOGICAL_SHEATH` or `BODY_PBC_IONO_SHEATH`, sub-grid Debye logical sheath
+boundary handling is applied via [`LogicalSheathConfig`](@ref).
 """
 Base.@kwdef struct ParticleBCConfig
     lo::NTuple{3, ParticleBCType} = (PBC_PERIODIC, PBC_PERIODIC, PBC_PERIODIC)
     hi::NTuple{3, ParticleBCType} = (PBC_PERIODIC, PBC_PERIODIC, PBC_PERIODIC)
     absorb_at_body::Bool = true
+    body_mode::BodyParticleBCType = absorb_at_body ? BODY_PBC_ABSORB : BODY_PBC_REFLECT
+end
+
+function ParticleBCConfig(
+        lo::NTuple{3, ParticleBCType},
+        hi::NTuple{3, ParticleBCType},
+        absorb_at_body::Bool,
+    )
+    mode = absorb_at_body ? BODY_PBC_ABSORB : BODY_PBC_REFLECT
+    return ParticleBCConfig(lo, hi, absorb_at_body, mode)
+end
+
+@inline _is_sheath_body_pbc(pbc::ParticleBCConfig) =
+    pbc.body_mode == BODY_PBC_LOGICAL_SHEATH || pbc.body_mode == BODY_PBC_IONO_SHEATH
+
+@inline _body_pbc_absorbs(pbc::ParticleBCConfig) =
+    pbc.body_mode == BODY_PBC_ABSORB
+
+@doc raw"""
+    LogicalSheathConfig(; kwargs...)
+
+Configuration for sub-grid Debye floating (`BODY_PBC_LOGICAL_SHEATH`) and FAC-aware
+ionospheric (`BODY_PBC_IONO_SHEATH`) logical sheath inner boundary conditions.
+
+Fields:
+- `n_theta`, `n_phi`: Equal-area angular patch grid around the obstacle (`n_theta` is
+  collapsed to 1 in Fake-2D runs).
+- `sheath_radius`: Effective sheath sphere radius (`<= 0` uses `grid.body_radius`).
+- `reflected_bc`: Reflection model for sub-barrier electrons (`:specular` or `:thermal`).
+- `T_reflect_e`: Thermal energy scale ($k_B T_e$) used when `reflected_bc == :thermal`.
+- `alpha_q`: Negative charge-error feedback gain $\alpha_q \in [0, 1]$ regulating
+  exterior cut-cell net charge buildup in `BODY_PBC_IONO_SHEATH`.
+- `T_cold_e`, `weight_cold_e`: Temperature and macroparticle weight (`<= 0` infers from
+  ambient particles) of cold return electrons injected under downward FAC.
+- `emit_upward_ions_on_saturation`: When `true`, upward-FAC Knight saturation emits cold
+  ionospheric ions ($T_{\text{cold,i}}$) for any current deficit exceeding ambient flux.
+- `T_cold_i`: Cold ionospheric ion temperature when saturation emission is enabled.
+- `min_electrons_per_patch`: Minimum incident electrons on a patch before energy cutting.
+- `deposit_current`: Deposit Esirkepov currents for sheath-reflected and emitted particles.
+"""
+Base.@kwdef struct LogicalSheathConfig
+    n_theta::Int = 8
+    n_phi::Int = 16
+    sheath_radius::Float64 = 0.0
+    reflected_bc::Symbol = :specular
+    T_reflect_e::Float64 = 0.0
+    alpha_q::Float64 = 0.5
+    T_cold_e::Float64 = 0.01
+    weight_cold_e::Float64 = 0.0
+    emit_upward_ions_on_saturation::Bool = false
+    T_cold_i::Float64 = 0.01
+    min_electrons_per_patch::Int = 4
+    deposit_current::Bool = true
+end
+
+@doc raw"""
+    BodyReservoirConfig(; kwargs...)
+
+Configuration for a charge-neutralizing thermalizing plasma reservoir shell in
+$r \in [r_{\min}, r_{\max}]$ outside the internal obstacle (`apply_body_reservoir!`).
+
+Provides three decoupled mechanisms:
+1. Ion **number-density** floor refill (`n_floor > 0` in code number-density units so
+   `q_floor = sp_i.charge * n_floor * V_ext`, `T_ion`) with cut-cell exterior volume weighting.
+2. Independent electron-only charge neutralization (`tau_neutralize > 0`, `T_elec`) matching
+   local ion charge without injecting artificial positive-charge density ratchets.
+3. Conservative Ornstein–Uhlenbeck / Krook velocity thermalization (`tau_cool > 0`) toward
+   local $\mathbf{E}\times\mathbf{B}/B^2$ drift plus thermal spread.
+"""
+Base.@kwdef struct BodyReservoirConfig
+    r_min::Float64 = 0.0
+    r_max::Float64 = 0.0
+    taper_width::Float64 = 0.0
+    n_floor::Float64 = 0.0
+    T_ion::Float64 = 0.01
+    T_elec::Float64 = 0.01
+    ppc_target::Int = 4
+    tau_neutralize::Float64 = 0.0
+    tau_cool::Float64 = 0.0
+    cool_species::Symbol = :electrons
+    cadence::Int = 1
+    use_ExB_drift::Bool = true
 end
 
 """
