@@ -181,13 +181,13 @@ end
 end
 
 @noinline function _gpu_inject_inflow_pairs!(
-        ::Any, ::Any, ::Any, ::ParticleBCConfig, ::Any, ::Float64, ::Float64, ::Any, ::Any, ::Any,
+        ::Any, ::Any, ::Any, ::ParticleBCConfig, ::Any, ::Float64, ::Float64, ::Any, ::Any, ::Any, ::Bool,
     )::Int
     return _ka_ext_missing("_gpu_inject_inflow_pairs!")
 end
 
 @noinline function _gpu_inject_open_pairs!(
-        ::Any, ::Any, ::Any, ::ParticleBCConfig, ::Any, ::Any, ::Float64, ::Any, ::Float64, ::Bool,
+        ::Any, ::Any, ::Any, ::ParticleBCConfig, ::Any, ::Any, ::Float64, ::Any, ::Float64, ::Bool, ::Bool,
     )::Int
     return _ka_ext_missing("_gpu_inject_open_pairs!")
 end

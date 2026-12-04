@@ -3946,22 +3946,51 @@ function LinearAlgebra.mul!(y::AbstractVector{Float64}, op::_GpuDivELinearOp, x:
             LP.grad_center_to_node!(phi_mf, gphi_mf, inv_dx; is_fake_2d = is_fake_2d)
             LP.apply_node_E_bc!(grid, lev, gphi_mf, sim.field_bc; clamp_lev_boundary = (lev == 0), homogeneous = true)
 
-            d_g, fdims = _get_desc_and_fabdims(gphi_mf)
-            d_chi = _get_desc(chi_mf)
-            mx = Int(fdims[1])
-            my = Int(fdims[2])
-            mz = Int(fdims[3])
-            _launch_3d!(
-                _weight_grad_phi_kernel!, backend, mx, my, mz, d_g.n_fabs,
-                d_g, d_chi, _FT(chi_floor), mx, my, mz, d_g.n_fabs,
-            )
-
             if do_smooth
+                g_reg = sim.node_matvec_in[lev + 1]
+                ng = Int(AMReX.n_grow(gphi_mf))
+                AMReX.copy!(g_reg, gphi_mf, 0, 0, 3, ng)
                 LP.apply_ec_smooth!(
                     gphi_mf, sim.smooth_scratch3[lev + 1],
                     grid, lev, cfg.n_smooth_E, cfg.coef_smooth_E,
                 )
                 LP.apply_node_E_bc!(grid, lev, gphi_mf, sim.field_bc; clamp_lev_boundary = (lev == 0), homogeneous = true)
+
+                d_g, fdims = _get_desc_and_fabdims(gphi_mf)
+                d_reg = _get_desc(g_reg)
+                d_chi = _get_desc(chi_mf)
+                mx = Int(fdims[1])
+                my = Int(fdims[2])
+                mz = Int(fdims[3])
+                _launch_3d!(
+                    _weight_grad_phi_kernel!, backend, mx, my, mz, d_g.n_fabs,
+                    d_g, d_chi, _FT(chi_floor), mx, my, mz, d_g.n_fabs,
+                )
+                _launch_3d!(
+                    _weight_grad_phi_kernel!, backend, mx, my, mz, d_reg.n_fabs,
+                    d_reg, d_chi, _FT(chi_floor), mx, my, mz, d_reg.n_fabs,
+                )
+
+                LP.apply_ec_smooth!(
+                    gphi_mf, sim.smooth_scratch3[lev + 1],
+                    grid, lev, cfg.n_smooth_E, cfg.coef_smooth_E,
+                )
+                LP.apply_node_E_bc!(grid, lev, gphi_mf, sim.field_bc; clamp_lev_boundary = (lev == 0), homogeneous = true)
+                AMReX.lincomb!(
+                    gphi_mf, 1.0 - LP._DIVE_SMOOTH_REG, gphi_mf, 0,
+                    LP._DIVE_SMOOTH_REG, g_reg, 0, 0, 3, ng,
+                )
+                LP.apply_node_E_bc!(grid, lev, gphi_mf, sim.field_bc; clamp_lev_boundary = (lev == 0), homogeneous = true)
+            else
+                d_g, fdims = _get_desc_and_fabdims(gphi_mf)
+                d_chi = _get_desc(chi_mf)
+                mx = Int(fdims[1])
+                my = Int(fdims[2])
+                mz = Int(fdims[3])
+                _launch_3d!(
+                    _weight_grad_phi_kernel!, backend, mx, my, mz, d_g.n_fabs,
+                    d_g, d_chi, _FT(chi_floor), mx, my, mz, d_g.n_fabs,
+                )
             end
 
             LP.div_node_to_center!(gphi_mf, sim.center_divE_out[lev + 1], inv_dx; is_fake_2d = is_fake_2d)
@@ -4091,6 +4120,13 @@ function LP._gpu_divE_cleaning!(sim::LP.ImplicitPICSimulation, dt::Float64, acti
                     inv_dx = LP.inv_cell_size(grid, lev)
                     LP.grad_center_to_node!(phi_mf, sim.node_grad_phi[lev + 1], inv_dx; is_fake_2d = is_fake_2d)
                     LP.apply_node_E_bc!(grid, lev, sim.node_grad_phi[lev + 1], sim.field_bc; clamp_lev_boundary = (lev == 0), homogeneous = true)
+                    if do_smooth
+                        LP.apply_ec_smooth!(
+                            sim.node_grad_phi[lev + 1], sim.smooth_scratch3[lev + 1],
+                            grid, lev, cfg.n_smooth_E, cfg.coef_smooth_E,
+                        )
+                        LP.apply_node_E_bc!(grid, lev, sim.node_grad_phi[lev + 1], sim.field_bc; clamp_lev_boundary = (lev == 0), homogeneous = true)
+                    end
                 end
             else
                 if use_ell
@@ -4164,6 +4200,13 @@ function LP._gpu_divE_cleaning!(sim::LP.ImplicitPICSimulation, dt::Float64, acti
                     inv_dx = LP.inv_cell_size(grid, lev)
                     LP.grad_center_to_node!(phi_mf, sim.node_grad_phi[lev + 1], inv_dx; is_fake_2d = is_fake_2d)
                     LP.apply_node_E_bc!(grid, lev, sim.node_grad_phi[lev + 1], sim.field_bc; clamp_lev_boundary = (lev == 0), homogeneous = true)
+                    if do_smooth
+                        LP.apply_ec_smooth!(
+                            sim.node_grad_phi[lev + 1], sim.smooth_scratch3[lev + 1],
+                            grid, lev, cfg.n_smooth_E, cfg.coef_smooth_E,
+                        )
+                        LP.apply_node_E_bc!(grid, lev, sim.node_grad_phi[lev + 1], sim.field_bc; clamp_lev_boundary = (lev == 0), homogeneous = true)
+                    end
                 end
             end
 

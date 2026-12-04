@@ -3162,6 +3162,8 @@ and shifts charged particle positions by `δx_p = -(q_s/m_s) grad(φ)(x_p)` with
 `node_E`, `center_B`, or particle velocities. Because total discrete energy depends only on
 `(E, B, v_p)`, exact discrete energy conservation at `θ = 0.5` is strictly preserved.
 """
+const _DIVE_SMOOTH_REG = 0.05
+
 struct _DivELinearOp
     sim::ImplicitPICSimulation
     ncells::Int
@@ -3204,6 +3206,8 @@ function LinearAlgebra.mul!(y::AbstractVector{Float64}, op::_DivELinearOp, x::Ab
     k_ref[] = 1
     active_only = op.active_only
     exclude_body = op.exclude_body
+    # Solve Tikhonov-blended -div((1-α) S(4π χ S(grad φ)) + α 4π χ grad φ) = 4π S(ρ) - div(E)
+    # with smoothed shift S(grad φ): prevents high-k 1/S deconvolution while keeping all modes contractive.
     for lev in 0:(nlev - 1)
         phi_mf = sim.center_divE_in[lev + 1]
         cs = grid.cell_status[lev + 1]
@@ -3230,21 +3234,44 @@ function LinearAlgebra.mul!(y::AbstractVector{Float64}, op::_DivELinearOp, x::Ab
         grad_center_to_node!(phi_mf, gphi_mf, inv_dx; is_fake_2d = is_fake_2d)
         apply_node_E_bc!(grid, lev, gphi_mf, sim.field_bc; clamp_lev_boundary = (lev == 0), homogeneous = true)
 
-        # Weight nodal grad(phi) by 4π * max(chi, chi_floor) so -div(4π χ grad(φ)) is SPD
-        AMReX.each_fab(gphi_mf) do mfi, vbx, g_arr
-            chi_arr = AMReX.array4(chi_mf, mfi)
-            frx, fry, frz = axes(g_arr)[1:3]
-            @inbounds for k in frz, j in fry, i in frx
-                w = fourPI * max(chi_arr[i, j, k, 1], chi_floor)
-                g_arr[i, j, k, 1] *= w
-                g_arr[i, j, k, 2] *= w
-                g_arr[i, j, k, 3] *= w
-            end
-        end
-
         if do_smooth
+            g_reg = sim.node_matvec_in[lev + 1]
+            ng = Int(AMReX.n_grow(gphi_mf))
+            AMReX.copy!(g_reg, gphi_mf, 0, 0, 3, ng)
             apply_ec_smooth!(gphi_mf, sim.smooth_scratch3[lev + 1], grid, lev, cfg.n_smooth_E, cfg.coef_smooth_E)
             apply_node_E_bc!(grid, lev, gphi_mf, sim.field_bc; clamp_lev_boundary = (lev == 0), homogeneous = true)
+
+            AMReX.each_fab(gphi_mf) do mfi, vbx, g_arr
+                chi_arr = AMReX.array4(chi_mf, mfi)
+                r_arr = AMReX.array4(g_reg, mfi)
+                frx, fry, frz = axes(g_arr)[1:3]
+                @inbounds for k in frz, j in fry, i in frx
+                    w = fourPI * max(chi_arr[i, j, k, 1], chi_floor)
+                    g_arr[i, j, k, 1] *= w
+                    g_arr[i, j, k, 2] *= w
+                    g_arr[i, j, k, 3] *= w
+                    r_arr[i, j, k, 1] *= w
+                    r_arr[i, j, k, 2] *= w
+                    r_arr[i, j, k, 3] *= w
+                end
+            end
+
+            apply_ec_smooth!(gphi_mf, sim.smooth_scratch3[lev + 1], grid, lev, cfg.n_smooth_E, cfg.coef_smooth_E)
+            apply_node_E_bc!(grid, lev, gphi_mf, sim.field_bc; clamp_lev_boundary = (lev == 0), homogeneous = true)
+            AMReX.lincomb!(gphi_mf, 1.0 - _DIVE_SMOOTH_REG, gphi_mf, 0, _DIVE_SMOOTH_REG, g_reg, 0, 0, 3, ng)
+            apply_node_E_bc!(grid, lev, gphi_mf, sim.field_bc; clamp_lev_boundary = (lev == 0), homogeneous = true)
+        else
+            # Weight nodal grad(phi) by 4π * max(chi, chi_floor) so -div(4π χ grad(φ)) is SPD
+            AMReX.each_fab(gphi_mf) do mfi, vbx, g_arr
+                chi_arr = AMReX.array4(chi_mf, mfi)
+                frx, fry, frz = axes(g_arr)[1:3]
+                @inbounds for k in frz, j in fry, i in frx
+                    w = fourPI * max(chi_arr[i, j, k, 1], chi_floor)
+                    g_arr[i, j, k, 1] *= w
+                    g_arr[i, j, k, 2] *= w
+                    g_arr[i, j, k, 3] *= w
+                end
+            end
         end
 
         div_node_to_center!(gphi_mf, sim.center_divE_out[lev + 1], inv_dx; is_fake_2d = is_fake_2d)
@@ -3529,6 +3556,10 @@ function divE_cleaning!(sim::ImplicitPICSimulation, dt::Float64 = 0.0; active_on
                 inv_dx = inv_cell_size(grid, lev)
                 grad_center_to_node!(phi_mf, sim.node_grad_phi[lev + 1], inv_dx; is_fake_2d = is_fake_2d)
                 apply_node_E_bc!(grid, lev, sim.node_grad_phi[lev + 1], sim.field_bc; clamp_lev_boundary = (lev == 0), homogeneous = true)
+                if do_smooth
+                    apply_ec_smooth!(sim.node_grad_phi[lev + 1], sim.smooth_scratch3[lev + 1], grid, lev, cfg.n_smooth_E, cfg.coef_smooth_E)
+                    apply_node_E_bc!(grid, lev, sim.node_grad_phi[lev + 1], sim.field_bc; clamp_lev_boundary = (lev == 0), homogeneous = true)
+                end
             end
         else
             chi_floor = sim.chi_floor_ref[]
@@ -3626,6 +3657,10 @@ function divE_cleaning!(sim::ImplicitPICSimulation, dt::Float64 = 0.0; active_on
                 inv_dx = inv_cell_size(grid, lev)
                 grad_center_to_node!(phi_mf, sim.node_grad_phi[lev + 1], inv_dx; is_fake_2d = is_fake_2d)
                 apply_node_E_bc!(grid, lev, sim.node_grad_phi[lev + 1], sim.field_bc; clamp_lev_boundary = (lev == 0), homogeneous = true)
+                if do_smooth
+                    apply_ec_smooth!(sim.node_grad_phi[lev + 1], sim.smooth_scratch3[lev + 1], grid, lev, cfg.n_smooth_E, cfg.coef_smooth_E)
+                    apply_node_E_bc!(grid, lev, sim.node_grad_phi[lev + 1], sim.field_bc; clamp_lev_boundary = (lev == 0), homogeneous = true)
+                end
             end
         end
 

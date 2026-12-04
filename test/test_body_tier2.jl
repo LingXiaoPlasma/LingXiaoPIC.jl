@@ -553,7 +553,10 @@ using AMReX
         sp_i = PicParticles(grid, SpeciesConfig(name = "i", charge = 1.0, mass = 25.0, ppc = (4, 2, 1), density = 25.0, u_bulk = (0.5, 0.0, 0.0), u_th = (0.2, 0.2, 0.2)), 2)
 
         rng = MersenneTwister(42)
-        n_added = inject_inflow_pairs!(sp_i, sp_e, grid, pbc, icfg_inf, 0.5; rng = rng)
+        n_added = inject_inflow_pairs!(
+            sp_i, sp_e, grid, pbc, icfg_inf, 0.5;
+            rng = rng, replenish_thermal_electrons = false,
+        )
         @test n_added > 0
         @test iseven(n_added)
         @test AMReX.total_number_of_particles(sp_i.pc) == AMReX.total_number_of_particles(sp_e.pc)
@@ -619,7 +622,10 @@ using AMReX
                 ae[i, j, k, iPzz_] = 1.0 * 2.0^2
             end
         end
-        n_open = inject_open_pairs!(sp_oi, sp_oe, grid, pbc_open, m_i, m_e, 0.5; rng = MersenneTwister(77))
+        n_open = inject_open_pairs!(
+            sp_oi, sp_oe, grid, pbc_open, m_i, m_e, 0.5;
+            rng = MersenneTwister(77), replenish_thermal_electrons = false,
+        )
         @test n_open > 0
         @test AMReX.total_number_of_particles(sp_oi.pc) == AMReX.total_number_of_particles(sp_oe.pc)
         sum_moments!(sp_oe, grid, [rho_e], node_B; pbc = pbc_open, convert_to_fluid = false)
@@ -710,5 +716,179 @@ using AMReX
         @test isfinite(sim.total_plasma_energy)
         @test AMReX.total_number_of_particles(sim.species[1].pc) > 0
         @test AMReX.total_number_of_particles(sim.species[2].pc) > 0
+    end
+
+    @testset "Pair-Coupled BC Thermal Replenishment & Transverse Neutrality" begin
+        gcfg = GridConfig(
+            n_cells = (8, 8, 1),
+            prob_lo = (0.0, 0.0, -0.125),
+            prob_hi = (2.0, 2.0, 0.125),
+            is_periodic = (false, true, true),
+            use_body = false,
+        )
+        grid = PICGrid(gcfg)
+        pbc = ParticleBCConfig(
+            lo = (PBC_INFLOW, PBC_PERIODIC, PBC_PERIODIC),
+            hi = (PBC_OUTFLOW, PBC_PERIODIC, PBC_PERIODIC),
+            absorb_at_body = false,
+            body_mode = BODY_PBC_ABSORB,
+            pair_couple_bc = true,
+        )
+
+        # 1. Supersonic electron inflow: replenish_thermal_electrons=true adds negligible/zero excess
+        sp_e_sup = PicParticles(grid, SpeciesConfig(name = "e", charge = -1.0, mass = 1.0, ppc = (4, 2, 1), density = 1.0, u_bulk = (5.0, 0.0, 0.0), u_th = (1.0, 0.1, 0.1)), 1)
+        sp_i_sup = PicParticles(grid, SpeciesConfig(name = "i", charge = 1.0, mass = 25.0, ppc = (4, 2, 1), density = 25.0, u_bulk = (5.0, 0.0, 0.0), u_th = (0.2, 0.2, 0.2)), 2)
+        st_e_sup = InflowSpeciesState(density = 1.0, u_bulk = (5.0, 0.0, 0.0), u_th = (1.0, 0.1, 0.1))
+        st_i_sup = InflowSpeciesState(density = 25.0, u_bulk = (5.0, 0.0, 0.0), u_th = (0.2, 0.2, 0.2))
+        icfg_sup = InflowBCConfig(lo = ([st_e_sup, st_i_sup], nothing, nothing))
+        n_sup = inject_inflow_pairs!(sp_i_sup, sp_e_sup, grid, pbc, icfg_sup, 0.1; rng = MersenneTwister(11), replenish_thermal_electrons = true)
+        @test n_sup > 0
+        @test AMReX.total_number_of_particles(sp_i_sup.pc) == AMReX.total_number_of_particles(sp_e_sup.pc)
+
+        # 2. Zero-drift transverse inflow & open injection: electron charge magnitude ~ 5x ion charge magnitude
+        function _total_abs_q(sp)
+            q_tot = 0.0
+            AMReX.each_particle_tile(sp.pc, 0) do pti
+                idv = AMReX.idcpu_vec(pti)
+                qpv = AMReX.real_vec(pti, iqp_)
+                for p in 1:Int(AMReX.num_particles(pti))
+                    AMReX.is_valid_idcpu(idv[p]) && (q_tot += abs(qpv[p]))
+                end
+            end
+            return q_tot
+        end
+        sp_e0 = PicParticles(grid, SpeciesConfig(name = "e0", charge = -1.0, mass = 1.0, ppc = (4, 4, 1), density = 1.0, u_bulk = (0.0, 0.0, 0.0), u_th = (2.5, 2.5, 2.5)), 1)
+        sp_i0 = PicParticles(grid, SpeciesConfig(name = "i0", charge = 1.0, mass = 25.0, ppc = (4, 4, 1), density = 25.0, u_bulk = (0.0, 0.0, 0.0), u_th = (0.5, 0.5, 0.5)), 2)
+        st_e0 = InflowSpeciesState(density = 1.0, u_bulk = (0.0, 0.0, 0.0), u_th = (2.5, 2.5, 2.5))
+        st_i0 = InflowSpeciesState(density = 25.0, u_bulk = (0.0, 0.0, 0.0), u_th = (0.5, 0.5, 0.5))
+        inject_inflow_pairs!(sp_i0, sp_e0, grid, pbc, InflowBCConfig(lo = ([st_e0, st_i0], nothing, nothing)), 0.25; rng = MersenneTwister(12), replenish_thermal_electrons = true)
+        ratio_inf = _total_abs_q(sp_e0) / _total_abs_q(sp_i0)
+        @test 3.5 <= ratio_inf <= 6.5
+
+        pbc_op = ParticleBCConfig(lo = (PBC_OPEN, PBC_PERIODIC, PBC_PERIODIC), hi = (PBC_OPEN, PBC_PERIODIC, PBC_PERIODIC), pair_couple_bc = true)
+        sp_eo = PicParticles(grid, SpeciesConfig(name = "eo", charge = -1.0, mass = 1.0, ppc = (4, 4, 1), density = 1.0, u_bulk = (0.0, 0.0, 0.0), u_th = (2.5, 2.5, 2.5)), 1)
+        sp_io = PicParticles(grid, SpeciesConfig(name = "io", charge = 1.0, mass = 25.0, ppc = (4, 4, 1), density = 25.0, u_bulk = (0.0, 0.0, 0.0), u_th = (0.5, 0.5, 0.5)), 2)
+        m_i = allocate_node_mf(grid, 0, nMoments)
+        m_e = allocate_node_mf(grid, 0, nMoments)
+        AMReX.set_val!(m_i, 0.0); AMReX.set_val!(m_e, 0.0)
+        AMReX.each_fab(m_i) do _, vbx, ai
+            rx, ry, rz = AMReX.bounds(vbx)
+            for k in rz, j in ry, i in rx
+                ai[i, j, k, iRho_] = 25.0
+                ai[i, j, k, iPxx_] = 25.0 * 0.5^2
+                ai[i, j, k, iPyy_] = 25.0 * 0.5^2
+                ai[i, j, k, iPzz_] = 25.0 * 0.5^2
+            end
+        end
+        AMReX.each_fab(m_e) do _, vbx, ae
+            rx, ry, rz = AMReX.bounds(vbx)
+            for k in rz, j in ry, i in rx
+                ae[i, j, k, iRho_] = 1.0
+                ae[i, j, k, iPxx_] = 1.0 * 2.5^2
+                ae[i, j, k, iPyy_] = 1.0 * 2.5^2
+                ae[i, j, k, iPzz_] = 1.0 * 2.5^2
+            end
+        end
+        inject_open_pairs!(sp_io, sp_eo, grid, pbc_op, m_i, m_e, 0.25; rng = MersenneTwister(13), replenish_thermal_electrons = true)
+        ratio_op = _total_abs_q(sp_eo) / _total_abs_q(sp_io)
+        @test 3.5 <= ratio_op <= 6.5
+
+        # 3. Multi-step uniform drifting SW with transverse PBC_OPEN + BC_INFLOW + normal B_y
+        n0 = 1.0 / (4.0 * π); m_i_sw = 1.0; m_e_sw = 0.04; B_imf = 0.03; u_sw = 0.15; E_sw = u_sw * B_imf
+        T_sw = 0.25 * B_imf^2; vthi = sqrt(T_sw / m_i_sw); vthe = sqrt(T_sw / m_e_sw)
+        grid_tr = PICGrid(GridConfig(
+            n_cells = (16, 16, 1), prob_lo = (-4.0, -4.0, -0.25), prob_hi = (4.0, 4.0, 0.25),
+            is_periodic = (false, false, true), max_grid_size = 32,
+        ))
+        sp_cfgs_tr = [
+            SpeciesConfig(name = "H+", charge = 1.0, mass = m_i_sw, ppc = (4, 2, 1), density = n0 * m_i_sw, u_bulk = (u_sw, 0.0, 0.0), u_th = (vthi, vthi, vthi), quiet_start = true),
+            SpeciesConfig(name = "e-", charge = -1.0, mass = m_e_sw, ppc = (4, 2, 1), density = n0 * m_e_sw, u_bulk = (u_sw, 0.0, 0.0), u_th = (vthe, vthe, vthe), quiet_start = true),
+        ]
+        fbc_tr = FieldBCConfig(
+            lo = (BC_INFLOW, BC_INFLOW, BC_PERIODIC), hi = (BC_OUTFLOW, BC_INFLOW, BC_PERIODIC),
+            fixed_B_lo = ((0.0, -B_imf, 0.0), (0.0, -B_imf, 0.0), (0.0, 0.0, 0.0)),
+            fixed_B_hi = ((0.0, 0.0, 0.0), (0.0, -B_imf, 0.0), (0.0, 0.0, 0.0)),
+            fixed_E_lo = ((0.0, 0.0, E_sw), (0.0, 0.0, E_sw), (0.0, 0.0, 0.0)),
+            fixed_E_hi = ((0.0, 0.0, 0.0), (0.0, 0.0, E_sw), (0.0, 0.0, 0.0)),
+        )
+        pbc_tr = ParticleBCConfig(lo = (PBC_INFLOW, PBC_OPEN, PBC_PERIODIC), hi = (PBC_OUTFLOW, PBC_OPEN, PBC_PERIODIC), pair_couple_bc = true)
+        sim_tr = ImplicitPICSimulation(
+            grid_tr, sp_cfgs_tr;
+            solver_cfg = ImplicitSolverConfig(theta = 0.5, tol = 1.0e-7, max_iter = 100, relativistic = true, pusher = PUSHER_HIGUERA_CARY, smooth_E = true, n_smooth_E = 2),
+            field_bc = fbc_tr, part_bc = pbc_tr,
+            inflow_cfg = LingXiaoPIC.inflow_bc_from_species(sp_cfgs_tr, pbc_tr), bc_rng = MersenneTwister(202),
+        )
+        init_particles_maxwellian!(sim_tr.species[1], grid_tr; rng = MersenneTwister(101), random_pos = false)
+        init_particles_maxwellian!(sim_tr.species[2], grid_tr; rng = MersenneTwister(102), random_pos = false)
+        init_implicit_fields!(sim_tr; B_fn = (x, y, z) -> (0.0, -B_imf, 0.0), E_fn = (x, y, z) -> (0.0, 0.0, E_sw))
+        for _ in 1:40
+            step_implicit_pic!(sim_tr, 0.4)
+        end
+        (_, _), ni_tr = extract_level_grid_data(grid_tr, sim_tr.node_plasma[1][1]; comp = iRho_)
+        ni_tr_n = ni_tr[2:(end - 1), 2:(end - 1)] ./ (m_i_sw * n0)
+        qi_tr = _total_abs_q(sim_tr.species[1])
+        qe_tr = _total_abs_q(sim_tr.species[2])
+        @test minimum(ni_tr_n) > 0.35
+        @test abs(qi_tr - qe_tr) / qi_tr < 0.03
+    end
+
+    @testset "Smoothed divE_cleaning! Stability & Gauss Reduction (n_smooth_E = 2, GMRES)" begin
+        n0 = 1.0 / (4.0 * π); m_i = 1.0; m_e = 0.04; B_imf = 0.03; u_sw = 0.15; E_sw = u_sw * B_imf
+        T_sw = 0.25 * B_imf^2; vthi = sqrt(T_sw / m_i); vthe = sqrt(T_sw / m_e)
+        grid_d = PICGrid(GridConfig(n_cells = (16, 16, 1), prob_lo = (0.0, 0.0, -0.25), prob_hi = (8.0, 8.0, 0.25), is_periodic = (true, true, true)))
+        sp_d = [
+            SpeciesConfig(name = "H+", charge = 1.0, mass = m_i, ppc = (4, 2, 1), density = n0 * m_i, u_bulk = (u_sw, 0.0, 0.0), u_th = (vthi, vthi, vthi), quiet_start = true),
+            SpeciesConfig(name = "e-", charge = -1.0, mass = m_e, ppc = (4, 2, 1), density = n0 * m_e, u_bulk = (u_sw, 0.0, 0.0), u_th = (vthe, vthe, vthe), quiet_start = true),
+        ]
+        icfg_d = ImplicitSolverConfig(
+            theta = 0.5, tol = 1.0e-7, max_iter = 100, relativistic = true, pusher = PUSHER_HIGUERA_CARY,
+            smooth_E = true, n_smooth_E = 2, coef_smooth_E = 0.5,
+            correct_divE = true, divE_solver = :gmres, divE_shift_mode = :mass_weighted,
+            n_divE_iter = 4, divE_tol = 1.0e-4, divE_max_iter = 40,
+        )
+        sim_d = ImplicitPICSimulation(grid_d, sp_d; solver_cfg = icfg_d)
+        init_particles_maxwellian!(sim_d.species[1], grid_d; rng = MersenneTwister(101), random_pos = false)
+        init_particles_maxwellian!(sim_d.species[2], grid_d; rng = MersenneTwister(102), random_pos = false)
+        init_implicit_fields!(sim_d; B_fn = (x, y, z) -> (0.0, -B_imf, 0.0), E_fn = (x, y, z) -> (0.0, 0.0, E_sw))
+        Ee0 = sim_d.species_energy[2]
+        for _ in 1:60
+            step_implicit_pic!(sim_d, 0.4)
+        end
+        (_, _), ni_d = extract_level_grid_data(grid_d, sim_d.node_plasma[1][1]; comp = iRho_)
+        ni_dn = ni_d ./ (m_i * n0)
+        @test minimum(ni_dn) > 0.35
+        @test maximum(ni_dn) < 2.2
+        @test sim_d.species_energy[2] / Ee0 < 1.25
+
+        # Smooth-mode Gauss residual reduction check
+        grid_sm = PICGrid(GridConfig(n_cells = (32, 8, 1), prob_lo = (0.0, 0.0, -0.125), prob_hi = (8.0, 2.0, 0.125), is_periodic = (true, true, true)))
+        sp_sm = [
+            SpeciesConfig(name = "H+", charge = 1.0, mass = m_i, ppc = (4, 2, 1), density = n0 * m_i, quiet_start = true),
+            SpeciesConfig(name = "e-", charge = -1.0, mass = m_e, ppc = (4, 2, 1), density = n0 * m_e, quiet_start = true),
+        ]
+        icfg_sm = ImplicitSolverConfig(
+            theta = 0.5, smooth_E = true, n_smooth_E = 2, coef_smooth_E = 0.5,
+            correct_divE = true, divE_solver = :gmres, divE_shift_mode = :mass_weighted,
+            n_divE_iter = 4, divE_tol = 1.0e-12, divE_max_iter = 80, divE_max_shift = 0.25,
+        )
+        sim_sm = ImplicitPICSimulation(grid_sm, sp_sm; solver_cfg = icfg_sm)
+        init_particles_maxwellian!(sim_sm.species[1], grid_sm; rng = MersenneTwister(1), random_pos = false)
+        init_particles_maxwellian!(sim_sm.species[2], grid_sm; rng = MersenneTwister(2), random_pos = false)
+        init_implicit_fields!(sim_sm; E_fn = (x, y, z) -> (0.01 * sin(2.0 * π * x / 8.0), 0.0, 0.0))
+        c_rho = allocate_cell_mf(grid_sm, 0, 1)
+        function _gauss_norm(s)
+            sum_implicit_species_moments!(s)
+            div_node_to_center!(s.node_E[1], s.center_div_E[1], inv_cell_size(s.grid, 0); is_fake_2d = true)
+            AMReX.copy!(s.node_smooth_E[1], s.node_net_charge[1], 0, 0, 1, Int(AMReX.n_grow(s.node_smooth_E[1])))
+            LingXiaoPIC.apply_ec_smooth!(s.node_smooth_E[1], s.smooth_scratch3[1], s.grid, 0, 2, 0.5)
+            average_node_to_center!(s.node_smooth_E[1], c_rho; is_fake_2d = true)
+            (_, _), de = extract_level_grid_data(s.grid, s.center_div_E[1]; comp = 1)
+            (_, _), rc = extract_level_grid_data(s.grid, c_rho; comp = 1)
+            return norm(4.0 * π .* rc .- de)
+        end
+        r0 = _gauss_norm(sim_sm)
+        divE_cleaning!(sim_sm, 0.1)
+        r1 = _gauss_norm(sim_sm)
+        @test r0 / max(r1, 1.0e-30) > 100.0
     end
 end
