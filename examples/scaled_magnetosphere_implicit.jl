@@ -1,13 +1,18 @@
 # Scaled 2D Global Magnetosphere Benchmark (Implicit Full-PIC A/B Comparison)
 #
 # Compares four inner/outer boundary treatments on an unresolved-Debye-length
-# (dx / lambda_De = 37.7, omega_pe * dt = 3.0, m_i / m_e = 25, R_mp / rho_ci ~ 2.86,
-# M_A ~ 3.57) Fake-2D global magnetosphere under configurable IMF (southward default):
+# (dx / lambda_De = 21.8, omega_pe * dt = 2.0, theta = 0.5, m_i / m_e = 25,
+# R_mp / rho_ci ~ 2.86, M_A ~ 3.57, M_ms ~ 2.64) Fake-2D global magnetosphere
+# under configurable IMF (southward default):
 #   1. `naive`:       BODY_PBC_ABSORB + uncoupled outer injection + base ECSIM
 #   2. `tier1`:       BODY_PBC_LOGICAL_SHEATH + BodyReservoirConfig + pair_couple_bc
 #   3. `tier12`:      Tier 1 + BodyCollarConfig (tapered sigma_par & theta(r)) +
 #                     checkerboard stabilizer (ratio_div_c2c)
-#   4. `tier12_divE`: Tier 1 + Tier 2 + GL-ECSIM divE cleaning (with collar mask_divE)
+#   4. `tier12_divE`:    Tier 1 + Tier 2 + GL-ECSIM divE cleaning (with collar mask_divE)
+#   5. `m1_base`:        Tier 1 + Tier 2 (Mode 1 ECSIM baseline)
+#   6. `m1_upwind`:      Tier 1 + Tier 2 + Mode 1 FLEKS Rusanov curl-upwind B
+#   7. `m1_upwind_divE`: Tier 1 + Tier 2 + curl-upwind B + GL-ECSIM divE cleaning
+#   8. `m2_cc`:          Tier 1 + Tier 2 + Mode 2 exact energy- and charge-conserving implicit PIC
 #
 # Note: Mode 1 uses a single-step (dt) linearized mass matrix M, so max_mode1_subcycles=1
 # keeps M and the particle mover consistent across high-omega_ce*dt regions (RelSIM).
@@ -24,7 +29,11 @@ using LinearAlgebra
 
 const FOUR_PI = 4.0 * π
 
-function _particle_charge_and_kinematics(sp_i::PicParticles, sp_e::PicParticles, R_body::Float64, dx_val::Float64, m_e::Float64, T_sw::Float64)
+function _particle_charge_and_kinematics(
+        sp_i::PicParticles, sp_e::PicParticles,
+        R_body::Float64, dx_val::Float64, m_e::Float64, T_sw::Float64;
+        relativistic::Bool = false,
+    )
     r_shell_hi = R_body + 3.0 * dx_val
     n_i = 0
     q_i_tot = 0.0
@@ -68,7 +77,7 @@ function _particle_charge_and_kinematics(sp_i::PicParticles, sp_e::PicParticles,
             r = hypot(pxv[p], pyv[p])
             if R_body < r <= r_shell_hi
                 w = abs(qp)
-                ke = m_e * u2 / (gam + 1.0)
+                ke = relativistic ? (m_e * u2 / (gam + 1.0)) : (0.5 * m_e * u2)
                 w_shell += w
                 ke_w_shell += w * ke
             end
@@ -188,6 +197,9 @@ function _compute_field_diagnostics(
         bx = bx,
         by = by,
         bz = bz,
+        ex = ex,
+        ey = ey,
+        ez = ez,
     )
 end
 
@@ -225,14 +237,54 @@ function _write_snapshot_bin(
         write(io, Matrix{Float64}(fdiag.bx))
         write(io, Matrix{Float64}(fdiag.by))
         write(io, Matrix{Float64}(fdiag.bz))
+        write(io, Matrix{Float64}(fdiag.ex))
+        write(io, Matrix{Float64}(fdiag.ey))
+        write(io, Matrix{Float64}(fdiag.ez))
     end
     return nothing
 end
 
+"""
+    _shielded_delta_B(x, y, z, m_dip, B_imf_vec, r1, r2)
+
+Initial perturbation field δB(t = 0) = ∇×((g(r) - 1) A_z ẑ) + B_imf such that
+B_tot(0) = B0 + δB(0) is divergence-free everywhere, equals the unshielded 2D
+line dipole + B_imf for r <= r1, and equals B_imf identically for r >= r2
+(and thus on all outer BC_INFLOW faces), eliminating boundary-frozen dipole tilt.
+"""
+function _shielded_delta_B(x::Real, y::Real, z::Real, m_dip::Real, B_imf_vec, r1::Real, r2::Real)
+    xf = Float64(x)
+    yf = Float64(y)
+    r = hypot(xf, yf)
+    if r <= r1 || r < 1.0e-12
+        return B_imf_vec
+    end
+    r2_inv = 1.0 / (r * r)
+    r4_inv = r2_inv * r2_inv
+    Az = Float64(m_dip) * xf * r2_inv
+    b0x = -2.0 * Float64(m_dip) * xf * yf * r4_inv
+    b0y = Float64(m_dip) * (xf * xf - yf * yf) * r4_inv
+    if r >= r2
+        w = -1.0
+        dg_dr = 0.0
+    else
+        s = (r - r1) / (r2 - r1)
+        g = 1.0 - s^3 * (10.0 - 15.0 * s + 6.0 * s^2)
+        w = g - 1.0
+        dg_dr = -30.0 * s^2 * (1.0 - s)^2 / (r2 - r1)
+    end
+    coeff = Az * dg_dr / r
+    return (
+        B_imf_vec[1] + w * b0x + coeff * yf,
+        B_imf_vec[2] + w * b0y - coeff * xf,
+        B_imf_vec[3],
+    )
+end
+
 function run_magnetosphere_case(
         case_name::String;
-        nsteps::Int = 320,
-        diag_every::Int = 10,
+        nsteps::Int = 480,
+        diag_every::Int = 15,
         out_dir::String,
     )
     # Physical & dimensionless setup (c = 1, omega_pi = 1, d_i = 1)
@@ -240,21 +292,29 @@ function run_magnetosphere_case(
     m_i = 1.0
     m_e = 0.04 # m_i / m_e = 25 => omega_pe = 5.0, d_e = 0.2
     imf_sign = parse(Float64, get(ENV, "IMF_SIGN", "-1.0"))
-    B_imf = 0.06
+    va_over_c = parse(Float64, get(ENV, "VA_OVER_C", "0.06"))
+    B_imf = va_over_c
     B_imf_vec = (0.0, imf_sign * B_imf, 0.0)
-    u_sw = 0.21 # M_A ~ 3.57, rho_{ci,sw} = 3.5 d_i
+    u_sw = 3.5 * va_over_c # M_A ~ 3.57, rho_{ci,sw} = 3.5 d_i
     E_sw_z = -imf_sign * u_sw * B_imf
     E_sw_vec = (0.0, 0.0, E_sw_z)
-    T_sw = 0.125 * B_imf^2 # beta_i = beta_e = 0.25
-    vth_i = sqrt(T_sw / m_i)
-    vth_e = sqrt(T_sw / m_e)
+    beta_i = 0.25
+    beta_e = 0.75 # beta_tot = 1.0, M_ms ~ 2.64
+    T_i_sw = 0.5 * beta_i * B_imf^2
+    T_e_sw = 0.5 * beta_e * B_imf^2
+    vth_i = sqrt(T_i_sw / m_i)
+    vth_e = sqrt(T_e_sw / m_e)
 
     R_body = 3.2
     R_collar = 5.6
     R_mp_init = 10.0
-    m_dip = 24.0
+    m_dip = 400.0 * va_over_c
     dx_val = 0.8
-    dt = 0.6
+    dt = 0.4 * (0.06 / va_over_c)
+
+    use_rel = lowercase(get(ENV, "RELATIVISTIC", "false")) in ("1", "true", "yes")
+    n_smooth_default = (startswith(case_name, "m1_") || case_name == "m2_cc") ? 2 : 4
+    n_smooth_E = parse(Int, get(ENV, "N_SMOOTH_E", string(n_smooth_default)))
 
     gcfg = GridConfig(
         n_cells = (100, 80, 1),
@@ -295,9 +355,12 @@ function run_magnetosphere_case(
         B_body = (0.0, 0.0, 0.0),
     )
 
-    is_tier1_or_2 = (case_name == "tier1" || case_name == "tier12" || case_name == "tier12_divE")
-    is_tier2 = (case_name == "tier12" || case_name == "tier12_divE")
-    use_dive = (case_name == "tier12_divE")
+    is_m2_cc = (case_name == "m2_cc")
+    use_upwind = (case_name == "m1_upwind" || case_name == "m1_upwind_divE")
+    use_dive = (case_name == "tier12_divE" || case_name == "m1_upwind_divE") && !is_m2_cc
+    is_tier1_or_2 = (case_name in ("tier1", "tier12", "tier12_divE", "m1_base", "m1_upwind", "m1_upwind_divE", "m2_cc"))
+    is_tier2 = (case_name in ("tier12", "tier12_divE", "m1_base", "m1_upwind", "m1_upwind_divE", "m2_cc"))
+    fixed_upwind_vel = use_upwind ? parse(Float64, get(ENV, "UPWIND_VEL", "0.25")) : 0.0
 
     pbc = ParticleBCConfig(
         lo = (PBC_INFLOW, PBC_INFLOW, PBC_PERIODIC),
@@ -312,7 +375,7 @@ function run_magnetosphere_case(
         n_theta = 1,
         n_phi = 24,
         reflected_bc = :specular,
-        T_cold_e = 0.5 * T_sw,
+        T_cold_e = 0.5 * T_e_sw,
         min_electrons_per_patch = 2,
         deposit_current = true,
     ) : nothing
@@ -322,8 +385,8 @@ function run_magnetosphere_case(
         r_max = 4.8,
         taper_width = 0.8,
         n_floor = 0.35 * n0,
-        T_ion = 0.5 * T_sw,
-        T_elec = 0.5 * T_sw,
+        T_ion = 0.5 * T_i_sw,
+        T_elec = 0.5 * T_e_sw,
         ppc_target = 8,
         tau_neutralize = 4.0 * dt,
         tau_cool = 10.0 * dt,
@@ -337,11 +400,11 @@ function run_magnetosphere_case(
         taper_width = 1.6,
         sigma_par = 4.0 / (FOUR_PI * dt),
         sigma_perp = 0.0,
-        taper_theta = true,
+        taper_theta = !is_m2_cc,
         theta_inner = 1.0,
         deadbeat_cap = true,
         max_damping = 0.95,
-        mask_divE = true,
+        mask_divE = !is_m2_cc,
     ) : nothing
 
     icfg = ImplicitSolverConfig(
@@ -350,20 +413,27 @@ function run_magnetosphere_case(
         max_iter = 120,
         krylov_type = SOLVER_GMRES,
         precond_type = PRECOND_BLOCK_JACOBI,
-        relativistic = true,
-        pusher = PUSHER_HIGUERA_CARY,
-        smooth_E = true,
-        n_smooth_E = 2,
+        charge_conserving = is_m2_cc,
+        nl_tol = parse(Float64, get(ENV, "NL_TOL", "2.0e-4")),
+        nl_max_iter = parse(Int, get(ENV, "NL_MAX_ITER", "8")),
+        anderson_m = 4,
+        subcycle_cfl = 0.5,
+        subcycle_wc_dt = is_m2_cc ? 2.0 : 0.5,
+        relativistic = use_rel,
+        pusher = use_rel ? PUSHER_HIGUERA_CARY : PUSHER_BORIS,
+        smooth_E = (n_smooth_E > 0),
+        n_smooth_E = n_smooth_E,
         coef_smooth_E = 0.5,
         correct_divE = use_dive,
         divE_solver = :gmres,
         divE_shift_mode = :mass_weighted,
-        n_divE_iter = 4,
+        n_divE_iter = 2,
         divE_tol = 1.0e-4,
-        divE_max_iter = 40,
-        ratio_div_c2c = is_tier2 ? 0.1 : 0.0,
+        divE_max_iter = 30,
+        use_curl_upwind_B = use_upwind,
+        fixed_upwind_vel = fixed_upwind_vel,
+        ratio_div_c2c = (is_tier2 && !is_m2_cc) ? 0.1 : 0.0,
         max_mode1_subcycles = 1,
-        subcycle_wc_dt = 0.5,
     )
 
     sim = ImplicitPICSimulation(
@@ -396,7 +466,7 @@ function run_magnetosphere_case(
 
     init_implicit_fields!(
         sim;
-        B_fn = (x, y, z) -> B_imf_vec,
+        B_fn = (x, y, z) -> _shielded_delta_B(x, y, z, m_dip, B_imf_vec, 6.5, 17.5),
         E_fn = (x, y, z) -> (0.0, 0.0, E_sw_z * f_sw(x, y)),
     )
     sum_implicit_species_moments!(sim)
@@ -418,13 +488,18 @@ function run_magnetosphere_case(
 
     function _record!(step_idx::Int, wall_s::Float64)
         sum_implicit_species_moments!(sim)
-        pdiag = _particle_charge_and_kinematics(sim.species[1], sim.species[2], R_body, dx_val, m_e, T_sw)
+        pdiag = _particle_charge_and_kinematics(
+            sim.species[1], sim.species[2], R_body, dx_val, m_e, T_e_sw;
+            relativistic = use_rel,
+        )
         fdiag = _compute_field_diagnostics(sim, center_rho_buf, R_body, dx_val, n0, E_sw_z)
         last_fdiag = fdiag
         E_B = calc_B_energy(grid, sim.center_B)
         E_E = calc_E_energy(grid, sim.node_E)
         E_i = sim.species_energy[1]
         E_e = sim.species_energy[2]
+        kit_val = is_m2_cc ? sim.last_nl_iters : sim.last_krylov_iters
+        rnorm_val = is_m2_cc ? sim.last_nl_rnorm : sim.last_krylov_rnorm
         row = (
             step = step_idx,
             t = sim.time,
@@ -441,8 +516,8 @@ function run_magnetosphere_case(
             max_gamma_e = pdiag.max_gamma_e,
             mean_ke_e_shell_Tsw = pdiag.mean_ke_e_shell_Tsw,
             frac_rel_e = pdiag.frac_rel_e,
-            krylov_iters = sim.last_krylov_iters,
-            krylov_rnorm = sim.last_krylov_rnorm,
+            krylov_iters = kit_val,
+            krylov_rnorm = rnorm_val,
             E_B = E_B,
             E_E = E_E,
             E_i = E_i,
@@ -478,15 +553,19 @@ function run_magnetosphere_case(
 
         E_B_chk = calc_B_energy(grid, sim.center_B)
         E_E_chk = calc_E_energy(grid, sim.node_E)
-        if !isfinite(sim.last_krylov_rnorm) || !isfinite(E_B_chk) || !isfinite(E_E_chk)
+        rnorm_chk = is_m2_cc ? sim.last_nl_rnorm : sim.last_krylov_rnorm
+        if !isfinite(rnorm_chk) || !isfinite(E_B_chk) || !isfinite(E_E_chk)
             failed_step = s
             @printf("[%s] ABORTED at step %d: non-finite state detected (rnorm=%g, E_B=%g, E_E=%g)\n",
-                case_name, s, sim.last_krylov_rnorm, E_B_chk, E_E_chk)
+                case_name, s, rnorm_chk, E_B_chk, E_E_chk)
             break
         end
 
         if s % diag_every == 0 || s == nsteps
             rk = _record!(s, dt_wall)
+            if s % 60 == 0 && last_fdiag !== nothing
+                _write_snapshot_bin(snap_path, sim, last_fdiag, n0, m_i, m_e, R_body, R_collar)
+            end
             if s % max(diag_every, 20) == 0 || s == nsteps
                 @printf(
                     "[%s] step %3d (t=%.1f): rms_rq_sh=%.3e max_rq_sh=%.3e rms_Ep=%.3e max_gam=%.4f ke_sh=%.2f kit=%d (%.3fs)\n",
@@ -532,8 +611,8 @@ function main()
     try
         cases_str = get(ENV, "CASES", "naive,tier1,tier12,tier12_divE")
         cases = filter(!isempty, strip.(split(cases_str, ",")))
-        nsteps = parse(Int, get(ENV, "NSTEPS", "320"))
-        diag_every = parse(Int, get(ENV, "DIAG_EVERY", "10"))
+        nsteps = parse(Int, get(ENV, "NSTEPS", "480"))
+        diag_every = parse(Int, get(ENV, "DIAG_EVERY", "15"))
         out_dir = get(
             ENV,
             "OUT_DIR",
@@ -541,10 +620,16 @@ function main()
         )
         mkpath(out_dir)
 
+        va_over_c = parse(Float64, get(ENV, "VA_OVER_C", "0.06"))
+        use_rel = lowercase(get(ENV, "RELATIVISTIC", "false")) in ("1", "true", "yes")
+        n_smooth_env = get(ENV, "N_SMOOTH_E", "auto")
+        dx_val = 0.8
+        dt_val = 0.4 * (0.06 / va_over_c)
+        lambda_de = sqrt(0.5 * 0.75 * va_over_c^2 / 0.04) / 5.0
         @printf("=== Scaled 2D Global Magnetosphere (Implicit Full-PIC) ===\n")
         @printf(
-            "dx/lambda_De = 37.7, omega_pe*dt = 3.0, m_i/m_e = 25, R_mp/rho_ci ~ 2.86, M_A ~ 3.57, nsteps = %d\n",
-            nsteps,
+            "v_A/c = %.3f, dx/lambda_De = %.1f, omega_pe*dt = %.1f, theta = 0.5, rel = %s, n_smooth_E = %s, m_i/m_e = 25, nsteps = %d\n",
+            va_over_c, dx_val / lambda_de, 5.0 * dt_val, string(use_rel), n_smooth_env, nsteps,
         )
         @printf("Output directory: %s\n\n", out_dir)
 
