@@ -225,20 +225,31 @@ function run_magnetosphere_hybrid(;
 
     b0_model = LineDipoleB0((0.0, 0.0), (0.0, -m_dip); r_min = 0.5 * R_body)
 
+    y_bc_mode = lowercase(get(ENV, "Y_BC", "open"))
+    fbc_y, pbc_y = if y_bc_mode == "open"
+        (BC_OUTFLOW, PBC_OPEN)
+    elseif y_bc_mode == "outflow"
+        (BC_OUTFLOW, PBC_OUTFLOW)
+    elseif y_bc_mode == "inflow"
+        (BC_INFLOW, PBC_INFLOW)
+    else
+        throw(ArgumentError("Unsupported Y_BC=$y_bc_mode (expected open, outflow, or inflow)"))
+    end
+
     fbc = FieldBCConfig(
-        lo = (BC_INFLOW, BC_INFLOW, BC_PERIODIC),
-        hi = (BC_OUTFLOW, BC_INFLOW, BC_PERIODIC),
-        fixed_B_lo = (B_imf_vec, B_imf_vec, (0.0, 0.0, 0.0)),
-        fixed_B_hi = ((0.0, 0.0, 0.0), B_imf_vec, (0.0, 0.0, 0.0)),
-        fixed_E_lo = (E_sw_vec, E_sw_vec, (0.0, 0.0, 0.0)),
-        fixed_E_hi = ((0.0, 0.0, 0.0), E_sw_vec, (0.0, 0.0, 0.0)),
+        lo = (BC_INFLOW, fbc_y, BC_PERIODIC),
+        hi = (BC_OUTFLOW, fbc_y, BC_PERIODIC),
+        fixed_B_lo = (B_imf_vec, fbc_y == BC_INFLOW ? B_imf_vec : (0.0, 0.0, 0.0), (0.0, 0.0, 0.0)),
+        fixed_B_hi = ((0.0, 0.0, 0.0), fbc_y == BC_INFLOW ? B_imf_vec : (0.0, 0.0, 0.0), (0.0, 0.0, 0.0)),
+        fixed_E_lo = (E_sw_vec, fbc_y == BC_INFLOW ? E_sw_vec : (0.0, 0.0, 0.0), (0.0, 0.0, 0.0)),
+        fixed_E_hi = ((0.0, 0.0, 0.0), fbc_y == BC_INFLOW ? E_sw_vec : (0.0, 0.0, 0.0), (0.0, 0.0, 0.0)),
         body_mode = BODY_LINETIED,
         B_body = (0.0, 0.0, 0.0),
     )
 
     pbc = ParticleBCConfig(
-        lo = (PBC_INFLOW, PBC_INFLOW, PBC_PERIODIC),
-        hi = (PBC_OUTFLOW, PBC_INFLOW, PBC_PERIODIC),
+        lo = (PBC_INFLOW, pbc_y, PBC_PERIODIC),
+        hi = (PBC_OUTFLOW, pbc_y, PBC_PERIODIC),
         absorb_at_body = true,
     )
     inflow_cfg = LingXiaoPIC.inflow_bc_from_species(species_cfgs, pbc)
@@ -441,10 +452,11 @@ function main()
         dx_val = parse(Float64, get(ENV, "DX", "0.8"))
         dt = parse(Float64, get(ENV, "DT", string(0.4 * (0.06 / va_over_c))))
         n_subcycle = parse(Int, get(ENV, "N_SUBCYCLE", "10"))
+        y_bc_mode = lowercase(get(ENV, "Y_BC", "open"))
         @printf("=== Scaled 2D Global Magnetosphere (Hybrid-PIC) ===\n")
         @printf(
-            "R_mp=%.1f, dx=%.2f, dt=%.3f, n_sub=%d, v_A/c=%.3f, beta_i=%.2f, beta_e=%.2f, ppc=%dx%d, shape=%d, pc=%s, sm_m=%d(%.2f), sm_E=%s(%d), up_th=%.1f, eta=%.4f, gamma_e=%.3f, pe_eq=%s, nsteps=%d, snap_every=%d\n",
-            r_mp, dx_val, dt, n_subcycle, va_over_c, beta_i, beta_e, ppc_n, ppc_n, shape_order, string(use_pc),
+            "R_mp=%.1f, dx=%.2f, dt=%.3f, n_sub=%d, y_bc=%s, v_A/c=%.3f, beta_i=%.2f, beta_e=%.2f, ppc=%dx%d, shape=%d, pc=%s, sm_m=%d(%.2f), sm_E=%s(%d), up_th=%.1f, eta=%.4f, gamma_e=%.3f, pe_eq=%s, nsteps=%d, snap_every=%d\n",
+            r_mp, dx_val, dt, n_subcycle, y_bc_mode, va_over_c, beta_i, beta_e, ppc_n, ppc_n, shape_order, string(use_pc),
             n_smooth_m, coef_smooth_m, string(smooth_e), n_smooth_e, upwind_theta, eta_res, electron_gamma, string(use_pe_eq), nsteps, snap_every,
         )
         @printf("Output directory: %s\n\n", out_dir)
