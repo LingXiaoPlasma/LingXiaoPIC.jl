@@ -116,7 +116,7 @@ using AMReX
         sp_e = SpeciesConfig(name = "e", charge = -1.0, mass = 1.0, ppc = (1, 1, 1), density = 0.0)
         sp_i = SpeciesConfig(name = "i", charge = 1.0, mass = 100.0, ppc = (1, 1, 1), density = 0.0)
 
-        function _mm_xx_sum(Ex_val::Float64, pusher_val::PusherType, u0::NTuple{3, Float64})
+        function _mm_xx_sum(Ex_val::Float64, pusher_val::PusherType, u0::NTuple{3, Float64}; use_E_pred::Bool = false)
             icfg = ImplicitSolverConfig(theta = 0.5, relativistic = true, pusher = pusher_val)
             sim = ImplicitPICSimulation(grid, [sp_e, sp_i]; solver_cfg = icfg)
             AMReX.set_val!(sim.center_B[1], 0.0)
@@ -156,7 +156,11 @@ using AMReX
             AMReX.redistribute!(sp.pc)
 
             dt = 0.2
-            calc_mass_matrix!(sim, dt)
+            if use_E_pred
+                calc_mass_matrix!(sim, dt; E_pred = sim.node_E)
+            else
+                calc_mass_matrix!(sim, dt)
+            end
             tot = Ref(0.0)
             AMReX.each_fab(sim.node_mm[1]) do mfi, vbx, m_arr
                 ns_arr = AMReX.iarray4(grid.node_status[1], mfi)
@@ -180,8 +184,10 @@ using AMReX
         @test isapprox(mm_boris_0, mm_vay_0; rtol = 1.0e-12)
         @test isapprox(mm_boris_0, mm_hc_0; rtol = 1.0e-12)
 
-        # Accelerating Ex < 0 for negatively charged electron: g1 > g0 => RelSIM mass matrix decreases via 1/gamma_bar
-        mm_vay_E = _mm_xx_sum(-5.0, PUSHER_VAY, u0)
+        # Default single-pass Mode 1 freezes 1/gamma_0 (provably energy-dissipative); explicit E_pred decreases via 1/gamma_bar
+        mm_vay_default = _mm_xx_sum(-5.0, PUSHER_VAY, u0)
+        @test isapprox(mm_vay_default, mm_vay_0; rtol = 1.0e-12)
+        mm_vay_E = _mm_xx_sum(-5.0, PUSHER_VAY, u0; use_E_pred = true)
         @test mm_vay_E < 0.85 * mm_vay_0
 
         # Mode 1 & Mode 2 relativistic multi-step stability
@@ -340,6 +346,56 @@ using AMReX
         end
         @test p_in_moved[] == 0.0
         @test p_out_moved[] > 1.0e-5
+
+        # 6. No-ratchet guard prevents particle just outside w = mask_divE_threshold from crossing inside
+        sp_nr = [
+            SpeciesConfig(name = "e", charge = -1.0, mass = 1.0, ppc = (1, 1, 1), density = 0.0, is_neutral = false),
+            SpeciesConfig(name = "i", charge = 1.0, mass = 25.0, ppc = (1, 1, 1), density = 0.0, is_neutral = false),
+        ]
+        bc_nr = BodyCollarConfig(
+            r_min = 0.0, r_max = 0.5, taper_width = 0.25, sigma_par = 2.0,
+            mask_divE = true, mask_divE_threshold = 0.5,
+        )
+        sim_nr = ImplicitPICSimulation(
+            grid, sp_nr;
+            solver_cfg = ImplicitSolverConfig(correct_divE = true, n_divE_iter = 2, divE_tol = 1.0e-12),
+            body_collar = bc_nr,
+        )
+        AMReX.each_fab(sim_nr.node_grad_phi[1]) do _, vbx, g_arr
+            frx, fry, frz = axes(g_arr)[1:3]
+            for k in frz, j in fry, i in frx
+                g_arr[i, j, k, 1] = -2.0
+                g_arr[i, j, k, 2] = 0.0
+                g_arr[i, j, k, 3] = 0.0
+            end
+        end
+        # Threshold radius where w == 0.5 is r = r_max - 0.5 * taper_width = 0.375; place particle just outside at x = 0.39
+        AMReX.each_fab(grid.cell_status[1]) do mfi, vbx, _
+            rx, ry, _ = AMReX.bounds(vbx)
+            if 5 in rx && 4 in ry
+                gidx = Int(AMReX.grid_index(mfi)); tidx = Int(AMReX.local_tile_index(mfi))
+                AMReX.ensure_tile!(sim_nr.species[1].pc, Int32(0), Int32(gidx), Int32(tidx))
+                AMReX.resize_tile!(sim_nr.species[1].pc, Int32(0), Int32(gidx), Int32(tidx), 1)
+                sv = AMReX.tile_soa_views(sim_nr.species[1].pc, 0, gidx, tidx, Val(4), Val(1))
+                sv.idcpu[1] = AMReX.pack_idcpu(1, Int(AMReX.mpi_rank()))
+                sv.px[1] = 0.39; sv.py[1] = 0.0; sv.pz[1] = 0.0
+                sv.real[iqp_][1] = -cell_volume(grid, 0)
+                sv.real[iup_][1] = 0.0; sv.real[ivp_][1] = 0.0; sv.real[iwp_][1] = 0.0
+                sv.int[isupID_][1] = Int32(1)
+            end
+        end
+        AMReX.redistribute!(sim_nr.species[1].pc)
+        LingXiaoPIC._shift_particles_divE!(sim_nr.species[1], grid, sim_nr.node_grad_phi, :mass_weighted, 0.2; body_collar = bc_nr)
+        w_after = Ref(1.0)
+        AMReX.each_particle_tile(sim_nr.species[1].pc) do pti
+            idv = AMReX.idcpu_vec(pti)
+            pxv, pyv, _ = AMReX.pos_vecs(pti)
+            for p in 1:length(idv)
+                AMReX.is_valid_idcpu(idv[p]) || continue
+                w_after[] = LingXiaoPIC._collar_weight_at(pxv[p], pyv[p], 0.0, (0.0, 0.0, 0.0), true, bc_nr)
+            end
+        end
+        @test w_after[] < bc_nr.mask_divE_threshold
     end
 
     @testset "Checkerboard Stabilizer (ratio_div_c2c)" begin
@@ -890,5 +946,77 @@ using AMReX
         divE_cleaning!(sim_sm, 0.1)
         r1 = _gauss_norm(sim_sm)
         @test r0 / max(r1, 1.0e-30) > 100.0
+
+        # Mode 1 (!charge_conserving) with n_smooth_E = 4 must remain free of
+        # partial-deconvolution (G(S) > 1) wave resonance over multi-step drifting SW.
+        B_m1 = 0.06
+        u_m1 = 0.21
+        E_m1 = u_m1 * B_m1
+        vthi_m1 = sqrt(0.5 * 0.25 * B_m1^2 / m_i)
+        vthe_m1 = sqrt(0.5 * 0.75 * B_m1^2 / m_e)
+        grid_m1 = PICGrid(GridConfig(n_cells = (24, 8, 1), prob_lo = (0.0, 0.0, -0.4), prob_hi = (19.2, 6.4, 0.4), is_periodic = (true, true, true)))
+        sp_m1 = [
+            SpeciesConfig(name = "H+", charge = 1.0, mass = m_i, ppc = (4, 4, 1), density = n0 * m_i, u_bulk = (u_m1, 0.0, 0.0), u_th = (vthi_m1, vthi_m1, vthi_m1), quiet_start = true),
+            SpeciesConfig(name = "e-", charge = -1.0, mass = m_e, ppc = (4, 4, 1), density = n0 * m_e, u_bulk = (u_m1, 0.0, 0.0), u_th = (vthe_m1, vthe_m1, vthe_m1), quiet_start = true),
+        ]
+        icfg_m1 = ImplicitSolverConfig(
+            theta = 0.5, tol = 1.0e-6, max_iter = 60, relativistic = true, pusher = PUSHER_HIGUERA_CARY,
+            charge_conserving = false, smooth_E = true, n_smooth_E = 4, coef_smooth_E = 0.5,
+            correct_divE = true, divE_solver = :gmres, divE_shift_mode = :mass_weighted,
+            n_divE_iter = 2, divE_tol = 1.0e-4, divE_max_iter = 40, divE_max_shift = 0.25,
+        )
+        sim_m1 = ImplicitPICSimulation(grid_m1, sp_m1; solver_cfg = icfg_m1)
+        init_particles_maxwellian!(sim_m1.species[1], grid_m1; rng = MersenneTwister(7101), random_pos = false)
+        init_particles_maxwellian!(sim_m1.species[2], grid_m1; rng = MersenneTwister(7102), random_pos = false)
+        init_implicit_fields!(sim_m1; B_fn = (x, y, z) -> (0.0, -B_m1, 0.0), E_fn = (x, y, z) -> (0.0, 0.0, E_m1))
+        for _ in 1:60
+            step_implicit_pic!(sim_m1, 0.4)
+        end
+        sum_implicit_species_moments!(sim_m1)
+        (_, _), rq_m1 = extract_level_grid_data(grid_m1, sim_m1.node_net_charge[1]; comp = 1)
+        (_, _), rho_e_m1 = extract_level_grid_data(grid_m1, sim_m1.node_plasma[2][1]; comp = iRho_)
+        rq_n = rq_m1 ./ n0
+        ne_n = rho_e_m1 ./ (m_e * n0)
+        rq_mean = sum(rq_n) / length(rq_n)
+        rq_std = sqrt(sum((rq_n .- rq_mean) .^ 2) / length(rq_n))
+        @test rq_std < 0.30
+        @test minimum(ne_n) > 0.30
+        @test maximum(ne_n) < 2.2
+    end
+
+    @testset "RelSIM Mode 1 Drifting-SW Energy Boundedness at theta = 0.5" begin
+        FOUR_PI_R = 4.0 * π
+        n0_r = 1.0 / FOUR_PI_R
+        m_i_r = 1.0
+        m_e_r = 0.04
+        B_r = 0.06
+        u_r = 0.21
+        E_r = u_r * B_r
+        Ti_r = 0.125 * B_r^2
+        vthi_r = sqrt(Ti_r / m_i_r)
+        vthe_r = sqrt(Ti_r / m_e_r)
+        grid_r = PICGrid(GridConfig(n_cells = (12, 8, 1), prob_lo = (0.0, 0.0, -0.4), prob_hi = (9.6, 6.4, 0.4), is_periodic = (true, true, true)))
+        sp_r = [
+            SpeciesConfig(name = "H+", charge = 1.0, mass = m_i_r, ppc = (4, 2, 1), density = n0_r * m_i_r, u_bulk = (u_r, 0.0, 0.0), u_th = (vthi_r, vthi_r, vthi_r), quiet_start = true),
+            SpeciesConfig(name = "e-", charge = -1.0, mass = m_e_r, ppc = (4, 2, 1), density = n0_r * m_e_r, u_bulk = (u_r, 0.0, 0.0), u_th = (vthe_r, vthe_r, vthe_r), quiet_start = true),
+        ]
+        icfg_r = ImplicitSolverConfig(
+            theta = 0.5, tol = 1.0e-6, max_iter = 100, relativistic = true, pusher = PUSHER_HIGUERA_CARY,
+            smooth_E = true, n_smooth_E = 2, coef_smooth_E = 0.5, max_mode1_subcycles = 1,
+        )
+        sim_r2 = ImplicitPICSimulation(grid_r, sp_r; solver_cfg = icfg_r)
+        init_particles_maxwellian!(sim_r2.species[1], grid_r; rng = MersenneTwister(101), random_pos = false)
+        init_particles_maxwellian!(sim_r2.species[2], grid_r; rng = MersenneTwister(102), random_pos = false)
+        init_implicit_fields!(sim_r2; B_fn = (x, y, z) -> (0.0, -B_r, 0.0), E_fn = (x, y, z) -> (0.0, 0.0, E_r))
+        sum_implicit_species_moments!(sim_r2)
+        Et0 = calc_B_energy(grid_r, sim_r2.center_B) + calc_E_energy(grid_r, sim_r2.node_E) +
+            sim_r2.species_energy[1] + sim_r2.species_energy[2]
+        for _ in 1:80
+            step_implicit_pic!(sim_r2, 0.6)
+        end
+        sum_implicit_species_moments!(sim_r2)
+        Et1 = calc_B_energy(grid_r, sim_r2.center_B) + calc_E_energy(grid_r, sim_r2.node_E) +
+            sim_r2.species_energy[1] + sim_r2.species_energy[2]
+        @test Et1 / Et0 <= 1.02
     end
 end

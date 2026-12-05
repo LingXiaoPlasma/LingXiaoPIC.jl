@@ -330,7 +330,7 @@ end
 # Implicit PIC Solver & Collisions
 # ---------------------------------------------------------------------------
 
-@noinline function _gpu_calc_mass_matrix!(::Any, ::Float64)::Nothing
+@noinline function _gpu_calc_mass_matrix!(::Any, ::Float64, ::Any = nothing)::Nothing
     return _ka_ext_missing("_gpu_calc_mass_matrix!")
 end
 
