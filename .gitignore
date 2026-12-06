@@ -4,6 +4,8 @@ Manifest.toml
 plt*/
 chk*/
 *.out
+*.bin
+*.csv
 docs/build/
 docs/node_modules/
 docs/package.json
