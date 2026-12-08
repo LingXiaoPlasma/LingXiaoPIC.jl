@@ -9,6 +9,7 @@
 #   OMP_NUM_THREADS=1 julia --project=LingXiaoPIC.jl LingXiaoPIC.jl/examples/scaled_magnetosphere_hybrid.jl
 
 using AMReX
+using LingXiaoBase: ScaledMagnetosphere2DSpec, magnetosphere_sw_taper, shielded_line_dipole_delta_B
 using LingXiaoPIC
 using Printf
 using Random
@@ -17,32 +18,7 @@ using Statistics
 const FOUR_PI = 4.0 * π
 
 function _shielded_delta_B(x::Real, y::Real, z::Real, m_dip::Real, B_imf_vec, r1::Real, r2::Real)
-    xf = Float64(x)
-    yf = Float64(y)
-    r = hypot(xf, yf)
-    if r <= r1 || r < 1.0e-12
-        return B_imf_vec
-    end
-    r2_inv = 1.0 / (r * r)
-    r4_inv = r2_inv * r2_inv
-    Az = Float64(m_dip) * xf * r2_inv
-    b0x = -2.0 * Float64(m_dip) * xf * yf * r4_inv
-    b0y = Float64(m_dip) * (xf * xf - yf * yf) * r4_inv
-    if r >= r2
-        w = -1.0
-        dg_dr = 0.0
-    else
-        s = (r - r1) / (r2 - r1)
-        g = 1.0 - s^3 * (10.0 - 15.0 * s + 6.0 * s^2)
-        w = g - 1.0
-        dg_dr = -30.0 * s^2 * (1.0 - s)^2 / (r2 - r1)
-    end
-    coeff = Az * dg_dr / r
-    return (
-        B_imf_vec[1] + w * b0x + coeff * yf,
-        B_imf_vec[2] + w * b0y - coeff * xf,
-        B_imf_vec[3],
-    )
+    return shielded_line_dipole_delta_B(x, y, m_dip, B_imf_vec, r1, r2)
 end
 
 function _compute_hybrid_diagnostics(
@@ -157,33 +133,34 @@ function run_magnetosphere_hybrid(;
     case_tag = get(ENV, "CASE_TAG", "hybrid")
     n0 = 1.0 / FOUR_PI
     m_i = 1.0
+    spec0 = ScaledMagnetosphere2DSpec()
     imf_sign = parse(Float64, get(ENV, "IMF_SIGN", "-1.0"))
     va_over_c = parse(Float64, get(ENV, "VA_OVER_C", "0.06"))
     B_imf = va_over_c
     B_imf_vec = (0.0, imf_sign * B_imf, 0.0)
-    u_sw = 3.5 * va_over_c
+    u_sw = spec0.u_sw * va_over_c
     E_sw_z = -imf_sign * u_sw * B_imf
     E_sw_vec = (0.0, 0.0, E_sw_z)
-    beta_i = parse(Float64, get(ENV, "BETA_I", "0.25"))
-    beta_e = parse(Float64, get(ENV, "BETA_E", "0.75"))
+    beta_i = parse(Float64, get(ENV, "BETA_I", string(spec0.beta_i)))
+    beta_e = parse(Float64, get(ENV, "BETA_E", string(spec0.beta_e)))
     T_i_sw = 0.5 * beta_i * B_imf^2
     T_e_sw = 0.5 * beta_e * B_imf^2
     vth_i = sqrt(T_i_sw / m_i)
 
-    R_mp_init = parse(Float64, get(ENV, "R_MP", "10.0"))
-    scale = R_mp_init / 10.0
-    R_body = 3.2 * scale
-    R_collar = 5.6 * scale
-    m_dip = 400.0 * scale * scale * va_over_c
-    r_shield_1 = 6.5 * scale
-    r_shield_2 = 17.5 * scale
-    tanh_width = 1.5 * scale
+    R_mp_init = parse(Float64, get(ENV, "R_MP", string(spec0.R_mp_di)))
+    scale = R_mp_init / spec0.R_mp_di
+    R_body = spec0.R_body_di * scale
+    R_collar = spec0.R_collar_di * scale
+    m_dip = spec0.m_dip * scale * scale * va_over_c
+    r_shield_1 = spec0.r_shield_1 * scale
+    r_shield_2 = spec0.r_shield_2 * scale
+    tanh_width = spec0.tanh_width * scale
 
     dx_val = parse(Float64, get(ENV, "DX", "0.8"))
     dt = parse(Float64, get(ENV, "DT", string(0.4 * (0.06 / va_over_c))))
-    x_lo = parse(Float64, get(ENV, "X_LO", string(-36.0 * scale)))
-    x_hi = parse(Float64, get(ENV, "X_HI", string(44.0 * scale)))
-    y_half = parse(Float64, get(ENV, "Y_HALF", string(32.0 * scale)))
+    x_lo = parse(Float64, get(ENV, "X_LO", string(spec0.x_lo_di * scale)))
+    x_hi = parse(Float64, get(ENV, "X_HI", string(spec0.x_hi_di * scale)))
+    y_half = parse(Float64, get(ENV, "Y_HALF", string(spec0.y_half_di * scale)))
     nx = round(Int, (x_hi - x_lo) / dx_val)
     ny = round(Int, (2.0 * y_half) / dx_val)
     n_subcycle = parse(Int, get(ENV, "N_SUBCYCLE", "10"))
@@ -301,7 +278,7 @@ function run_magnetosphere_hybrid(;
         body_reservoir = body_reservoir,
     )
 
-    f_sw(x, y) = 0.5 * (1.0 + tanh((hypot(x, y) - R_mp_init) / tanh_width))
+    f_sw(x, y) = magnetosphere_sw_taper(x, y, R_mp_init, tanh_width)
     n_init_frac(x, y) = 0.35 + 0.65 * f_sw(x, y)
     density_fn_i(x, y, z) = n_init_frac(x, y) * n0 * m_i
     u_bulk_fn(x, y, z) = (u_sw * f_sw(x, y), 0.0, 0.0)
