@@ -616,7 +616,7 @@ function main()
         out_dir = get(
             ENV,
             "OUT_DIR",
-            "/home/hyzhou/.gemini/antigravity/brain/ae56eac3-8321-4fd7-8120-e77735b89742/scratch/magnetosphere",
+            joinpath(@__DIR__, "output", "scaled_magnetosphere_implicit"),
         )
         mkpath(out_dir)
 
