@@ -49,12 +49,12 @@ end
 @doc raw"""
     BodyFieldBCType
 
-Internal spherical obstacle (planetary body) boundary condition types:
+Internal obstacle (planetary/arbitrary body) boundary condition types:
 - `BODY_NONE`: No internal body obstacle.
 - `BODY_INSULATING`: Insulating obstacle ($\mathbf{B}$ passes through unpinned, zeroed interior $\mathbf{E}$).
-- `BODY_LINETIED`: Line-tied ionosphere obstacle (damped electric field inside $r \le R_{\text{body}}$).
-- `BODY_CONDUCTING`: Perfectly conducting spherical core ($\mathbf{E} = \mathbf{0}$ inside $r \le R_{\text{body}}$).
-- `BODY_IONOSPHERE`: Ionospheric potential-mapped convection electric field ($\mathbf{E} = -\nabla\Phi + \mathbf{E}_{\text{corot}}$) inside $r \le R_{\text{body}}$ coupled via `IonosphereElectrodynamics.jl`.
+- `BODY_LINETIED`: Line-tied ionosphere obstacle (damped electric field inside the body).
+- `BODY_CONDUCTING`: Perfectly conducting obstacle ($\mathbf{E} = \mathbf{0}$ inside body interior, tangential $\mathbf{E}$ and normal $\mathbf{B}$ zeroed on surface shell).
+- `BODY_IONOSPHERE`: Ionospheric potential-mapped convection electric field ($\mathbf{E} = -\nabla\Phi + \mathbf{E}_{\text{corot}}$) inside $r \le R_{\text{body}}$ coupled via `IonosphereElectrodynamics.jl` (spherical bodies only).
 """
 @enum BodyFieldBCType begin
     BODY_NONE
@@ -67,13 +67,13 @@ end
 @doc raw"""
     BodyParticleBCType
 
-Internal spherical obstacle (planetary body) macro-particle boundary condition modes:
-- `BODY_PBC_ABSORB`: Absorb (invalidate) particles crossing $r \le R_{\text{body}}$.
-- `BODY_PBC_REFLECT`: Specularly reflect particles crossing $r \le R_{\text{body}}$.
+Internal obstacle macro-particle boundary condition modes:
+- `BODY_PBC_ABSORB`: Absorb (invalidate) particles entering the body.
+- `BODY_PBC_REFLECT`: Specularly reflect particles off the body surface.
 - `BODY_PBC_LOGICAL_SHEATH`: Sub-grid Debye floating logical sheath (Parker et al. 1993)
-  enforcing net-zero charge flux per angular patch by energy-sorting incident electrons.
+  enforcing net-zero charge flux per angular patch by energy-sorting incident electrons (spherical bodies only).
 - `BODY_PBC_IONO_SHEATH`: FAC-aware ionospheric logical sheath matching parallel
-  Birkeland current $J_{\parallel}$ while regulating exterior net charge buildup.
+  Birkeland current $J_{\parallel}$ while regulating exterior net charge buildup (spherical bodies only).
 """
 @enum BodyParticleBCType begin
     BODY_PBC_ABSORB
@@ -370,7 +370,8 @@ end
 """
     GridConfig(; n_cells, prob_lo, prob_hi, is_periodic, max_level, ...)
 
-Configuration for the `PICGrid` domain, resolution, AMR hierarchy, and optional internal spherical obstacle.
+Configuration for the `PICGrid` domain, resolution, AMR hierarchy, and optional internal
+obstacle (spherical via `body_center`/`body_radius`, or arbitrary via `body_shape`).
 """
 Base.@kwdef struct GridConfig
     n_cells::NTuple{3, Int} = (32, 32, 1)
@@ -381,10 +382,31 @@ Base.@kwdef struct GridConfig
     ref_ratio::Int = 2
     max_grid_size::Int = 32
     n_ghost::Int = 2
-    use_body::Bool = false
+    body_shape::Union{Nothing, AbstractGeoShape} = nothing
+    use_body::Bool = (body_shape !== nothing)
     body_center::NTuple{3, Float64} = (0.0, 0.0, 0.0)
     body_radius::Float64 = 0.0
     body_field_bc::BodyFieldBCType = BODY_NONE
+end
+
+function GridConfig(
+        n_cells::NTuple{3, Int},
+        prob_lo::NTuple{3, Float64},
+        prob_hi::NTuple{3, Float64},
+        is_periodic::NTuple{3, Bool},
+        max_level::Int,
+        ref_ratio::Int,
+        max_grid_size::Int,
+        n_ghost::Int,
+        use_body::Bool,
+        body_center::NTuple{3, Float64},
+        body_radius::Float64,
+        body_field_bc::BodyFieldBCType,
+    )
+    return GridConfig(
+        n_cells, prob_lo, prob_hi, is_periodic, max_level, ref_ratio, max_grid_size,
+        n_ghost, nothing, use_body, body_center, body_radius, body_field_bc,
+    )
 end
 
 """

@@ -1500,10 +1500,9 @@ end
 end
 
 @kernel function _project_conducting_body_B_kernel!(
-        d_nb, d_ns, d_b0, @Const(has_b0::Bool),
-        @Const(plo::NTuple{3, FT}), @Const(dx::NTuple{3, FT}), @Const(bc0::NTuple{3, FT}),
-        @Const(is_fake_2d::Bool), @Const(mx::Int), @Const(my::Int), @Const(mz::Int), @Const(nf::Int),
-    ) where {FT <: AbstractFloat}
+        d_nb, d_ns, d_nbn, d_b0, @Const(has_b0::Bool),
+        @Const(mx::Int), @Const(my::Int), @Const(mz::Int), @Const(nf::Int),
+    )
     lin = @index(Global, Linear)
     if lin <= mx * my * mz * nf
         tx0, ty0, tz0, fab_idx = _decode_4d(lin, mx, my, mz)
@@ -1515,12 +1514,15 @@ end
             k = Int(eb.valid_lo[3]) + tz0
             @inbounds st = ens.arr[i, j, k, 1]
             if Bit.is_body(st) && !Bit.is_body_interior(st)
-                nx = plo[1] + i * dx[1] - bc0[1]
-                ny = plo[2] + j * dx[2] - bc0[2]
-                nz = is_fake_2d ? zero(FT) : (plo[3] + k * dx[3] - bc0[3])
-                r = sqrt(nx * nx + ny * ny + nz * nz)
-                if r > zero(FT)
-                    nx /= r; ny /= r; nz /= r
+                nbn = @inbounds d_nbn[fab_idx].arr
+                arr = eb.arr
+                FT = eltype(arr)
+                @inbounds begin
+                    nx = nbn[i, j, k, 1]
+                    ny = nbn[i, j, k, 2]
+                    nz = nbn[i, j, k, 3]
+                end
+                if (nx * nx + ny * ny + nz * nz) > zero(FT)
                     b0x = zero(FT); b0y = zero(FT); b0z = zero(FT)
                     @inbounds if has_b0
                         a0 = d_b0[fab_idx].arr
@@ -1528,7 +1530,6 @@ end
                         b0y = a0[i, j, k, 2]
                         b0z = a0[i, j, k, 3]
                     end
-                    arr = eb.arr
                     @inbounds begin
                         bn = (arr[i, j, k, 1] + b0x) * nx +
                             (arr[i, j, k, 2] + b0y) * ny +
@@ -1544,19 +1545,18 @@ end
 end
 
 function LP._gpu_project_conducting_body_B!(grid::LP.PICGrid, lev::Int, node_B, node_B0)::Nothing
-    plo = LP.prob_lo(grid, lev)
-    dx = LP.cell_size(grid, lev)
-    bc0 = grid.config.body_center
+    (!grid.config.use_body || isempty(grid.node_body_normal)) && return nothing
     has_b0 = node_B0 !== nothing
     _with_ext_stream(; sync_on_exit = true) do
         d_nb = _get_desc(node_B)
         d_ns = _get_desc(grid.node_status[lev + 1])
+        d_nbn = _get_desc(grid.node_body_normal[lev + 1])
         d_b0 = has_b0 ? _get_desc(node_B0) : d_nb
         backend = KA.get_backend(d_nb.entries)
         mx = Int(d_nb.max_valid_dims[1]); my = Int(d_nb.max_valid_dims[2]); mz = Int(d_nb.max_valid_dims[3])
         _launch_3d!(
             _project_conducting_body_B_kernel!, backend, mx, my, mz, d_nb.n_fabs,
-            d_nb, d_ns, d_b0, has_b0, _FT.(plo), _FT.(dx), _FT.(bc0), grid.is_fake_2d, mx, my, mz, d_nb.n_fabs,
+            d_nb, d_ns, d_nbn, d_b0, has_b0, mx, my, mz, d_nb.n_fabs,
         )
         AMReX.fill_boundary!(node_B, LP.geometry(grid, lev))
     end
@@ -1776,10 +1776,9 @@ end
 end
 
 @kernel function _apply_conducting_body_E_bc_kernel!(
-        d_mf, d_ns, @Const(plo::NTuple{3, FT}), @Const(dx::NTuple{3, FT}),
-        @Const(bc0::NTuple{3, FT}), @Const(is_fake_2d::Bool),
+        d_mf, d_ns, d_nbn,
         @Const(mx::Int), @Const(my::Int), @Const(mz::Int), @Const(nf::Int),
-    ) where {FT <: AbstractFloat}
+    )
     lin = @index(Global, Linear)
     if lin <= mx * my * mz * nf
         tx0, ty0, tz0, fab_idx = _decode_4d(lin, mx, my, mz)
@@ -1792,7 +1791,7 @@ end
             @inbounds st = ens.arr[i, j, k, 1]
             if Bit.is_body(st)
                 arr = em.arr
-                z0 = zero(FT)
+                z0 = zero(eltype(arr))
                 if Bit.is_body_interior(st)
                     @inbounds begin
                         arr[i, j, k, 1] = z0
@@ -1800,13 +1799,13 @@ end
                         arr[i, j, k, 3] = z0
                     end
                 else
-                    nx = plo[1] + i * dx[1] - bc0[1]
-                    ny = plo[2] + j * dx[2] - bc0[2]
-                    nz = is_fake_2d ? z0 : (plo[3] + k * dx[3] - bc0[3])
-                    r = sqrt(nx * nx + ny * ny + nz * nz)
-                    if r > z0
-                        inv_r = one(FT) / r
-                        nx *= inv_r; ny *= inv_r; nz *= inv_r
+                    nbn = @inbounds d_nbn[fab_idx].arr
+                    @inbounds begin
+                        nx = nbn[i, j, k, 1]
+                        ny = nbn[i, j, k, 2]
+                        nz = nbn[i, j, k, 3]
+                    end
+                    if (nx * nx + ny * ny + nz * nz) > z0
                         @inbounds begin
                             en = arr[i, j, k, 1] * nx + arr[i, j, k, 2] * ny + arr[i, j, k, 3] * nz
                             arr[i, j, k, 1] = en * nx
@@ -1899,19 +1898,17 @@ function LP._gpu_apply_node_E_bc!(
                     d_mf, d_ns, mx, my, mz, d_mf.n_fabs,
                 )
                 AMReX.fill_boundary!(node_E, geom)
-            elseif bmode == LP.BODY_CONDUCTING
+            elseif bmode == LP.BODY_CONDUCTING && !isempty(grid.node_body_normal)
                 d_ns = _get_desc(grid.node_status[lev + 1])
-                plo_b = LP.prob_lo(grid, lev)
-                dx_b = LP.cell_size(grid, lev)
-                bc0_b = grid.config.body_center
+                d_nbn = _get_desc(grid.node_body_normal[lev + 1])
                 mx = Int(d_mf.max_valid_dims[1]); my = Int(d_mf.max_valid_dims[2]); mz = Int(d_mf.max_valid_dims[3])
                 _launch_3d!(
                     _apply_conducting_body_E_bc_kernel!, backend, mx, my, mz, d_mf.n_fabs,
-                    d_mf, d_ns, _FT.(plo_b), _FT.(dx_b), _FT.(bc0_b), grid.is_fake_2d,
-                    mx, my, mz, d_mf.n_fabs,
+                    d_mf, d_ns, d_nbn, mx, my, mz, d_mf.n_fabs,
                 )
                 AMReX.fill_boundary!(node_E, geom)
             elseif bmode == LP.BODY_IONOSPHERE
+                LP._require_spherical_body(grid, "BODY_IONOSPHERE")
                 if !homogeneous && ionosphere !== nothing
                     pinned = AMReX.pinned_multifab(node_E)
                     AMReX.copy_mf_to_host!(pinned, node_E; nghost = -1, sync = true)

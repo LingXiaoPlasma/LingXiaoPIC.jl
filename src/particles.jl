@@ -243,6 +243,18 @@ function _populate_particles_cells!(
     grid.is_gpu && return _gpu_populate_particles_cells!(
         sp, grid, sample_vel!, density_fn, weight_mod_fn, rng, random_pos, allow_quiet_start,
     )
+    return _populate_particles_cells_typed!(
+        sp, grid, sample_vel!, density_fn, weight_mod_fn, rng, random_pos, allow_quiet_start,
+        grid.body_shape_eff,
+    )
+end
+
+@noinline function _populate_particles_cells_typed!(
+        sp::PicParticles, grid::PICGrid, sample_vel!::SV,
+        density_fn::FD, weight_mod_fn::FW,
+        rng::AbstractRNG, random_pos::Bool, allow_quiet_start::Bool,
+        bshape::BS,
+    )::Int where {SV, FD, FW, BS <: Union{Nothing, AbstractGeoShape}}
     nlev = n_levels(grid)
     ppc = sp.config.ppc
     nx_p = ppc[1]
@@ -256,6 +268,8 @@ function _populate_particles_cells!(
     use_body = grid.config.use_body
     bcenter = grid.config.body_center
     brad2 = grid.config.body_radius^2
+    bblo = grid.body_aabb_lo
+    bbhi = grid.body_aabb_hi
     total_ref = Ref(0)
 
     for lev in 0:(nlev - 1)
@@ -283,17 +297,21 @@ function _populate_particles_cells!(
             for k in rz, j in ry, i in rx
                 Bit.is_refined(status_arr[i, j, k, 1]) && continue
                 if use_body
-                    cx0 = plo[1] + i * dx[1] - bcenter[1]
-                    cy0 = plo[2] + j * dx[2] - bcenter[2]
-                    max_rx = max(abs(cx0), abs(cx0 + dx[1]))
-                    max_ry = max(abs(cy0), abs(cy0 + dx[2]))
-                    max_rz = if grid.is_fake_2d
-                        0.0
-                    else
-                        cz0 = plo[3] + k * dx[3] - bcenter[3]
-                        max(abs(cz0), abs(cz0 + dx[3]))
+                    if bshape === nothing
+                        cx0 = plo[1] + i * dx[1] - bcenter[1]
+                        cy0 = plo[2] + j * dx[2] - bcenter[2]
+                        max_rx = max(abs(cx0), abs(cx0 + dx[1]))
+                        max_ry = max(abs(cy0), abs(cy0 + dx[2]))
+                        max_rz = if grid.is_fake_2d
+                            0.0
+                        else
+                            cz0 = plo[3] + k * dx[3] - bcenter[3]
+                            max(abs(cz0), abs(cz0 + dx[3]))
+                        end
+                        (max_rx * max_rx + max_ry * max_ry + max_rz * max_rz) < brad2 && continue
+                    elseif Bit.is_body(status_arr[i, j, k, 1]) && Bit.is_body_interior(status_arr[i, j, k, 1])
+                        continue
                     end
-                    (max_rx * max_rx + max_ry * max_ry + max_rz * max_rz) < brad2 && continue
                 end
 
                 use_quiet_pair = allow_quiet_start && sp.config.quiet_start && !random_pos && (nx_p % 2 == 0)
@@ -336,7 +354,7 @@ function _populate_particles_cells!(
 
                     if use_body
                         zb = grid.is_fake_2d ? bcenter[3] : zp
-                        if (xp - bcenter[1])^2 + (yp - bcenter[2])^2 + (zb - bcenter[3])^2 < brad2
+                        if _point_inside_body(xp, yp, zb, bcenter, brad2, bshape, bblo, bbhi, grid.is_fake_2d)
                             if use_quiet_pair && !has_pair
                                 skip_pair = true
                                 has_pair = true
@@ -1285,6 +1303,34 @@ or `PUSHER_HIGUERA_CARY`) and B-spline shape order (`1`: CIC, `2`: TSC, `3`: PCS
     return (false, x_out, y_out, z_out, u, v, w)
 end
 
+@inline function _apply_particle_body_bc(
+        x::FT, y::FT, z::FT, u::FT, v::FT, w::FT,
+        bcenter::NTuple{3, FT}, body_radius::FT, brad2::FT,
+        ::Nothing, ::NTuple{3, FT}, ::NTuple{3, FT}, ::FT,
+        absorb::Bool, is_fake_2d::Bool,
+    ) where {FT <: AbstractFloat}
+    return _apply_particle_body_bc(
+        x, y, z, u, v, w, bcenter, body_radius, brad2, absorb, is_fake_2d,
+    )
+end
+
+@inline function _apply_particle_body_bc(
+        x::FT, y::FT, z::FT, u::FT, v::FT, w::FT,
+        bcenter::NTuple{3, FT}, ::FT, brad2::FT,
+        bshape::BS, bblo::NTuple{3, FT}, bbhi::NTuple{3, FT}, dx_min::FT,
+        absorb::Bool, is_fake_2d::Bool,
+    ) where {FT <: AbstractFloat, BS <: AbstractGeoShape}
+    if !_point_inside_body(x, y, z, bcenter, brad2, bshape, bblo, bbhi, is_fake_2d)
+        return (false, x, y, z, u, v, w)
+    elseif absorb
+        return (true, x, y, z, u, v, w)
+    end
+    xn, yn, zn, un, vn, wn = _reflect_at_body_shape(
+        x, y, z, u, v, w, bshape, bblo, bbhi, dx_min, is_fake_2d,
+    )
+    return (false, xn, yn, zn, un, vn, wn)
+end
+
 @inline function _push_particles_tile!(
         E_arr, B_arr, j_arr, has_current::Bool,
         idv, pxv, pyv, pzv, qpv, upv, vpv, wpv, np::Int,
@@ -1293,9 +1339,10 @@ end
         dt::Float64, dt_loc::Float64, inv_dt::Float64, qdto2mc::Float64, q_factor::Float64,
         push_stage::Int, is_neutral::Bool, is_fake_2d::Bool, is_per::NTuple{3, Bool},
         use_body::Bool, bcenter::NTuple{3, Float64}, body_radius::Float64, brad2::Float64,
+        bshape::BS, bblo::NTuple{3, Float64}, bbhi::NTuple{3, Float64}, dx_min::Float64,
         pbc::ParticleBCConfig, trial_only::Bool, relativistic::Bool,
         pusher::PusherType, shape_val::Val{Order}, defer_body_bc::Bool = false
-    ) where {Order}
+    ) where {Order, BS <: Union{Nothing, AbstractGeoShape}}
     @inbounds for p in 1:np
         if !AMReX.is_valid_idcpu(idv[p])
             continue
@@ -1401,7 +1448,8 @@ end
         if use_body && !(defer_body_bc && !is_neutral)
             absorbed_b, xb, yb, zb, ub, vb, wb = _apply_particle_body_bc(
                 x_new, y_new, z_new, unp1, vnp1, wnp1,
-                bcenter, body_radius, brad2, _body_pbc_absorbs(pbc), is_fake_2d,
+                bcenter, body_radius, brad2, bshape, bblo, bbhi, dx_min,
+                _body_pbc_absorbs(pbc), is_fake_2d,
             )
             if absorbed_b
                 idv[p] = AMReX.make_invalid_idcpu(idv[p])
@@ -1438,6 +1486,23 @@ function _push_particles_impl!(
         sp, grid, node_E, node_B, dt, dt_next, push_stage, pbc,
         current_mf, trial_only, relativistic, pusher, shape_val, defer_body_bc, do_redistribute,
     )
+    return _push_particles_impl_typed!(
+        sp, grid, node_E, node_B, dt, dt_next, push_stage, pbc,
+        current_mf, trial_only, relativistic, pusher, shape_val, defer_body_bc, do_redistribute,
+        grid.body_shape_eff,
+    )
+end
+
+@noinline function _push_particles_impl_typed!(
+        sp::PicParticles, grid::PICGrid,
+        node_E::AbstractVector{<:AMReX.JlMultiFab}, node_B::AbstractVector{<:AMReX.JlMultiFab},
+        dt::Float64, dt_next::Float64, push_stage::Int,
+        pbc::ParticleBCConfig,
+        current_mf::Union{Nothing, AbstractVector{<:AMReX.JlMultiFab}},
+        trial_only::Bool, relativistic::Bool, pusher::PusherType, shape_val::Val{Order},
+        defer_body_bc::Bool, do_redistribute::Bool,
+        bshape::BS,
+    ) where {Order, BS <: Union{Nothing, AbstractGeoShape}}
     nlev = n_levels(grid)
     qdto2mc = sp.qom * 0.5 * dt
     dt_loc = 0.5 * (dt + dt_next)
@@ -1451,6 +1516,8 @@ function _push_particles_impl!(
     bcenter = grid.config.body_center
     body_radius = grid.config.body_radius
     brad2 = body_radius^2
+    bblo = grid.body_aabb_lo
+    bbhi = grid.body_aabb_hi
     has_current = current_mf !== nothing
     use_threads = Threads.nthreads() > 1
 
@@ -1458,6 +1525,7 @@ function _push_particles_impl!(
         plo = prob_lo(grid, lev)
         phi = prob_hi(grid, lev)
         dx = cell_size(grid, lev)
+        dx_min = is_fake_2d ? min(dx[1], dx[2]) : min(dx[1], dx[2], dx[3])
         inv_dx = inv_cell_size(grid, lev)
         inv_vol = inv_cell_volume(grid, lev)
         E_mf = node_E[lev + 1]
@@ -1483,8 +1551,8 @@ function _push_particles_impl!(
                     plo, phi, dx, inv_dx, inv_vol,
                     dt, dt_loc, inv_dt, qdto2mc, q_factor,
                     push_stage, is_neutral, is_fake_2d, is_per,
-                    use_body, bcenter, body_radius, brad2, pbc, trial_only,
-                    relativistic, pusher, shape_val, defer_body_bc
+                    use_body, bcenter, body_radius, brad2, bshape, bblo, bbhi, dx_min,
+                    pbc, trial_only, relativistic, pusher, shape_val, defer_body_bc
                 )
             end
         else
@@ -1519,8 +1587,8 @@ function _push_particles_impl!(
                         plo, phi, dx, inv_dx, inv_vol,
                         dt, dt_loc, inv_dt, qdto2mc, q_factor,
                         push_stage, is_neutral, is_fake_2d, is_per,
-                        use_body, bcenter, body_radius, brad2, pbc, trial_only,
-                        relativistic, pusher, shape_val, defer_body_bc
+                        use_body, bcenter, body_radius, brad2, bshape, bblo, bbhi, dx_min,
+                        pbc, trial_only, relativistic, pusher, shape_val, defer_body_bc
                     )
                 end
             else
@@ -1532,8 +1600,8 @@ function _push_particles_impl!(
                         plo, phi, dx, inv_dx, inv_vol,
                         dt, dt_loc, inv_dt, qdto2mc, q_factor,
                         push_stage, is_neutral, is_fake_2d, is_per,
-                        use_body, bcenter, body_radius, brad2, pbc, trial_only,
-                        relativistic, pusher, shape_val, defer_body_bc
+                        use_body, bcenter, body_radius, brad2, bshape, bblo, bbhi, dx_min,
+                        pbc, trial_only, relativistic, pusher, shape_val, defer_body_bc
                     )
                 end
             end

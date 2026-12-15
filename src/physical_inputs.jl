@@ -87,12 +87,13 @@ end
 """
     Domain(; lo, hi, n_cells=(32,32,1), periodic=(true,true,true), max_level=0, ref_ratio=2,
              max_grid_size=32, n_ghost=2, body_center=nothing, body_radius=nothing,
-             body_field_bc=BODY_NONE)
+             body_shape=nothing, body_field_bc=BODY_NONE)
 
 Physical simulation domain. `lo`, `hi`, `body_center`, `body_radius` are lengths.
-A body is enabled when `body_radius` is given.
+A body is enabled when `body_radius` or `body_shape` (already in code units, e.g. from
+[`load_body_mesh`](@ref)) is given.
 """
-Base.@kwdef struct Domain{L, H, BC, BR}
+Base.@kwdef struct Domain{L, H, BC, BR, BS}
     lo::L
     hi::H
     n_cells::NTuple{3, Int} = (32, 32, 1)
@@ -103,6 +104,7 @@ Base.@kwdef struct Domain{L, H, BC, BR}
     n_ghost::Int = 2
     body_center::BC = nothing
     body_radius::BR = nothing
+    body_shape::BS = nothing
     body_field_bc::BodyFieldBCType = BODY_NONE
 end
 
@@ -110,14 +112,19 @@ function to_config(us::AbstractUnitSystem, d::Domain)::GridConfig
     lo = to_code(us, :length, _vec3(d.lo))
     hi = to_code(us, :length, _vec3(d.hi))
     all(hi .> lo) || throw(ArgumentError("Domain: every hi must exceed lo"))
-    use_body = d.body_radius !== nothing
+    use_body = (d.body_radius !== nothing) || (d.body_shape !== nothing)
     bc = d.body_center === nothing ? (0.0, 0.0, 0.0) : to_code(us, :length, _vec3(d.body_center))
-    br = use_body ? to_code(us, :length, d.body_radius) : 0.0
+    br = d.body_radius !== nothing ? to_code(us, :length, d.body_radius) : 0.0
+    if d.body_shape isa SphereShape && d.body_radius === nothing
+        sc = d.body_shape.center
+        bc = (Float64(sc[1]), Float64(sc[2]), Float64(sc[3]))
+        br = Float64(d.body_shape.radius)
+    end
     return GridConfig(;
         n_cells = d.n_cells, prob_lo = lo, prob_hi = hi, is_periodic = d.periodic,
         max_level = d.max_level, ref_ratio = d.ref_ratio, max_grid_size = d.max_grid_size,
-        n_ghost = d.n_ghost, use_body = use_body, body_center = bc, body_radius = br,
-        body_field_bc = d.body_field_bc
+        n_ghost = d.n_ghost, body_shape = d.body_shape, use_body = use_body,
+        body_center = bc, body_radius = br, body_field_bc = d.body_field_bc,
     )
 end
 

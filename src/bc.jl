@@ -614,24 +614,22 @@ function project_conducting_body_B!(
         grid::PICGrid, lev::Int, node_B::AMReX.JlMultiFab,
         node_B0::Union{Nothing, AMReX.JlMultiFab} = nothing,
     )
+    (!grid.config.use_body || isempty(grid.node_body_normal)) && return nothing
     grid.is_gpu && return _gpu_project_conducting_body_B!(grid, lev, node_B, node_B0)
     ns_mf = grid.node_status[lev + 1]
-    plo = prob_lo(grid, lev)
-    dx = cell_size(grid, lev)
-    bc0 = grid.config.body_center
+    nbn_mf = grid.node_body_normal[lev + 1]
     AMReX.each_fab(node_B) do mfi, vbx, arr
         ns = AMReX.iarray4(ns_mf, mfi)
+        nbn = AMReX.array4(nbn_mf, mfi)
         a0 = node_B0 === nothing ? nothing : AMReX.array4(node_B0, mfi)
         rx, ry, rz = AMReX.bounds(vbx)
         @inbounds for k in rz, j in ry, i in rx
             st = ns[i, j, k, 1]
             (Bit.is_body(st) && !Bit.is_body_interior(st)) || continue
-            nx = plo[1] + i * dx[1] - bc0[1]
-            ny = plo[2] + j * dx[2] - bc0[2]
-            nz = grid.is_fake_2d ? 0.0 : plo[3] + k * dx[3] - bc0[3]
-            r = sqrt(nx * nx + ny * ny + nz * nz)
-            r > 0.0 || continue
-            nx /= r; ny /= r; nz /= r
+            nx = nbn[i, j, k, 1]
+            ny = nbn[i, j, k, 2]
+            nz = nbn[i, j, k, 3]
+            (nx * nx + ny * ny + nz * nz) > 0.0 || continue
             b0x = a0 === nothing ? 0.0 : a0[i, j, k, 1]
             b0y = a0 === nothing ? 0.0 : a0[i, j, k, 2]
             b0z = a0 === nothing ? 0.0 : a0[i, j, k, 3]
@@ -808,13 +806,12 @@ end
 end
 
 @noinline function _apply_conducting_body_E_bc!(grid::PICGrid, lev::Int, node_E::AMReX.JlMultiFab)
+    (!grid.config.use_body || isempty(grid.node_body_normal)) && return nothing
     ns_mf = grid.node_status[lev + 1]
-    plo = prob_lo(grid, lev)
-    dx = cell_size(grid, lev)
-    bc0 = grid.config.body_center
-    is_f2d = grid.is_fake_2d
+    nbn_mf = grid.node_body_normal[lev + 1]
     AMReX.each_fab(node_E) do mfi, vbx, arr
         ns_arr = AMReX.iarray4(ns_mf, mfi)
+        nbn = AMReX.array4(nbn_mf, mfi)
         rx, ry, rz = AMReX.bounds(vbx)
         @inbounds for k in rz, j in ry, i in rx
             st = ns_arr[i, j, k, 1]
@@ -824,15 +821,10 @@ end
                 arr[i, j, k, 2] = 0.0
                 arr[i, j, k, 3] = 0.0
             else
-                nx = plo[1] + i * dx[1] - bc0[1]
-                ny = plo[2] + j * dx[2] - bc0[2]
-                nz = is_f2d ? 0.0 : plo[3] + k * dx[3] - bc0[3]
-                r = sqrt(nx * nx + ny * ny + nz * nz)
-                if r > 0.0
-                    inv_r = 1.0 / r
-                    nx *= inv_r
-                    ny *= inv_r
-                    nz *= inv_r
+                nx = nbn[i, j, k, 1]
+                ny = nbn[i, j, k, 2]
+                nz = nbn[i, j, k, 3]
+                if (nx * nx + ny * ny + nz * nz) > 0.0
                     en = arr[i, j, k, 1] * nx + arr[i, j, k, 2] * ny + arr[i, j, k, 3] * nz
                     arr[i, j, k, 1] = en * nx
                     arr[i, j, k, 2] = en * ny
@@ -873,6 +865,7 @@ function _apply_node_E_bc_no_iono!(
 
     bmode = bc.body_mode != BODY_NONE ? bc.body_mode : grid.config.body_field_bc
     if grid.config.use_body
+        bmode == BODY_IONOSPHERE && _require_spherical_body(grid, "BODY_IONOSPHERE")
         if bmode == BODY_LINETIED || bmode == BODY_IONOSPHERE || (bmode == BODY_INSULATING && is_hybrid)
             _apply_body_E_bc!(node_E, grid.node_status[lev + 1], geom)
         elseif bmode == BODY_CONDUCTING
@@ -920,6 +913,7 @@ function apply_node_E_bc!(
         elseif bmode == BODY_CONDUCTING
             _apply_conducting_body_E_bc!(grid, lev, node_E)
         elseif bmode == BODY_IONOSPHERE
+            _require_spherical_body(grid, "BODY_IONOSPHERE")
             apply_ionosphere_E_bc!(node_E, grid, lev, ionosphere; b0 = b0)
         end
     end

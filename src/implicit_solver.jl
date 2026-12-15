@@ -213,6 +213,11 @@ function ImplicitPICSimulation(
         body_reservoir::Union{Nothing, BodyReservoirConfig} = nothing,
         body_collar::Union{Nothing, BodyCollarConfig} = nothing,
     )
+    _is_sheath_body_pbc(part_bc) && _require_spherical_body(
+        grid, "BODY_PBC_LOGICAL_SHEATH / BODY_PBC_IONO_SHEATH",
+    )
+    bmode_eff = field_bc.body_mode != BODY_NONE ? field_bc.body_mode : grid.config.body_field_bc
+    bmode_eff == BODY_IONOSPHERE && _require_spherical_body(grid, "BODY_IONOSPHERE")
     solver_cfg.shape_order == 1 || throw(
         ArgumentError("ImplicitPICSimulation ECsim mass matrix currently supports shape_order == 1 (CIC); got $(solver_cfg.shape_order)")
     )
@@ -328,15 +333,12 @@ function _zero_dirichlet_E_nodes!(
     max_d = grid.is_fake_2d ? 2 : 3
     bmode = bc.body_mode != BODY_NONE ? bc.body_mode : grid.config.body_field_bc
     do_full_body = grid.config.use_body && (bmode == BODY_IONOSPHERE || bmode == BODY_LINETIED)
-    do_cond_body = grid.config.use_body && bmode == BODY_CONDUCTING
+    do_cond_body = grid.config.use_body && bmode == BODY_CONDUCTING && !isempty(grid.node_body_normal)
     rx_dom, ry_dom, rz_dom = grid.domain_bounds[1]
     dlo = (first(rx_dom), first(ry_dom), first(rz_dom))
     dhi = (last(rx_dom) + 1, last(ry_dom) + 1, last(rz_dom) + 1)
     ns_mf = grid.node_status[lev + 1]
-    plo = prob_lo(grid, lev)
-    dx = cell_size(grid, lev)
-    bc0 = grid.config.body_center
-    is_f2d = grid.is_fake_2d
+    nbn_mf = do_cond_body ? grid.node_body_normal[lev + 1] : nothing
     AMReX.each_fab(mf) do mfi, vbx, arr
         rx, ry, rz = AMReX.bounds(vbx)
         if lev == 0 && !all(grid.config.is_periodic)
@@ -369,19 +371,17 @@ function _zero_dirichlet_E_nodes!(
             end
         elseif do_cond_body
             ns_arr = AMReX.iarray4(ns_mf, mfi)
+            nbn_arr = AMReX.array4(nbn_mf, mfi)
             @inbounds for k in rz, j in ry, i in rx
                 st = ns_arr[i, j, k, 1]
                 Bit.is_body(st) || continue
                 if Bit.is_body_interior(st)
                     arr[i, j, k, 1] = 0.0; arr[i, j, k, 2] = 0.0; arr[i, j, k, 3] = 0.0
                 else
-                    nx = plo[1] + i * dx[1] - bc0[1]
-                    ny = plo[2] + j * dx[2] - bc0[2]
-                    nz = is_f2d ? 0.0 : plo[3] + k * dx[3] - bc0[3]
-                    r = sqrt(nx * nx + ny * ny + nz * nz)
-                    if r > 0.0
-                        inv_r = 1.0 / r
-                        nx *= inv_r; ny *= inv_r; nz *= inv_r
+                    nx = nbn_arr[i, j, k, 1]
+                    ny = nbn_arr[i, j, k, 2]
+                    nz = nbn_arr[i, j, k, 3]
+                    if (nx * nx + ny * ny + nz * nz) > 0.0
                         en = arr[i, j, k, 1] * nx + arr[i, j, k, 2] * ny + arr[i, j, k, 3] * nz
                         arr[i, j, k, 1] = en * nx
                         arr[i, j, k, 2] = en * ny
@@ -403,15 +403,12 @@ function _copy_dirichlet_E_nodes!(
     max_d = grid.is_fake_2d ? 2 : 3
     bmode = bc.body_mode != BODY_NONE ? bc.body_mode : grid.config.body_field_bc
     do_full_body = grid.config.use_body && (bmode == BODY_IONOSPHERE || bmode == BODY_LINETIED)
-    do_cond_body = grid.config.use_body && bmode == BODY_CONDUCTING
+    do_cond_body = grid.config.use_body && bmode == BODY_CONDUCTING && !isempty(grid.node_body_normal)
     rx_dom, ry_dom, rz_dom = grid.domain_bounds[1]
     dlo = (first(rx_dom), first(ry_dom), first(rz_dom))
     dhi = (last(rx_dom) + 1, last(ry_dom) + 1, last(rz_dom) + 1)
     ns_mf = grid.node_status[lev + 1]
-    plo = prob_lo(grid, lev)
-    dx = cell_size(grid, lev)
-    bc0 = grid.config.body_center
-    is_f2d = grid.is_fake_2d
+    nbn_mf = do_cond_body ? grid.node_body_normal[lev + 1] : nothing
     AMReX.each_fab(dst) do mfi, vbx, d_arr
         s_arr = AMReX.array4(src, mfi)
         rx, ry, rz = AMReX.bounds(vbx)
@@ -451,6 +448,7 @@ function _copy_dirichlet_E_nodes!(
             end
         elseif do_cond_body
             ns_arr = AMReX.iarray4(ns_mf, mfi)
+            nbn_arr = AMReX.array4(nbn_mf, mfi)
             @inbounds for k in rz, j in ry, i in rx
                 st = ns_arr[i, j, k, 1]
                 Bit.is_body(st) || continue
@@ -459,13 +457,10 @@ function _copy_dirichlet_E_nodes!(
                     d_arr[i, j, k, 2] = s_arr[i, j, k, 2]
                     d_arr[i, j, k, 3] = s_arr[i, j, k, 3]
                 else
-                    nx = plo[1] + i * dx[1] - bc0[1]
-                    ny = plo[2] + j * dx[2] - bc0[2]
-                    nz = is_f2d ? 0.0 : plo[3] + k * dx[3] - bc0[3]
-                    r = sqrt(nx * nx + ny * ny + nz * nz)
-                    if r > 0.0
-                        inv_r = 1.0 / r
-                        nx *= inv_r; ny *= inv_r; nz *= inv_r
+                    nx = nbn_arr[i, j, k, 1]
+                    ny = nbn_arr[i, j, k, 2]
+                    nz = nbn_arr[i, j, k, 3]
+                    if (nx * nx + ny * ny + nz * nz) > 0.0
                         dn = d_arr[i, j, k, 1] * nx + d_arr[i, j, k, 2] * ny + d_arr[i, j, k, 3] * nz
                         sx = s_arr[i, j, k, 1]; sy = s_arr[i, j, k, 2]; sz = s_arr[i, j, k, 3]
                         sn = sx * nx + sy * ny + sz * nz
@@ -1257,7 +1252,7 @@ end
     wy = dj == 0 ? 0.5 : 0.25
     if is_fake_2d
         return sx * idx2 * ((dj == 0 ? 1.0 : 0.0) - wy) +
-               sy * idy2 * ((di == 0 ? 1.0 : 0.0) - wx)
+            sy * idy2 * ((di == 0 ? 1.0 : 0.0) - wx)
     end
     sz = dk == 0 ? 2.0 : -1.0
     wz = dk == 0 ? 0.5 : 0.25
@@ -2397,11 +2392,12 @@ end
         dt::Float64, inv_dt::Float64, qdto2mc::Float64, q_factor::Float64,
         n_pc_iter::Int, is_neutral::Bool, is_fake_2d::Bool, is_per::NTuple{3, Bool},
         use_body::Bool, bcenter::NTuple{3, Float64}, body_radius::Float64, brad2::Float64,
+        bshape::BS, bblo::NTuple{3, Float64}, bbhi::NTuple{3, Float64}, dx_min::Float64,
         pbc::ParticleBCConfig, relativistic::Bool, pusher::PusherType,
         defer_body_bc::Bool = false,
         max_subcycles::Int = 1,
         wc_dt_max::Float64 = 0.25,
-    )
+    ) where {BS <: Union{Nothing, AbstractGeoShape}}
     e_ax = axes(E_arr)
     ex_lo = first(e_ax[1]); ex_hi = last(e_ax[1]) - 1
     ey_lo = first(e_ax[2]); ey_hi = last(e_ax[2]) - 1
@@ -2501,7 +2497,8 @@ end
                 if use_body && !(defer_body_bc && !is_neutral)
                     absorbed_s, xb, yb, zb, ub, vb, wb = _apply_particle_body_bc(
                         x_cur, y_cur, z_cur, u_cur, v_cur, w_cur,
-                        bcenter, body_radius, brad2, _body_pbc_absorbs(pbc), is_fake_2d,
+                        bcenter, body_radius, brad2, bshape, bblo, bbhi, dx_min,
+                        _body_pbc_absorbs(pbc), is_fake_2d,
                     )
                     if absorbed_s
                         idv[p] = AMReX.make_invalid_idcpu(idv[p])
@@ -2529,7 +2526,8 @@ end
         if n_sub == 1 && use_body && !(defer_body_bc && !is_neutral)
             absorbed_b, xb, yb, zb, ub, vb, wb = _apply_particle_body_bc(
                 x_new, y_new, z_new, u_fin, v_fin, w_fin,
-                bcenter, body_radius, brad2, _body_pbc_absorbs(pbc), is_fake_2d,
+                bcenter, body_radius, brad2, bshape, bblo, bbhi, dx_min,
+                _body_pbc_absorbs(pbc), is_fake_2d,
             )
             if absorbed_b
                 idv[p] = AMReX.make_invalid_idcpu(idv[p])
@@ -2566,6 +2564,22 @@ function push_particles_implicit_pc!(
         sp, grid, node_E_theta, node_B, dt, n_pc_iter, pbc, current_mf, relativistic, pusher,
         defer_body_bc, do_redistribute, max_subcycles, wc_dt_max,
     )
+    return _push_particles_implicit_pc_typed!(
+        sp, grid, node_E_theta, node_B, dt, n_pc_iter, pbc, current_mf, relativistic, pusher,
+        defer_body_bc, do_redistribute, max_subcycles, wc_dt_max, grid.body_shape_eff,
+    )
+end
+
+@noinline function _push_particles_implicit_pc_typed!(
+        sp::PicParticles, grid::PICGrid,
+        node_E_theta::AbstractVector{<:AMReX.JlMultiFab}, node_B::AbstractVector{<:AMReX.JlMultiFab},
+        dt::Float64, n_pc_iter::Int, pbc::ParticleBCConfig,
+        current_mf::Union{Nothing, AbstractVector{<:AMReX.JlMultiFab}},
+        relativistic::Bool, pusher::PusherType,
+        defer_body_bc::Bool, do_redistribute::Bool,
+        max_subcycles::Int, wc_dt_max::Float64,
+        bshape::BS,
+    ) where {BS <: Union{Nothing, AbstractGeoShape}}
     nlev = n_levels(grid)
     qdto2mc = sp.qom * 0.5 * dt
     inv_dt = 1.0 / dt
@@ -2578,6 +2592,8 @@ function push_particles_implicit_pc!(
     bcenter = grid.config.body_center
     body_radius = grid.config.body_radius
     brad2 = body_radius^2
+    bblo = grid.body_aabb_lo
+    bbhi = grid.body_aabb_hi
     has_current = current_mf !== nothing
     use_threads = Threads.nthreads() > 1
 
@@ -2585,6 +2601,7 @@ function push_particles_implicit_pc!(
         plo = prob_lo(grid, lev)
         phi = prob_hi(grid, lev)
         dx = cell_size(grid, lev)
+        dx_min = is_fake_2d ? min(dx[1], dx[2]) : min(dx[1], dx[2], dx[3])
         inv_dx = inv_cell_size(grid, lev)
         inv_vol = inv_cell_volume(grid, lev)
         E_mf = node_E_theta[lev + 1]
@@ -2606,7 +2623,8 @@ function push_particles_implicit_pc!(
                     plo, phi, dx, inv_dx, inv_vol,
                     dt, inv_dt, qdto2mc, q_factor,
                     n_pc_iter, is_neutral, is_fake_2d, is_per,
-                    use_body, bcenter, body_radius, brad2, pbc, relativistic, pusher, defer_body_bc,
+                    use_body, bcenter, body_radius, brad2, bshape, bblo, bbhi, dx_min,
+                    pbc, relativistic, pusher, defer_body_bc,
                     max_subcycles, wc_dt_max,
                 )
             end
@@ -2643,7 +2661,8 @@ function push_particles_implicit_pc!(
                             plo, phi, dx, inv_dx, inv_vol,
                             dt, inv_dt, qdto2mc, q_factor,
                             n_pc_iter, is_neutral, is_fake_2d, is_per,
-                            use_body, bcenter, body_radius, brad2, pbc, relativistic, pusher, defer_body_bc,
+                            use_body, bcenter, body_radius, brad2, bshape, bblo, bbhi, dx_min,
+                            pbc, relativistic, pusher, defer_body_bc,
                             max_subcycles, wc_dt_max,
                         )
                     end
@@ -2656,7 +2675,8 @@ function push_particles_implicit_pc!(
                             plo, phi, dx, inv_dx, inv_vol,
                             dt, inv_dt, qdto2mc, q_factor,
                             n_pc_iter, is_neutral, is_fake_2d, is_per,
-                            use_body, bcenter, body_radius, brad2, pbc, relativistic, pusher, defer_body_bc,
+                            use_body, bcenter, body_radius, brad2, bshape, bblo, bbhi, dx_min,
+                            pbc, relativistic, pusher, defer_body_bc,
                             max_subcycles, wc_dt_max,
                         )
                     end
@@ -3128,6 +3148,63 @@ end
     return (x_new, y_new, z_new)
 end
 
+@inline function _divE_project_shift_body(
+        xp::FT, yp::FT, zp::FT, x_new::FT, y_new::FT, z_new::FT,
+        sx::FT, sy::FT, sz::FT,
+        bcenter::NTuple{3, FT}, brad2::FT, ::Nothing,
+        ::NTuple{3, FT}, ::NTuple{3, FT},
+        plo::NTuple{3, FT}, phi::NTuple{3, FT}, is_per::NTuple{3, Bool}, is_fake_2d::Bool,
+    )::Tuple{Bool, FT, FT, FT} where {FT <: AbstractFloat}
+    zb = is_fake_2d ? bcenter[3] : z_new
+    (x_new - bcenter[1])^2 + (y_new - bcenter[2])^2 + (zb - bcenter[3])^2 < brad2 || return (true, x_new, y_new, z_new)
+    rx_p = xp - bcenter[1]
+    ry_p = yp - bcenter[2]
+    rz_p = is_fake_2d ? zero(FT) : (zp - bcenter[3])
+    r_p = sqrt(rx_p * rx_p + ry_p * ry_p + rz_p * rz_p)
+    r_p > FT(1.0e-15) || return (false, x_new, y_new, z_new)
+    inv_rp = one(FT) / r_p
+    nx = rx_p * inv_rp
+    ny = ry_p * inv_rp
+    nz = is_fake_2d ? zero(FT) : rz_p * inv_rp
+    sn = sx * nx + sy * ny + sz * nz
+    sn < zero(FT) || return (false, x_new, y_new, z_new)
+    x_t, y_t, z_t = _wrap_or_clamp_pos(
+        xp + (sx - sn * nx), yp + (sy - sn * ny),
+        is_fake_2d ? zp : (zp + (sz - sn * nz)),
+        plo, phi, is_per, is_fake_2d,
+    )
+    zb_t = is_fake_2d ? bcenter[3] : z_t
+    (x_t - bcenter[1])^2 + (y_t - bcenter[2])^2 + (zb_t - bcenter[3])^2 < brad2 && return (false, x_new, y_new, z_new)
+    return (true, x_t, y_t, z_t)
+end
+
+@inline function _divE_project_shift_body(
+        xp::FT, yp::FT, zp::FT, x_new::FT, y_new::FT, z_new::FT,
+        sx::FT, sy::FT, sz::FT,
+        bcenter::NTuple{3, FT}, brad2::FT, bshape::BS,
+        bblo::NTuple{3, FT}, bbhi::NTuple{3, FT},
+        plo::NTuple{3, FT}, phi::NTuple{3, FT}, is_per::NTuple{3, Bool}, is_fake_2d::Bool,
+    )::Tuple{Bool, FT, FT, FT} where {FT <: AbstractFloat, BS <: AbstractGeoShape}
+    zb = is_fake_2d ? bcenter[3] : z_new
+    _point_inside_body(x_new, y_new, zb, bcenter, brad2, bshape, bblo, bbhi, is_fake_2d) || return (true, x_new, y_new, z_new)
+    dim = is_fake_2d ? 2 : 3
+    q = shape_query(bshape, xp, yp, is_fake_2d ? bcenter[3] : zp, dim)
+    nx = FT(q.normal[1])
+    ny = FT(q.normal[2])
+    nz = is_fake_2d ? zero(FT) : FT(q.normal[3])
+    (nx * nx + ny * ny + nz * nz) > FT(1.0e-24) || return (false, x_new, y_new, z_new)
+    sn = sx * nx + sy * ny + sz * nz
+    sn < zero(FT) || return (false, x_new, y_new, z_new)
+    x_t, y_t, z_t = _wrap_or_clamp_pos(
+        xp + (sx - sn * nx), yp + (sy - sn * ny),
+        is_fake_2d ? zp : (zp + (sz - sn * nz)),
+        plo, phi, is_per, is_fake_2d,
+    )
+    zb_t = is_fake_2d ? bcenter[3] : z_t
+    _point_inside_body(x_t, y_t, zb_t, bcenter, brad2, bshape, bblo, bbhi, is_fake_2d) && return (false, x_new, y_new, z_new)
+    return (true, x_t, y_t, z_t)
+end
+
 function _shift_particles_divE!(
         sp::PicParticles, grid::PICGrid,
         node_grad_phi::AbstractVector{<:AMReX.JlMultiFab},
@@ -3138,6 +3215,19 @@ function _shift_particles_divE!(
     if sp.config.is_neutral
         return nothing
     end
+    return _shift_particles_divE_typed!(
+        sp, grid, node_grad_phi, shift_mode, max_shift, body_collar, grid.body_shape_eff,
+    )
+end
+
+@noinline function _shift_particles_divE_typed!(
+        sp::PicParticles, grid::PICGrid,
+        node_grad_phi::AbstractVector{<:AMReX.JlMultiFab},
+        shift_mode::Symbol,
+        max_shift::Float64,
+        body_collar::Union{Nothing, BodyCollarConfig},
+        bshape::BS,
+    ) where {BS <: Union{Nothing, AbstractGeoShape}}
     nlev = n_levels(grid)
     shift_coef = shift_mode === :sign ? Float64(sp.qom_sign) : sp.qom
     is_fake_2d = grid.is_fake_2d
@@ -3146,6 +3236,8 @@ function _shift_particles_divE!(
     bcenter = grid.config.body_center
     body_radius = grid.config.body_radius
     brad2 = body_radius^2
+    bblo = grid.body_aabb_lo
+    bbhi = grid.body_aabb_hi
     mask_collar = body_collar !== nothing && _has_active_collar(body_collar) && body_collar.mask_divE
     mask_thresh = mask_collar ? body_collar.mask_divE_threshold : 1.0
     bc_val::BodyCollarConfig = mask_collar ? body_collar : BodyCollarConfig()
@@ -3233,36 +3325,11 @@ function _shift_particles_divE!(
 
                 # Project out inward normal shift at body surface or masked collar boundary (zero ratchet)
                 if use_body
-                    zb = is_fake_2d ? bcenter[3] : z_new
-                    if (x_new - bcenter[1])^2 + (y_new - bcenter[2])^2 + (zb - bcenter[3])^2 < brad2
-                        rx_p = xp - bcenter[1]
-                        ry_p = yp - bcenter[2]
-                        rz_p = is_fake_2d ? 0.0 : (zp - bcenter[3])
-                        r_p = sqrt(rx_p * rx_p + ry_p * ry_p + rz_p * rz_p)
-                        if r_p > 1.0e-15
-                            inv_rp = 1.0 / r_p
-                            nx = rx_p * inv_rp
-                            ny = ry_p * inv_rp
-                            nz = is_fake_2d ? 0.0 : rz_p * inv_rp
-                            sn = sx * nx + sy * ny + sz * nz
-                            if sn < 0.0
-                                x_t, y_t, z_t = _wrap_or_clamp_pos(
-                                    xp + (sx - sn * nx), yp + (sy - sn * ny),
-                                    is_fake_2d ? zp : (zp + (sz - sn * nz)),
-                                    plo, phi, is_per, is_fake_2d,
-                                )
-                                zb_t = is_fake_2d ? bcenter[3] : z_t
-                                if (x_t - bcenter[1])^2 + (y_t - bcenter[2])^2 + (zb_t - bcenter[3])^2 < brad2
-                                    continue
-                                end
-                                x_new = x_t; y_new = y_t; z_new = z_t
-                            else
-                                continue
-                            end
-                        else
-                            continue
-                        end
-                    end
+                    ok_body, x_new, y_new, z_new = _divE_project_shift_body(
+                        xp, yp, zp, x_new, y_new, z_new, sx, sy, sz,
+                        bcenter, brad2, bshape, bblo, bbhi, plo, phi, is_per, is_fake_2d,
+                    )
+                    ok_body || continue
                 end
                 if mask_collar && _collar_weight_at(x_new, y_new, z_new, bcenter, is_fake_2d, bc_val) >= mask_thresh
                     rx_p = xp - bcenter[1]
@@ -3325,7 +3392,7 @@ and shifts charged particle positions by `δx_p = -(q_s/m_s) grad(φ)(x_p)` with
 `(E, B, v_p)`, exact discrete energy conservation at `θ = 0.5` is strictly preserved.
 """
 const _DIVE_SMOOTH_REG_CC = 0.05
-const _DIVE_SMOOTH_REG_MODE1 = 0.50
+const _DIVE_SMOOTH_REG_MODE1 = 0.5
 
 @inline _divE_smooth_reg(cfg::ImplicitSolverConfig)::Float64 =
     cfg.charge_conserving ? _DIVE_SMOOTH_REG_CC : _DIVE_SMOOTH_REG_MODE1
@@ -3805,20 +3872,20 @@ function divE_cleaning!(sim::ImplicitPICSimulation, dt::Float64 = 0.0; active_on
                                 if is_fake_2d
                                     chi_avg = 0.25 * (
                                         max(chi_arr[i, j, 0, 1], chi_floor) +
-                                        max(chi_arr[i + 1, j, 0, 1], chi_floor) +
-                                        max(chi_arr[i, j + 1, 0, 1], chi_floor) +
-                                        max(chi_arr[i + 1, j + 1, 0, 1], chi_floor)
+                                            max(chi_arr[i + 1, j, 0, 1], chi_floor) +
+                                            max(chi_arr[i, j + 1, 0, 1], chi_floor) +
+                                            max(chi_arr[i + 1, j + 1, 0, 1], chi_floor)
                                     )
                                 else
                                     chi_avg = 0.125 * (
                                         max(chi_arr[i, j, k, 1], chi_floor) +
-                                        max(chi_arr[i + 1, j, k, 1], chi_floor) +
-                                        max(chi_arr[i, j + 1, k, 1], chi_floor) +
-                                        max(chi_arr[i + 1, j + 1, k, 1], chi_floor) +
-                                        max(chi_arr[i, j, k + 1, 1], chi_floor) +
-                                        max(chi_arr[i + 1, j, k + 1, 1], chi_floor) +
-                                        max(chi_arr[i, j + 1, k + 1, 1], chi_floor) +
-                                        max(chi_arr[i + 1, j + 1, k + 1, 1], chi_floor)
+                                            max(chi_arr[i + 1, j, k, 1], chi_floor) +
+                                            max(chi_arr[i, j + 1, k, 1], chi_floor) +
+                                            max(chi_arr[i + 1, j + 1, k, 1], chi_floor) +
+                                            max(chi_arr[i, j, k + 1, 1], chi_floor) +
+                                            max(chi_arr[i + 1, j, k + 1, 1], chi_floor) +
+                                            max(chi_arr[i, j + 1, k + 1, 1], chi_floor) +
+                                            max(chi_arr[i + 1, j + 1, k + 1, 1], chi_floor)
                                     )
                                 end
                                 d_inv[k_idx] = 1.0 / max(fourPI * c_wt_div * chi_avg * inv_dx2_sum, 1.0e-30)
@@ -3942,6 +4009,35 @@ function _push_particles_esirkepov_subcycled!(
         pusher::PusherType = PUSHER_BORIS,
         ok_ref::Base.RefValue{Bool} = Ref(true),
     )
+    return _push_particles_esirkepov_subcycled_typed!(
+        sp, grid, node_E_push, node_B_half, current_mf, dt,
+        commit, pbc, defer_body_bc, do_redistribute,
+        cfl_max, wc_dt_max, picard_tol, picard_max_iter,
+        max_substeps, relativistic, pusher, ok_ref,
+        grid.body_shape_eff,
+    )
+end
+
+@noinline function _push_particles_esirkepov_subcycled_typed!(
+        sp::PicParticles, grid::PICGrid,
+        node_E_push::AbstractVector{<:AMReX.JlMultiFab},
+        node_B_half::AbstractVector{<:AMReX.JlMultiFab},
+        current_mf::AbstractVector{<:AMReX.JlMultiFab},
+        dt::Float64,
+        commit::Bool,
+        pbc::ParticleBCConfig,
+        defer_body_bc::Bool,
+        do_redistribute::Bool,
+        cfl_max::Float64,
+        wc_dt_max::Float64,
+        picard_tol::Float64,
+        picard_max_iter::Int,
+        max_substeps::Int,
+        relativistic::Bool,
+        pusher::PusherType,
+        ok_ref::Base.RefValue{Bool},
+        bshape::BS,
+    ) where {BS <: Union{Nothing, AbstractGeoShape}}
     nlev = n_levels(grid)
     is_fake_2d = grid.is_fake_2d
     qom = sp.qom
@@ -3953,11 +4049,15 @@ function _push_particles_esirkepov_subcycled!(
     bcenter = grid.config.body_center
     body_radius = grid.config.body_radius
     brad2 = body_radius^2
+    bblo = grid.body_aabb_lo
+    bbhi = grid.body_aabb_hi
 
     for lev in 0:(nlev - 1)
         plo = prob_lo(grid, lev)
         phi = prob_hi(grid, lev)
         L = (phi[1] - plo[1], phi[2] - plo[2], phi[3] - plo[3])
+        dx_c = cell_size(grid, lev)
+        dx_min = is_fake_2d ? min(dx_c[1], dx_c[2]) : min(dx_c[1], dx_c[2], dx_c[3])
         inv_dx = inv_cell_size(grid, lev)
         inv_vol = inv_cell_volume(grid, lev)
         E_mf = node_E_push[lev + 1]
@@ -4218,7 +4318,8 @@ function _push_particles_esirkepov_subcycled!(
                         abs_flag = (!commit && defer_body_bc && !is_neutral) ? (sp.charge > 0.0) : _body_pbc_absorbs(pbc)
                         abs_b, xb, yb, zb, ub, vb, wb = _apply_particle_body_bc(
                             x_cur, y_cur, z_cur, u_cur, v_cur, w_cur,
-                            bcenter, body_radius, brad2, abs_flag, is_fake_2d,
+                            bcenter, body_radius, brad2, bshape, bblo, bbhi, dx_min,
+                            abs_flag, is_fake_2d,
                         )
                         if abs_b
                             was_absorbed = true

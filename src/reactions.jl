@@ -612,9 +612,11 @@ function _deposit_pic_neutral_feedback!(rs::ReactionSet, sim, dt::Float64)
                 Te = if eS > 0
                     rho_e = _cic_scalar(mom[eS], i0, j0, k0, w, iRho_, is_fake_2d)
                     ne_loc = rho_e > 0 ? rho_e / mass[eS] : 0.0
-                    pe_loc = (_cic_scalar(mom[eS], i0, j0, k0, w, iPxx_, is_fake_2d) +
-                        _cic_scalar(mom[eS], i0, j0, k0, w, iPyy_, is_fake_2d) +
-                        _cic_scalar(mom[eS], i0, j0, k0, w, iPzz_, is_fake_2d)) / 3
+                    pe_loc = (
+                        _cic_scalar(mom[eS], i0, j0, k0, w, iPxx_, is_fake_2d) +
+                            _cic_scalar(mom[eS], i0, j0, k0, w, iPyy_, is_fake_2d) +
+                            _cic_scalar(mom[eS], i0, j0, k0, w, iPzz_, is_fake_2d)
+                    ) / 3
                     ne_loc > 0 ? max(pe_loc, 0.0) / ne_loc : rs.hybrid_Te
                 else
                     rs.hybrid_Te
@@ -649,9 +651,11 @@ function _deposit_pic_neutral_feedback!(rs::ReactionSet, sim, dt::Float64)
                             uy_s = _cic_scalar(mom[s], i0, j0, k0, w, iMy_, is_fake_2d) / rho_s
                             uz_s = _cic_scalar(mom[s], i0, j0, k0, w, iMz_, is_fake_2d) / rho_s
                             us2 = ux_s^2 + uy_s^2 + uz_s^2
-                            ps = (_cic_scalar(mom[s], i0, j0, k0, w, iPxx_, is_fake_2d) +
-                                _cic_scalar(mom[s], i0, j0, k0, w, iPyy_, is_fake_2d) +
-                                _cic_scalar(mom[s], i0, j0, k0, w, iPzz_, is_fake_2d)) / 3
+                            ps = (
+                                _cic_scalar(mom[s], i0, j0, k0, w, iPxx_, is_fake_2d) +
+                                    _cic_scalar(mom[s], i0, j0, k0, w, iPyy_, is_fake_2d) +
+                                    _cic_scalar(mom[s], i0, j0, k0, w, iPzz_, is_fake_2d)
+                            ) / 3
                             Ts = max(ps, 0.0) / n_s
                             um_s = sqrt(us2)
                             rcx = dens * n_s * rs.cx[c, s] * um_s
@@ -701,7 +705,7 @@ end
     s1 = _splitmix64(s0)
     s2 = _splitmix64(s1)
     s3 = _splitmix64(s2)
-    (s0 | s1 | s2 | s3) == 0 && (s0 = 0x1)
+    (s0 | s1 | s2 | s3) == 0 && (s0 = 0x01)
     rng.s0 = s0
     rng.s1 = s1
     rng.s2 = s2
@@ -799,6 +803,14 @@ function add_particles_source!(
     )
     sp.config.is_neutral && return 0
     grid.is_gpu && return _gpu_add_particles_source!(sp, grid, node_source, dt, opts, n_ref, step, active_only, rng)
+    return _add_particles_source_typed!(sp, grid, node_source, dt, opts, n_ref, step, active_only, rng, grid.body_shape_eff)
+end
+
+@noinline function _add_particles_source_typed!(
+        sp::PicParticles, grid::PICGrid, node_source::AbstractVector{<:AMReX.JlMultiFab},
+        dt::Float64, opts::SourceParticles, n_ref::Float64, step::Int,
+        active_only::Bool, rng::Random.Xoshiro, bshape::BS,
+    ) where {BS <: Union{Nothing, AbstractGeoShape}}
     is_fake_2d = grid.is_fake_2d
     my_rank = Int(AMReX.mpi_rank())
     abs_qom = abs(sp.charge) / sp.mass
@@ -809,6 +821,8 @@ function add_particles_source!(
     use_body = grid.config.use_body
     bc = grid.config.body_center
     br2 = grid.config.body_radius^2
+    bblo = grid.body_aabb_lo
+    bbhi = grid.body_aabb_hi
     sc = sp.sm_scratch
     total_ref = Ref(0)
     for lev in 0:(n_levels(grid) - 1)
@@ -830,8 +844,8 @@ function add_particles_source!(
                 active_only && !Bit.is_kinetic_active(st) && continue
                 xc = plo[1] + (i + 0.5) * dx[1]
                 yc = plo[2] + (j + 0.5) * dx[2]
-                zc = is_fake_2d ? 0.0 : plo[3] + (k + 0.5) * dx[3]
-                if use_body && (xc - bc[1])^2 + (yc - bc[2])^2 + (is_fake_2d ? 0.0 : (zc - bc[3])^2) < br2
+                zc = is_fake_2d ? bc[3] : plo[3] + (k + 0.5) * dx[3]
+                if use_body && _point_inside_body(xc, yc, zc, bc, br2, bshape, bblo, bbhi, is_fake_2d)
                     continue
                 end
                 (ic0, jc0, kc0), _, wc = find_node_interpolation_cic(xc, yc, zc, plo, inv_dx, is_fake_2d)
@@ -1097,21 +1111,21 @@ refresh. Call it once per step before the field/particle step (see
 function apply_reactions!(sim, rs::ReactionSet, dt::Float64)
     grid = sim.grid
     _with_gpu_stream(grid; sync_on_exit = true) do
-    species = _species_of(sim)
-    rs.step += 1
-    set_source!(rs, sim, dt)
-    rng = rs.scratch.rng
-    for (s, sp) in enumerate(species)
-        apply_particle_loss!(sp, grid, rs.node_loss[s], dt; step = rs.step, active_only = rs.active_only, rng = rng)
-        rs.inject_count[s] += add_particles_source!(sp, grid, rs.node_source[s], dt, rs.srcp; n_ref = rs.n_ref, step = rs.step, active_only = rs.active_only, rng = rng)
-    end
-    if rs.emission !== nothing
-        c = rs.exo === nothing ? grid.config.body_center : _exo_center(rs.exo, grid)
-        w = something(rs.emission_weights)
-        cnt = emit_ionosphere_particles!(species, grid, rs.emission, dt; center = c, step = rs.step, weights = w, rng = rng)
-        rs.inject_count .+= cnt
-    end
-    _refresh_moments!(sim)
+        species = _species_of(sim)
+        rs.step += 1
+        set_source!(rs, sim, dt)
+        rng = rs.scratch.rng
+        for (s, sp) in enumerate(species)
+            apply_particle_loss!(sp, grid, rs.node_loss[s], dt; step = rs.step, active_only = rs.active_only, rng = rng)
+            rs.inject_count[s] += add_particles_source!(sp, grid, rs.node_source[s], dt, rs.srcp; n_ref = rs.n_ref, step = rs.step, active_only = rs.active_only, rng = rng)
+        end
+        if rs.emission !== nothing
+            c = rs.exo === nothing ? grid.config.body_center : _exo_center(rs.exo, grid)
+            w = something(rs.emission_weights)
+            cnt = emit_ionosphere_particles!(species, grid, rs.emission, dt; center = c, step = rs.step, weights = w, rng = rng)
+            rs.inject_count .+= cnt
+        end
+        _refresh_moments!(sim)
     end
     return nothing
 end

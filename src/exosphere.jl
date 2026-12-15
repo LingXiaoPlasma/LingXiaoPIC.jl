@@ -159,40 +159,58 @@ function build_neutral_average(grid::PICGrid, exo::ExosphereModel)
     return out
 end
 
+@noinline function _fill_neutral_average_mf!(
+        fill_mf::AMReX.JlMultiFab,
+        plo::NTuple{3, Float64},
+        dx::NTuple{3, Float64},
+        exo::Exosphere.AbstractNeutralModel,
+        use_body::Bool,
+        bc::NTuple{3, Float64},
+        br2::Float64,
+        bshape::BS,
+        bblo::NTuple{3, Float64},
+        bbhi::NTuple{3, Float64},
+        is_fake_2d::Bool,
+        nC::Int,
+    ) where {BS <: Union{Nothing, AbstractGeoShape}}
+    AMReX.each_fab(fill_mf) do _, vbx, arr
+        rx, ry, rz = AMReX.bounds(vbx)
+        @inbounds for k in rz, j in ry, i in rx
+            xn = plo[1] + i * dx[1]
+            yn = plo[2] + j * dx[2]
+            zn = is_fake_2d ? 0.0 : (plo[3] + k * dx[3])
+            pos = SVector{3, Float64}(xn, yn, zn)
+            att = Float64(Exosphere.photo_attenuation(exo, pos))
+            zb = is_fake_2d ? bc[3] : zn
+            frac = (use_body && _point_inside_body(xn, yn, zb, bc, br2, bshape, bblo, bbhi, is_fake_2d)) ? 0.0 : 1.0
+            for c in 1:nC
+                ns = Exosphere.neutral_state(exo, pos; species = c)
+                nc_val = Float64(ns.n) * frac
+                arr[i, j, k, c] = nc_val
+                arr[i, j, k, nC + c] = nc_val * att
+                arr[i, j, k, 2nC + c] = nc_val
+            end
+            arr[i, j, k, 3nC + 1] = frac
+        end
+    end
+    return nothing
+end
+
 function build_neutral_average(grid::PICGrid, exo::Exosphere.AbstractNeutralModel)
     nC = n_components(exo)
     out = [allocate_node_mf(grid, l, 3nC + 1) for l in 0:(n_levels(grid) - 1)]
     use_body = grid.config.use_body
     bc = grid.config.body_center
     br2 = grid.config.body_radius^2
+    bshape = grid.body_shape_eff
+    bblo = grid.body_aabb_lo
+    bbhi = grid.body_aabb_hi
+    is_f2d = grid.is_fake_2d
     for lev in 0:(n_levels(grid) - 1)
         plo = prob_lo(grid, lev)
         dx = cell_size(grid, lev)
         fill_mf = grid.is_gpu ? AMReX.pinned_multifab(out[lev + 1]; nghost = 0) : out[lev + 1]
-        AMReX.each_fab(fill_mf) do _, vbx, arr
-            rx, ry, rz = AMReX.bounds(vbx)
-            @inbounds for k in rz, j in ry, i in rx
-                xn = plo[1] + i * dx[1]
-                yn = plo[2] + j * dx[2]
-                zn = grid.is_fake_2d ? 0.0 : (plo[3] + k * dx[3])
-                pos = SVector{3, Float64}(xn, yn, zn)
-                att = Float64(Exosphere.photo_attenuation(exo, pos))
-                frac = if use_body
-                    dx2 = (xn - bc[1])^2 + (yn - bc[2])^2 + (grid.is_fake_2d ? 0.0 : (zn - bc[3])^2)
-                    dx2 < br2 ? 0.0 : 1.0
-                else
-                    1.0
-                end
-                for c in 1:nC
-                    ns = Exosphere.neutral_state(exo, pos; species = c)
-                    nc_val = Float64(ns.n) * frac
-                    arr[i, j, k, c] = nc_val
-                    arr[i, j, k, nC + c] = nc_val * att
-                    arr[i, j, k, 2nC + c] = nc_val
-                end
-                arr[i, j, k, 3nC + 1] = frac
-            end
-        end
+        _fill_neutral_average_mf!(fill_mf, plo, dx, exo, use_body, bc, br2, bshape, bblo, bbhi, is_f2d, nC)
         if grid.is_gpu
             AMReX.copy_mf_to_device!(out[lev + 1], fill_mf; nghost = 0, sync = true)
         end

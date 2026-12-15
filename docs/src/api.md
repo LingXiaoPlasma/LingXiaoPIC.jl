@@ -57,6 +57,17 @@ plasma_frequency
 
 ```@docs
 PICGrid
+ShapeQuery
+TriangleMeshShape
+load_triangle_mesh
+load_body_mesh
+shape_query
+bounding_radius
+is_body_sphere
+body_bounds
+body_bounding_radius
+is_inside_body
+query_body
 find_node_interpolation_cic
 bspline_weights_1d
 ```

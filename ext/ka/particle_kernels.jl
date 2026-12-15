@@ -288,6 +288,17 @@ function LP._gpu_populate_particles_cells!(
         sp::LP.PicParticles, grid::LP.PICGrid, sample_vel!::SV,
         density_fn::FD, weight_mod_fn::FW, rng, random_pos::Bool, allow_quiet_start::Bool,
     )::Int where {SV, FD, FW}
+    return _gpu_populate_particles_cells_typed!(
+        sp, grid, sample_vel!, density_fn, weight_mod_fn, rng, random_pos, allow_quiet_start,
+        grid.body_shape_eff,
+    )
+end
+
+@noinline function _gpu_populate_particles_cells_typed!(
+        sp::LP.PicParticles, grid::LP.PICGrid, sample_vel!::SV,
+        density_fn::FD, weight_mod_fn::FW, rng, random_pos::Bool, allow_quiet_start::Bool,
+        bshape::BS,
+    )::Int where {SV, FD, FW, BS <: Union{Nothing, LP.AbstractGeoShape}}
     nlev = LP.n_levels(grid)
     ppc = sp.config.ppc
     nx_p = ppc[1]; ny_p = ppc[2]; nz_p = grid.is_fake_2d ? 1 : ppc[3]
@@ -299,6 +310,8 @@ function LP._gpu_populate_particles_cells!(
     use_body = grid.config.use_body
     bcenter = grid.config.body_center
     brad2 = grid.config.body_radius^2
+    bblo = grid.body_aabb_lo
+    bbhi = grid.body_aabb_hi
     total = 0
 
     _with_ext_stream(; sync_on_exit = true) do
@@ -324,17 +337,21 @@ function LP._gpu_populate_particles_cells!(
                 for k in rz, j in ry, i in rx
                     Bit.is_refined(status_arr[i, j, k, 1]) && continue
                     if use_body
-                        cx0 = plo[1] + i * dx[1] - bcenter[1]
-                        cy0 = plo[2] + j * dx[2] - bcenter[2]
-                        max_rx = max(abs(cx0), abs(cx0 + dx[1]))
-                        max_ry = max(abs(cy0), abs(cy0 + dx[2]))
-                        max_rz = if grid.is_fake_2d
-                            0.0
-                        else
-                            cz0 = plo[3] + k * dx[3] - bcenter[3]
-                            max(abs(cz0), abs(cz0 + dx[3]))
+                        if bshape === nothing
+                            cx0 = plo[1] + i * dx[1] - bcenter[1]
+                            cy0 = plo[2] + j * dx[2] - bcenter[2]
+                            max_rx = max(abs(cx0), abs(cx0 + dx[1]))
+                            max_ry = max(abs(cy0), abs(cy0 + dx[2]))
+                            max_rz = if grid.is_fake_2d
+                                0.0
+                            else
+                                cz0 = plo[3] + k * dx[3] - bcenter[3]
+                                max(abs(cz0), abs(cz0 + dx[3]))
+                            end
+                            (max_rx * max_rx + max_ry * max_ry + max_rz * max_rz) < brad2 && continue
+                        elseif Bit.is_body(status_arr[i, j, k, 1]) && Bit.is_body_interior(status_arr[i, j, k, 1])
+                            continue
                         end
-                        (max_rx * max_rx + max_ry * max_ry + max_rz * max_rz) < brad2 && continue
                     end
 
                     use_quiet_pair = allow_quiet_start && sp.config.quiet_start && !random_pos && (nx_p % 2 == 0)
@@ -372,7 +389,7 @@ function LP._gpu_populate_particles_cells!(
 
                         if use_body
                             zb = grid.is_fake_2d ? bcenter[3] : zp
-                            if (xp - bcenter[1])^2 + (yp - bcenter[2])^2 + (zb - bcenter[3])^2 < brad2
+                            if LP._point_inside_body(xp, yp, zb, bcenter, brad2, bshape, bblo, bbhi, grid.is_fake_2d)
                                 if use_quiet_pair && !has_pair
                                     skip_pair = true
                                     has_pair = true
@@ -712,10 +729,11 @@ end
         @Const(is_per::NTuple{3, Bool}),
         @Const(use_body::Bool), @Const(bcenter::NTuple{3, FT}),
         @Const(body_radius::FT), @Const(brad2::FT),
+        @Const(bshape::BS), @Const(bblo::NTuple{3, FT}), @Const(bbhi::NTuple{3, FT}), @Const(dx_min::FT),
         @Const(pbc::LP.ParticleBCConfig), @Const(trial_only::Bool),
         @Const(relativistic::Bool), @Const(pusher::LP.PusherType),
         shape_val::Val{Order}, @Const(defer_body_bc::Bool),
-    ) where {FT <: AbstractFloat, Order}
+    ) where {FT <: AbstractFloat, Order, BS <: Union{Nothing, LP.AbstractGeoShape}}
     p = @index(Global, Linear)
     @inbounds if p <= np
         id = soa.idcpu[p]
@@ -820,7 +838,8 @@ end
                     if use_body && !(defer_body_bc && !is_neutral)
                         absorbed, xb, yb, zb, ub, vb, wb = LP._apply_particle_body_bc(
                             x_new, y_new, z_new, unp1, vnp1, wnp1,
-                            bcenter, body_radius, brad2, LP._body_pbc_absorbs(pbc), is_fake_2d,
+                            bcenter, body_radius, brad2, bshape, bblo, bbhi, dx_min,
+                            LP._body_pbc_absorbs(pbc), is_fake_2d,
                         )
                         if absorbed
                             soa.idcpu[p] = AMReX.make_invalid_idcpu(id)
@@ -869,14 +888,18 @@ function LP._gpu_push_particles_impl!(
     bcenter = grid.config.body_center
     body_radius = grid.config.body_radius
     brad2 = body_radius^2
+    bblo = grid.body_aabb_lo
+    bbhi = grid.body_aabb_hi
     has_current = current_mf !== nothing
 
     _with_ext_stream(; sync_on_exit = true) do
         backend = _grid_backend(grid)
+        bshape_dev = use_body ? _adapt_body_shape(backend, grid.body_shape_eff) : nothing
         for lev in 0:(nlev - 1)
             plo = LP.prob_lo(grid, lev)
             phi = LP.prob_hi(grid, lev)
             dx = LP.cell_size(grid, lev)
+            dx_min = is_fake_2d ? min(dx[1], dx[2]) : min(dx[1], dx[2], dx[3])
             inv_dx = LP.inv_cell_size(grid, lev)
             inv_vol = LP.inv_cell_volume(grid, lev)
             E_mf = node_E[lev + 1]
@@ -900,7 +923,9 @@ function LP._gpu_push_particles_impl!(
                     _FT.(plo), _FT.(phi), _FT.(dx), _FT.(inv_dx), _FT(inv_vol),
                     _FT(dt), _FT(dt_loc), _FT(inv_dt), _FT(qdto2mc), _FT(q_factor),
                     push_stage, is_neutral, is_fake_2d, is_per,
-                    use_body, _FT.(bcenter), _FT(body_radius), _FT(brad2), pbc, trial_only,
+                    use_body, _FT.(bcenter), _FT(body_radius), _FT(brad2),
+                    bshape_dev, _FT.(bblo), _FT.(bbhi), _FT(dx_min),
+                    pbc, trial_only,
                     relativistic, pusher, shape_val, defer_body_bc;
                     ndrange = np,
                 )

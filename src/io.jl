@@ -167,6 +167,10 @@ function _pack_plot_multifabs(sim::AbstractSimulation, varnames::Vector{String})
                 end
             end
 
+            need_body_status = any(v -> v in ("body", "bodySurf", "bodyInt"), varnames)
+            need_body_norm = grid.config.use_body && !isempty(grid.cell_body_normal) &&
+                any(v -> v in ("bodyNx", "bodyNy", "bodyNz"), varnames)
+
             if grid.is_gpu
                 cMom_keys = Any[k for k in keys(cMom_cache)]
                 cMom_vals = Any[cMom_cache[k] for k in cMom_keys]
@@ -185,6 +189,8 @@ function _pack_plot_multifabs(sim::AbstractSimulation, varnames::Vector{String})
                     arr_divE = need_divE ? AMReX.array4(cDivE, mfi) : nothing
                     arr_Pe = (sim isa HybridSimulation) ? AMReX.array4(sim.center_Pe[lev + 1], mfi) : nothing
                     arr_B0 = (sim.b0 !== nothing) ? AMReX.array4(sim.b0.center_B0[lev + 1], mfi) : nothing
+                    arr_cs = need_body_status ? AMReX.iarray4(grid.cell_status[lev + 1], mfi) : nothing
+                    arr_cbn = need_body_norm ? AMReX.array4(grid.cell_body_normal[lev + 1], mfi) : nothing
                     rx, ry, rz = AMReX.bounds(vbx)
 
                     for (iv, v) in enumerate(varnames)
@@ -247,6 +253,31 @@ function _pack_plot_multifabs(sim::AbstractSimulation, varnames::Vector{String})
                         elseif v == "divE" && arr_divE !== nothing
                             @inbounds for k in rz, j in ry, i in rx
                                 arr_out[i, j, k, iv] = arr_divE[i, j, k, 1]
+                            end
+                        elseif v == "body" && arr_cs !== nothing
+                            @inbounds for k in rz, j in ry, i in rx
+                                arr_out[i, j, k, iv] = Bit.is_body(arr_cs[i, j, k, 1]) ? 1.0 : 0.0
+                            end
+                        elseif v == "bodySurf" && arr_cs !== nothing
+                            @inbounds for k in rz, j in ry, i in rx
+                                st = arr_cs[i, j, k, 1]
+                                arr_out[i, j, k, iv] = (Bit.is_body(st) && !Bit.is_body_interior(st)) ? 1.0 : 0.0
+                            end
+                        elseif v == "bodyInt" && arr_cs !== nothing
+                            @inbounds for k in rz, j in ry, i in rx
+                                arr_out[i, j, k, iv] = Bit.is_body_interior(arr_cs[i, j, k, 1]) ? 1.0 : 0.0
+                            end
+                        elseif v == "bodyNx" && arr_cbn !== nothing
+                            @inbounds for k in rz, j in ry, i in rx
+                                arr_out[i, j, k, iv] = arr_cbn[i, j, k, 1]
+                            end
+                        elseif v == "bodyNy" && arr_cbn !== nothing
+                            @inbounds for k in rz, j in ry, i in rx
+                                arr_out[i, j, k, iv] = arr_cbn[i, j, k, 2]
+                            end
+                        elseif v == "bodyNz" && arr_cbn !== nothing
+                            @inbounds for k in rz, j in ry, i in rx
+                                arr_out[i, j, k, iv] = arr_cbn[i, j, k, 3]
                             end
                         elseif v in ("rho", "ux", "uy", "uz", "p")
                             arr_m = AMReX.array4(cMom_cache[itot], mfi)

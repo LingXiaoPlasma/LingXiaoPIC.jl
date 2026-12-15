@@ -40,6 +40,18 @@ function _encode_plot_var(v::String, nspec::Int, itot::Int, mom_slot_map::Dict{I
         return (Int32(14), Int32(0))
     elseif v == "divE"
         return (Int32(15), Int32(0))
+    elseif v == "body"
+        return (Int32(30), Int32(0))
+    elseif v == "bodySurf"
+        return (Int32(31), Int32(0))
+    elseif v == "bodyInt"
+        return (Int32(32), Int32(0))
+    elseif v == "bodyNx"
+        return (Int32(33), Int32(0))
+    elseif v == "bodyNy"
+        return (Int32(34), Int32(0))
+    elseif v == "bodyNz"
+        return (Int32(35), Int32(0))
     end
 
     base = v
@@ -97,6 +109,8 @@ end
         @Const(d_divE), @Const(has_divE::Bool),
         @Const(d_Pe), @Const(has_Pe::Bool),
         @Const(d_B0), @Const(has_B0::Bool),
+        @Const(d_cs), @Const(has_cs::Bool),
+        @Const(d_cbn), @Const(has_cbn::Bool),
         @Const(d_mom_arrs), @Const(n_mom::Int),
         @Const(d_op_kind), @Const(d_op_slot), @Const(nvar::Int),
         @Const(mx::Int), @Const(my::Int), @Const(mz::Int), @Const(nf::Int),
@@ -146,6 +160,19 @@ end
                     out_arr[i, j, k, iv] = d_divB[fab_idx].arr[i, j, k, 1]
                 elseif kind == Int32(15) && has_divE
                     out_arr[i, j, k, iv] = d_divE[fab_idx].arr[i, j, k, 1]
+                elseif kind == Int32(30) && has_cs
+                    out_arr[i, j, k, iv] = Bit.is_body(d_cs[fab_idx].arr[i, j, k, 1]) ? 1.0 : 0.0
+                elseif kind == Int32(31) && has_cs
+                    st_b = d_cs[fab_idx].arr[i, j, k, 1]
+                    out_arr[i, j, k, iv] = (Bit.is_body(st_b) && !Bit.is_body_interior(st_b)) ? 1.0 : 0.0
+                elseif kind == Int32(32) && has_cs
+                    out_arr[i, j, k, iv] = Bit.is_body_interior(d_cs[fab_idx].arr[i, j, k, 1]) ? 1.0 : 0.0
+                elseif kind == Int32(33) && has_cbn
+                    out_arr[i, j, k, iv] = d_cbn[fab_idx].arr[i, j, k, 1]
+                elseif kind == Int32(34) && has_cbn
+                    out_arr[i, j, k, iv] = d_cbn[fab_idx].arr[i, j, k, 2]
+                elseif kind == Int32(35) && has_cbn
+                    out_arr[i, j, k, iv] = d_cbn[fab_idx].arr[i, j, k, 3]
                 elseif kind >= Int32(16) && n_mom > 0
                     slot = Int(d_op_slot[iv])
                     m_arr = d_mom_arrs[(slot - 1) * nf + fab_idx]
@@ -233,6 +260,11 @@ function LP._gpu_pack_plot_multifab!(
     desc_divE = cDivE === nothing ? desc_B : _get_desc(cDivE)
     desc_Pe = cPe === nothing ? desc_B : _get_desc(cPe)
     desc_B0 = cB0 === nothing ? desc_B : _get_desc(cB0)
+    need_cs = any(v -> v in ("body", "bodySurf", "bodyInt"), varnames)
+    need_cbn = grid.config.use_body && !isempty(grid.cell_body_normal) &&
+        any(v -> v in ("bodyNx", "bodyNy", "bodyNz"), varnames)
+    desc_cs = _get_desc(grid.cell_status[lev + 1])
+    desc_cbn = need_cbn ? _get_desc(grid.cell_body_normal[lev + 1]) : desc_B
 
     n_mom = length(cMom_vals)
     ArrT = fieldtype(eltype(desc_B.entries), :arr)
@@ -263,6 +295,8 @@ function LP._gpu_pack_plot_multifab!(
             desc_divE, cDivE !== nothing,
             desc_Pe, cPe !== nothing,
             desc_B0, cB0 !== nothing,
+            desc_cs, need_cs,
+            desc_cbn, need_cbn,
             d_mom_arrs, n_mom,
             d_kind, d_slot, nvar,
             mx, my, mz, Int(nf),
@@ -402,7 +436,7 @@ end
 @inline function _vdf_scalar_dev(
         code::Int32, up::Float64, vp::Float64, wp::Float64, relativistic::Bool,
     )::Float64
-    if relativistic
+    return if relativistic
         u2 = up * up + vp * vp + wp * wp
         gamma = sqrt(1.0 + u2)
         if code == Int32(5)
@@ -1378,8 +1412,9 @@ end
         @Const(mass::Float64), @Const(relativistic::Bool), @Const(is_fake_2d::Bool),
         @Const(is_per::NTuple{3, Bool}), @Const(use_body::Bool),
         @Const(bcenter::NTuple{3, Float64}), @Const(brad2::Float64),
+        @Const(bshape::BS), @Const(bblo::NTuple{3, Float64}), @Const(bbhi::NTuple{3, Float64}),
         @Const(pbc::LP.ParticleBCConfig), @Const(record_history::Bool), d_mu,
-    )
+    ) where {BS <: Union{Nothing, LP.AbstractGeoShape}}
     p = @index(Global, Linear)
     @inbounds if p <= np
         if AMReX.is_valid_idcpu(soa.idcpu[p])
@@ -1431,7 +1466,7 @@ end
             absorbed = false
             if use_body
                 zb = is_fake_2d ? bcenter[3] : z_new
-                if (x_new - bcenter[1])^2 + (y_new - bcenter[2])^2 + (zb - bcenter[3])^2 < brad2
+                if LP._point_inside_body(x_new, y_new, zb, bcenter, brad2, bshape, bblo, bbhi, is_fake_2d)
                     soa.idcpu[p] = AMReX.make_invalid_idcpu(soa.idcpu[p])
                     absorbed = true
                 end
@@ -1464,7 +1499,11 @@ function LP._gpu_step_test_particles!(
     is_per = grid.config.is_periodic
     use_body = grid.config.use_body
     bcenter = grid.config.body_center
-    brad2 = grid.config.body_radius^2
+    body_radius = grid.config.body_radius
+    brad2 = body_radius^2
+    bblo = grid.body_aabb_lo
+    bbhi = grid.body_aabb_hi
+    bshape = grid.body_shape_eff
     t_eval = tracker.time + 0.5 * dt
     t_new = tracker.time + dt
     has_E = node_E !== nothing
@@ -1477,7 +1516,9 @@ function LP._gpu_step_test_particles!(
     record_history = tracker.record_history
     trajectories = tracker.trajectories
 
-    can_gpu = (!has_E_fn || isbitstype(typeof(E_fn))) && (!has_B_fn || isbitstype(typeof(B_fn)))
+    can_gpu = (!has_E_fn || isbitstype(typeof(E_fn))) &&
+        (!has_B_fn || isbitstype(typeof(B_fn))) &&
+        (!use_body || _can_adapt_body_shape(bshape))
 
     if !can_gpu
         dummy_arr = AMReX.Array4View{_FT}(Ptr{_FT}(C_NULL), (0, 0, 0), (0, 0, 0, 0))
@@ -1485,6 +1526,8 @@ function LP._gpu_step_test_particles!(
             for lev in 0:(nlev - 1)
                 plo = LP.prob_lo(grid, lev)
                 phi = LP.prob_hi(grid, lev)
+                dx = LP.cell_size(grid, lev)
+                dx_min = is_fake_2d ? min(dx[1], dx[2]) : min(dx[1], dx[2], dx[3])
                 inv_dx = LP.inv_cell_size(grid, lev)
                 cs = grid.cell_status[lev + 1]
                 host_E = if has_E
@@ -1517,7 +1560,8 @@ function LP._gpu_step_test_particles!(
                         E_arr, B_arr, has_E, has_B, E_fn, B_fn,
                         plo, phi, inv_dx, dt, qdto2mc, t_eval, t_new,
                         mass, relativistic, is_fake_2d, is_per,
-                        use_body, bcenter, brad2, pbc, record_history, trajectories,
+                        use_body, bcenter, body_radius, brad2, bshape, bblo, bbhi, dx_min,
+                        pbc, record_history, trajectories,
                     )
                     _upload_tile_soa!(
                         tracker.pc, backend, lev, gidx, tidx, np,
@@ -1532,6 +1576,7 @@ function LP._gpu_step_test_particles!(
         return nothing
     end
 
+    bshape_dev = use_body ? _adapt_body_shape(backend, bshape) : nothing
     _with_ext_stream(; sync_on_exit = true) do
         for lev in 0:(nlev - 1)
             plo = LP.prob_lo(grid, lev)
@@ -1551,7 +1596,8 @@ function LP._gpu_step_test_particles!(
                     soa, np, E_arg, B_arg, has_E, has_B, E_fn, B_fn, has_E_fn, has_B_fn,
                     plo, phi, inv_dx, dt, qdto2mc, t_eval,
                     mass, relativistic, is_fake_2d, is_per,
-                    use_body, bcenter, brad2, pbc, record_history, sc.d_mu;
+                    use_body, bcenter, brad2, bshape_dev, bblo, bbhi,
+                    pbc, record_history, sc.d_mu;
                     ndrange = np,
                 )
                 if record_history
@@ -1564,10 +1610,12 @@ function LP._gpu_step_test_particles!(
                         if AMReX.is_valid_idcpu(sc.h_id[p])
                             pid = AMReX.unpack_id(sc.h_id[p])
                             hist = get!(Vector{LP.TestParticleState}, trajectories, pid)
-                            push!(hist, LP.TestParticleState(
-                                t_new, sc.h_px[p], sc.h_py[p], sc.h_pz[p],
-                                sc.h_up[p], sc.h_vp[p], sc.h_wp[p], sc.h_mu[p],
-                            ))
+                            push!(
+                                hist, LP.TestParticleState(
+                                    t_new, sc.h_px[p], sc.h_py[p], sc.h_pz[p],
+                                    sc.h_up[p], sc.h_vp[p], sc.h_wp[p], sc.h_mu[p],
+                                )
+                            )
                         end
                     end
                 end

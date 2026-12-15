@@ -56,6 +56,42 @@ the target per-particle weight in that cell (or when cell particle count is belo
 Respects `cfg.vacuum_density` and keeps daughter positions outside `body_radius` when `use_body=true`.
 Returns the number of newly created child particles.
 """
+@inline function _outside_body_sq(
+        x::Float64, y::Float64, z::Float64,
+        bc::NTuple{3, Float64}, r2_body::Float64,
+        ::Nothing, ::NTuple{3, Float64}, ::NTuple{3, Float64}, is_fake_2d::Bool,
+    )::Bool
+    return _outside_body_sq(x, y, z, bc, r2_body, is_fake_2d)
+end
+
+@inline function _outside_body_sq(
+        x::Float64, y::Float64, z::Float64,
+        bc::NTuple{3, Float64}, r2_body::Float64,
+        bshape::BS, bblo::NTuple{3, Float64}, bbhi::NTuple{3, Float64}, is_fake_2d::Bool,
+    )::Bool where {BS <: AbstractGeoShape}
+    return !_point_inside_body(x, y, z, bc, r2_body, bshape, bblo, bbhi, is_fake_2d)
+end
+
+@inline function _project_outside_body(
+        x::Float64, y::Float64, z::Float64,
+        bc::NTuple{3, Float64}, r_body::Float64,
+        ::Nothing, ::NTuple{3, Float64}, ::NTuple{3, Float64}, ::Float64,
+        is_fake_2d::Bool, plo::NTuple{3, Float64}, xhi_safe::NTuple{3, Float64},
+        fx::Float64 = 1.0, fy::Float64 = 0.0, fz::Float64 = 0.0,
+    )::NTuple{3, Float64}
+    return _project_outside_body(x, y, z, bc, r_body, is_fake_2d, plo, xhi_safe, fx, fy, fz)
+end
+
+@inline function _project_outside_body(
+        x::Float64, y::Float64, z::Float64,
+        ::NTuple{3, Float64}, ::Float64,
+        bshape::BS, bblo::NTuple{3, Float64}, bbhi::NTuple{3, Float64}, dx_min::Float64,
+        is_fake_2d::Bool, plo::NTuple{3, Float64}, xhi_safe::NTuple{3, Float64},
+        fx::Float64 = 1.0, fy::Float64 = 0.0, fz::Float64 = 0.0,
+    )::NTuple{3, Float64} where {BS <: AbstractGeoShape}
+    return _project_outside_body_shape(x, y, z, bshape, bblo, bbhi, dx_min, is_fake_2d, plo, xhi_safe)
+end
+
 function split_particles!(
         sp::PicParticles, grid::PICGrid, cfg::SplitMergeConfig;
         rng::AbstractRNG = Random.default_rng()
@@ -64,16 +100,23 @@ function split_particles!(
         return 0
     end
     grid.is_gpu && return _gpu_split_particles!(sp, grid, cfg, rng)
+    return _split_particles_typed!(sp, grid, cfg, rng, grid.body_shape_eff)
+end
 
+@noinline function _split_particles_typed!(
+        sp::PicParticles, grid::PICGrid, cfg::SplitMergeConfig, rng::AbstractRNG, bshape::BS,
+    )::Int where {BS <: Union{Nothing, AbstractGeoShape}}
     nlev = n_levels(grid)
     is_fake_2d = grid.is_fake_2d
     my_rank = Int(AMReX.mpi_rank())
     ppc_target = sp.config.ppc[1] * sp.config.ppc[2] * (is_fake_2d ? 1 : sp.config.ppc[3])
     m_over_abs_q = sp.config.is_neutral ? sp.mass : (sp.mass / abs(sp.charge))
-    use_body = grid.config.use_body && grid.config.body_radius > 0.0
+    use_body = grid.config.use_body && (bshape !== nothing || grid.config.body_radius > 0.0)
     bcenter = grid.config.body_center
     brad = grid.config.body_radius
     brad2 = brad * brad
+    bblo = grid.body_aabb_lo
+    bbhi = grid.body_aabb_hi
     n_split_ref = Ref(0)
 
     for lev in 0:(nlev - 1)
@@ -81,6 +124,7 @@ function split_particles!(
         phi_lim = prob_hi(grid, lev)
         xhi_safe = (prevfloat(phi_lim[1]), prevfloat(phi_lim[2]), prevfloat(phi_lim[3]))
         dx = cell_size(grid, lev)
+        dx_min = is_fake_2d ? min(dx[1], dx[2]) : min(dx[1], dx[2], dx[3])
         inv_dx = inv_cell_size(grid, lev)
         vol_cell = cell_volume(grid, lev)
         q_vac_cell = cfg.vacuum_density > 0.0 ? (cfg.vacuum_density * vol_cell / max(m_over_abs_q, 1.0e-300)) : 0.0
@@ -186,7 +230,8 @@ function split_particles!(
                         zp = is_fake_2d ? 0.0 : pzv[p]
                         if use_body
                             xp, yp, zp = _project_outside_body(
-                                xp, yp, zp, bcenter, brad, is_fake_2d, plo, xhi_safe,
+                                xp, yp, zp, bcenter, brad, bshape, bblo, bbhi, dx_min,
+                                is_fake_2d, plo, xhi_safe,
                             )
                         end
 
@@ -201,8 +246,10 @@ function split_particles!(
                         x2 = clamp(xp + jx, cell_xlo, cell_xhi)
                         y2 = clamp(yp + jy, cell_ylo, cell_yhi)
                         z2 = is_fake_2d ? 0.0 : clamp(zp + jz, cell_zlo, cell_zhi)
-                        if use_body && (!_outside_body_sq(x1, y1, z1, bcenter, brad2, is_fake_2d) ||
-                                        !_outside_body_sq(x2, y2, z2, bcenter, brad2, is_fake_2d))
+                        if use_body && (
+                                !_outside_body_sq(x1, y1, z1, bcenter, brad2, bshape, bblo, bbhi, is_fake_2d) ||
+                                    !_outside_body_sq(x2, y2, z2, bcenter, brad2, bshape, bblo, bbhi, is_fake_2d)
+                            )
                             x1 = xp; y1 = yp; z1 = zp
                             x2 = xp; y2 = yp; z2 = zp
                         end
@@ -285,9 +332,13 @@ function merge_cluster_exact!(
         use_body::Bool = false,
         body_center::NTuple{3, Float64} = (0.0, 0.0, 0.0),
         body_radius::Float64 = 0.0,
+        body_shape::BS = nothing,
+        body_aabb_lo::NTuple{3, Float64} = (0.0, 0.0, 0.0),
+        body_aabb_hi::NTuple{3, Float64} = (0.0, 0.0, 0.0),
+        dx_min::Float64 = 0.0,
         plo::NTuple{3, Float64} = (-Inf, -Inf, -Inf),
         xhi_safe::NTuple{3, Float64} = (Inf, Inf, Inf),
-    )
+    ) where {BS <: Union{Nothing, AbstractGeoShape}}
     m = length(p_cluster)
     @assert m >= 3 "Cluster merge requires at least 3 particles"
 
@@ -323,7 +374,8 @@ function merge_cluster_exact!(
     u_bar *= inv_Q
     v_bar *= inv_Q
     w_bar *= inv_Q
-    if use_body && body_radius > 0.0 && !_outside_body_sq(x_bar, y_bar, z_bar, body_center, body_radius * body_radius, is_fake_2d)
+    if use_body && (body_shape !== nothing || body_radius > 0.0) &&
+            !_outside_body_sq(x_bar, y_bar, z_bar, body_center, body_radius * body_radius, body_shape, body_aabb_lo, body_aabb_hi, is_fake_2d)
         # Fallback outward direction from furthest particle if centroid sits on body_center
         fx, fy, fz = 1.0, 0.0, 0.0
         best_r2 = 0.0
@@ -337,7 +389,8 @@ function merge_cluster_exact!(
             end
         end
         x_bar, y_bar, z_bar = _project_outside_body(
-            x_bar, y_bar, z_bar, body_center, body_radius, is_fake_2d, plo, xhi_safe, fx, fy, fz,
+            x_bar, y_bar, z_bar, body_center, body_radius, body_shape, body_aabb_lo, body_aabb_hi, dx_min,
+            is_fake_2d, plo, xhi_safe, fx, fy, fz,
         )
     end
 
@@ -424,6 +477,12 @@ function merge_particles!(
     end
     grid.is_gpu && return _gpu_merge_particles!(sp, grid, cfg, rng)
 
+    return _merge_particles_typed!(sp, grid, cfg, rng, grid.body_shape_eff)
+end
+
+@noinline function _merge_particles_typed!(
+        sp::PicParticles, grid::PICGrid, cfg::SplitMergeConfig, rng::AbstractRNG, bshape::BS,
+    )::Int where {BS <: Union{Nothing, AbstractGeoShape}}
     nlev = n_levels(grid)
     is_fake_2d = grid.is_fake_2d
     ppc_target = sp.config.ppc[1] * sp.config.ppc[2] * (is_fake_2d ? 1 : sp.config.ppc[3])
@@ -432,9 +491,11 @@ function merge_particles!(
     n_reduce_step = max(1, cfg.n_part_combine - cfg.n_part_new)
     k_elem = n_reduce_step + 2
     m_over_abs_q = sp.config.is_neutral ? sp.mass : (sp.mass / abs(sp.charge))
-    use_body = grid.config.use_body && grid.config.body_radius > 0.0
+    use_body = grid.config.use_body && (bshape !== nothing || grid.config.body_radius > 0.0)
     bcenter = grid.config.body_center
     brad = grid.config.body_radius
+    bblo = grid.body_aabb_lo
+    bbhi = grid.body_aabb_hi
     max_w_ratio = cfg.max_weight_ratio
     n_removed_ref = Ref(0)
 
@@ -442,6 +503,8 @@ function merge_particles!(
         plo = prob_lo(grid, lev)
         phi_lim = prob_hi(grid, lev)
         xhi_safe = (prevfloat(phi_lim[1]), prevfloat(phi_lim[2]), prevfloat(phi_lim[3]))
+        dx = cell_size(grid, lev)
+        dx_min = is_fake_2d ? min(dx[1], dx[2]) : min(dx[1], dx[2], dx[3])
         inv_dx = inv_cell_size(grid, lev)
         vol_cell = cell_volume(grid, lev)
         q_vac_cell = cfg.vacuum_density > 0.0 ? (cfg.vacuum_density * vol_cell / max(m_over_abs_q, 1.0e-300)) : 0.0
@@ -525,6 +588,10 @@ function merge_particles!(
                         use_body = use_body,
                         body_center = bcenter,
                         body_radius = brad,
+                        body_shape = bshape,
+                        body_aabb_lo = bblo,
+                        body_aabb_hi = bbhi,
+                        dx_min = dx_min,
                         plo = plo,
                         xhi_safe = xhi_safe,
                     )

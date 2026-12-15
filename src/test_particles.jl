@@ -209,10 +209,11 @@ analytical field functions `(E_fn(x, y, z, t), B_fn(x, y, z, t))`, or the sum of
         plo::NTuple{3, Float64}, phi::NTuple{3, Float64}, inv_dx::NTuple{3, Float64},
         dt::Float64, qdto2mc::Float64, t_eval::Float64, t_new::Float64,
         mass::Float64, relativistic::Bool, is_fake_2d::Bool, is_per::NTuple{3, Bool},
-        use_body::Bool, bcenter::NTuple{3, Float64}, brad2::Float64,
+        use_body::Bool, bcenter::NTuple{3, Float64}, body_radius::Float64, brad2::Float64,
+        bshape::BS, bblo::NTuple{3, Float64}, bbhi::NTuple{3, Float64}, dx_min::Float64,
         pbc::ParticleBCConfig, record_history::Bool,
         trajectories::Dict{Int64, Vector{TestParticleState}}
-    ) where {FE, FB}
+    ) where {FE, FB, BS <: Union{Nothing, AbstractGeoShape}}
     @inbounds for p in 1:np
         if !AMReX.is_valid_idcpu(idv[p])
             continue
@@ -280,8 +281,12 @@ analytical field functions `(E_fn(x, y, z, t), B_fn(x, y, z, t))`, or the sum of
         pzv[p] = z_new
 
         if use_body
-            zb = is_fake_2d ? bcenter[3] : z_new
-            if (x_new - bcenter[1])^2 + (y_new - bcenter[2])^2 + (zb - bcenter[3])^2 < brad2
+            absorbed_b, _, _, _, _, _, _ = _apply_particle_body_bc(
+                x_new, y_new, z_new, unp1, vnp1, wnp1,
+                bcenter, body_radius, brad2, bshape, bblo, bbhi, dx_min,
+                true, is_fake_2d,
+            )
+            if absorbed_b
                 idv[p] = AMReX.make_invalid_idcpu(idv[p])
                 continue
             end
@@ -305,6 +310,73 @@ analytical field functions `(E_fn(x, y, z, t), B_fn(x, y, z, t))`, or the sum of
     return nothing
 end
 
+function _step_test_particles_cpu!(
+        tracker::TestParticleTracker, dt::Float64,
+        node_E::Union{Nothing, AbstractVector{<:AMReX.JlMultiFab}},
+        node_B::Union{Nothing, AbstractVector{<:AMReX.JlMultiFab}},
+        E_fn::FE, B_fn::FB, bshape::BS,
+    ) where {FE, FB, BS <: Union{Nothing, AbstractGeoShape}}
+    grid = tracker.grid
+    nlev = n_levels(grid)
+    qdto2mc = tracker.qom * 0.5 * dt
+    is_fake_2d = grid.is_fake_2d
+    is_per = grid.config.is_periodic
+    use_body = grid.config.use_body
+    bcenter = grid.config.body_center
+    body_radius = grid.config.body_radius
+    brad2 = body_radius^2
+    bblo = grid.body_aabb_lo
+    bbhi = grid.body_aabb_hi
+    t_eval = tracker.time + 0.5 * dt
+    t_new = tracker.time + dt
+    has_E = node_E !== nothing
+    has_B = node_B !== nothing
+    mass = tracker.mass
+    relativistic = tracker.relativistic
+    pbc = tracker.pbc
+    record_history = tracker.record_history
+    trajectories = tracker.trajectories
+
+    for lev in 0:(nlev - 1)
+        plo = prob_lo(grid, lev)
+        phi = prob_hi(grid, lev)
+        dx = cell_size(grid, lev)
+        dx_min = is_fake_2d ? min(dx[1], dx[2]) : min(dx[1], dx[2], dx[3])
+        inv_dx = inv_cell_size(grid, lev)
+        cs = grid.cell_status[lev + 1]
+
+        AMReX.each_fab(cs) do mfi, vbx, st_arr
+            gidx = Int(AMReX.grid_index(mfi))
+            tidx = Int(AMReX.local_tile_index(mfi))
+            np = Int(AMReX.tile_num_particles(tracker.pc, Int32(lev), Int32(gidx), Int32(tidx)))
+            if np == 0
+                return
+            end
+
+            sv = AMReX.tile_soa_views(tracker.pc, lev, gidx, tidx, Val(4), Val(0))
+            dummy_arr = AMReX.Array4View{AMReX.AMREX_REAL_TYPE}(
+                Ptr{AMReX.AMREX_REAL_TYPE}(C_NULL), (0, 0, 0), (0, 0, 0, 0),
+            )
+            E_arr = has_E ? AMReX.array4(node_E[lev + 1], mfi) : dummy_arr
+            B_arr = has_B ? AMReX.array4(node_B[lev + 1], mfi) : dummy_arr
+
+            _step_test_particles_tile!(
+                sv.idcpu, sv.px, sv.py, sv.pz, sv.real[2], sv.real[3], sv.real[4], np,
+                E_arr, B_arr, has_E, has_B, E_fn, B_fn,
+                plo, phi, inv_dx, dt, qdto2mc, t_eval, t_new,
+                mass, relativistic, is_fake_2d, is_per,
+                use_body, bcenter, body_radius, brad2, bshape, bblo, bbhi, dx_min,
+                pbc, record_history, trajectories
+            )
+        end
+    end
+
+    AMReX.redistribute!(tracker.pc)
+    tracker.time = t_new
+    tracker.step += 1
+    return nothing
+end
+
 function step_test_particles!(
         tracker::TestParticleTracker, dt::Float64;
         node_E::Union{Nothing, AbstractVector{<:AMReX.JlMultiFab}} = nothing,
@@ -314,60 +386,10 @@ function step_test_particles!(
     ) where {FE, FB}
     @timeit tracker.timer "step_test_particles!" begin
         grid = tracker.grid
-        nlev = n_levels(grid)
-        qdto2mc = tracker.qom * 0.5 * dt
-        is_fake_2d = grid.is_fake_2d
-        is_per = grid.config.is_periodic
-        use_body = grid.config.use_body
-        bcenter = grid.config.body_center
-        brad2 = grid.config.body_radius^2
-        t_eval = tracker.time + 0.5 * dt
-        t_new = tracker.time + dt
-        has_E = node_E !== nothing
-        has_B = node_B !== nothing
-        mass = tracker.mass
-        relativistic = tracker.relativistic
-        pbc = tracker.pbc
-        record_history = tracker.record_history
-        trajectories = tracker.trajectories
-
         if grid.is_gpu
             _gpu_step_test_particles!(tracker, dt, node_E, node_B, E_fn, B_fn)
         else
-            for lev in 0:(nlev - 1)
-                plo = prob_lo(grid, lev)
-                phi = prob_hi(grid, lev)
-                inv_dx = inv_cell_size(grid, lev)
-                cs = grid.cell_status[lev + 1]
-
-                AMReX.each_fab(cs) do mfi, vbx, st_arr
-                    gidx = Int(AMReX.grid_index(mfi))
-                    tidx = Int(AMReX.local_tile_index(mfi))
-                    np = Int(AMReX.tile_num_particles(tracker.pc, Int32(lev), Int32(gidx), Int32(tidx)))
-                    if np == 0
-                        return
-                    end
-
-                    sv = AMReX.tile_soa_views(tracker.pc, lev, gidx, tidx, Val(4), Val(0))
-                    dummy_arr = AMReX.Array4View{AMReX.AMREX_REAL_TYPE}(
-                        Ptr{AMReX.AMREX_REAL_TYPE}(C_NULL), (0, 0, 0), (0, 0, 0, 0),
-                    )
-                    E_arr = has_E ? AMReX.array4(node_E[lev + 1], mfi) : dummy_arr
-                    B_arr = has_B ? AMReX.array4(node_B[lev + 1], mfi) : dummy_arr
-
-                    _step_test_particles_tile!(
-                        sv.idcpu, sv.px, sv.py, sv.pz, sv.real[2], sv.real[3], sv.real[4], np,
-                        E_arr, B_arr, has_E, has_B, E_fn, B_fn,
-                        plo, phi, inv_dx, dt, qdto2mc, t_eval, t_new,
-                        mass, relativistic, is_fake_2d, is_per,
-                        use_body, bcenter, brad2, pbc, record_history, trajectories
-                    )
-                end
-            end
-
-            AMReX.redistribute!(tracker.pc)
-            tracker.time = t_new
-            tracker.step += 1
+            _step_test_particles_cpu!(tracker, dt, node_E, node_B, E_fn, B_fn, grid.body_shape_eff)
         end
     end
     return nothing

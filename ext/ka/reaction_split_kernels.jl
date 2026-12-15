@@ -106,9 +106,10 @@ end
         @Const(dx::NTuple{3, Float64}),
         @Const(ppc_target::Int), @Const(split_limit::Float64), @Const(q_vac_cell::Float64),
         @Const(use_body::Bool), @Const(bcenter::NTuple{3, Float64}), @Const(brad::Float64),
+        @Const(bshape::BS), @Const(bblo::NTuple{3, Float64}), @Const(bbhi::NTuple{3, Float64}), @Const(dx_min::Float64),
         @Const(is_fake_2d::Bool),
         @Const(base_seed::UInt64), @Const(lev::Int), @Const(gidx::Int),
-    )
+    ) where {BS <: Union{Nothing, LP.AbstractGeoShape}}
     cid = @index(Global, Linear)
     @inbounds if cid <= ncells
         off0 = Int(offsets[cid])
@@ -164,7 +165,8 @@ end
                             xp = Float64(soa.px[p]); yp = Float64(soa.py[p]); zp = is_fake_2d ? 0.0 : Float64(soa.pz[p])
                             if use_body
                                 xp, yp, zp = LP._project_outside_body(
-                                    xp, yp, zp, bcenter, brad, is_fake_2d, plo, xhi_safe,
+                                    xp, yp, zp, bcenter, brad, bshape, bblo, bbhi, dx_min,
+                                    is_fake_2d, plo, xhi_safe,
                                 )
                             end
 
@@ -181,8 +183,10 @@ end
                             x2 = clamp(xp + jx, cell_xlo, cell_xhi)
                             y2 = clamp(yp + jy, cell_ylo, cell_yhi)
                             z2 = is_fake_2d ? 0.0 : clamp(zp + jz, cell_zlo, cell_zhi)
-                            if use_body && (!LP._outside_body_sq(x1, y1, z1, bcenter, brad2, is_fake_2d) ||
-                                            !LP._outside_body_sq(x2, y2, z2, bcenter, brad2, is_fake_2d))
+                            if use_body && (
+                                    !LP._outside_body_sq(x1, y1, z1, bcenter, brad2, bshape, bblo, bbhi, is_fake_2d) ||
+                                        !LP._outside_body_sq(x2, y2, z2, bcenter, brad2, bshape, bblo, bbhi, is_fake_2d)
+                                )
                                 x1 = xp; y1 = yp; z1 = zp
                                 x2 = xp; y2 = yp; z2 = zp
                             end
@@ -221,9 +225,12 @@ function LP._gpu_split_particles!(
     my_rank = Int(AMReX.mpi_rank())
     ppc_target = sp.config.ppc[1] * sp.config.ppc[2] * (is_fake_2d ? 1 : sp.config.ppc[3])
     m_over_abs_q = sp.config.is_neutral ? sp.mass : (sp.mass / abs(sp.charge))
-    use_body = grid.config.use_body && grid.config.body_radius > 0.0
+    use_body = grid.config.use_body && (grid.body_shape_eff !== nothing || grid.config.body_radius > 0.0)
     bcenter = grid.config.body_center
     brad = grid.config.body_radius
+    bblo = grid.body_aabb_lo
+    bbhi = grid.body_aabb_hi
+    bshape_dev = use_body ? _adapt_body_shape(backend, grid.body_shape_eff) : nothing
     base_seed = rand(rng, UInt64)
     n_split_total = 0
 
@@ -233,6 +240,7 @@ function LP._gpu_split_particles!(
             phi_lim = LP.prob_hi(grid, lev)
             xhi_safe = (prevfloat(phi_lim[1]), prevfloat(phi_lim[2]), prevfloat(phi_lim[3]))
             dx = LP.cell_size(grid, lev)
+            dx_min = is_fake_2d ? min(dx[1], dx[2]) : min(dx[1], dx[2], dx[3])
             inv_dx = LP.inv_cell_size(grid, lev)
             vol_cell = LP.cell_volume(grid, lev)
             q_vac_cell = cfg.vacuum_density > 0.0 ? (cfg.vacuum_density * vol_cell / max(m_over_abs_q, 1.0e-300)) : 0.0
@@ -257,7 +265,7 @@ function LP._gpu_split_particles!(
                     soa, offsets, perm, sc.buf, sc.d_count,
                     nx, ny, xlo, ylo, zlo, ncells, plo, xhi_safe, dx,
                     ppc_target, cfg.split_limit, q_vac_cell,
-                    use_body, bcenter, brad, is_fake_2d,
+                    use_body, bcenter, brad, bshape_dev, bblo, bbhi, dx_min, is_fake_2d,
                     base_seed, lev, gidx; ndrange = ncells,
                 )
                 AMReX.sync_julia_stream!()
@@ -289,9 +297,10 @@ end
         @Const(ncells::Int), @Const(max_cell_p::Int), @Const(k_elem::Int),
         @Const(q_vac_cell::Float64), @Const(max_w_ratio::Float64),
         @Const(use_body::Bool), @Const(bcenter::NTuple{3, Float64}), @Const(brad::Float64),
+        @Const(bshape::BS), @Const(bblo::NTuple{3, Float64}), @Const(bbhi::NTuple{3, Float64}), @Const(dx_min::Float64),
         @Const(plo::NTuple{3, Float64}), @Const(xhi_safe::NTuple{3, Float64}),
         @Const(is_fake_2d::Bool), @Const(base_seed::UInt64), @Const(lev::Int), @Const(gidx::Int),
-    )
+    ) where {BS <: Union{Nothing, LP.AbstractGeoShape}}
     cid = @index(Global, Linear)
     @inbounds if cid <= ncells
         off0 = Int(offsets[cid])
@@ -362,7 +371,7 @@ end
                         inv_Q = 1.0 / Q
                         x_bar *= inv_Q; y_bar *= inv_Q; z_bar *= inv_Q
                         u_bar *= inv_Q; v_bar *= inv_Q; w_bar *= inv_Q
-                        if use_body && !LP._outside_body_sq(x_bar, y_bar, z_bar, bcenter, brad2, is_fake_2d)
+                        if use_body && !LP._outside_body_sq(x_bar, y_bar, z_bar, bcenter, brad2, bshape, bblo, bbhi, is_fake_2d)
                             fx = 1.0; fy = 0.0; fz = 0.0
                             best_r2 = 0.0
                             for j in 0:(k_elem - 1)
@@ -376,7 +385,8 @@ end
                                 end
                             end
                             x_bar, y_bar, z_bar = LP._project_outside_body(
-                                x_bar, y_bar, z_bar, bcenter, brad, is_fake_2d, plo, xhi_safe, fx, fy, fz,
+                                x_bar, y_bar, z_bar, bcenter, brad, bshape, bblo, bbhi, dx_min,
+                                is_fake_2d, plo, xhi_safe, fx, fy, fz,
                             )
                         end
 
@@ -449,9 +459,12 @@ function LP._gpu_merge_particles!(
     n_reduce_step = max(1, cfg.n_part_combine - cfg.n_part_new)
     k_elem = n_reduce_step + 2
     m_over_abs_q = sp.config.is_neutral ? sp.mass : (sp.mass / abs(sp.charge))
-    use_body = grid.config.use_body && grid.config.body_radius > 0.0
+    use_body = grid.config.use_body && (grid.body_shape_eff !== nothing || grid.config.body_radius > 0.0)
     bcenter = grid.config.body_center
     brad = grid.config.body_radius
+    bblo = grid.body_aabb_lo
+    bbhi = grid.body_aabb_hi
+    bshape_dev = use_body ? _adapt_body_shape(backend, grid.body_shape_eff) : nothing
     max_w_ratio = cfg.max_weight_ratio
     base_seed = rand(rng, UInt64)
     n_removed_total = 0
@@ -462,6 +475,8 @@ function LP._gpu_merge_particles!(
             plo = LP.prob_lo(grid, lev)
             phi_lim = LP.prob_hi(grid, lev)
             xhi_safe = (prevfloat(phi_lim[1]), prevfloat(phi_lim[2]), prevfloat(phi_lim[3]))
+            dx = LP.cell_size(grid, lev)
+            dx_min = is_fake_2d ? min(dx[1], dx[2]) : min(dx[1], dx[2], dx[3])
             inv_dx = LP.inv_cell_size(grid, lev)
             vol_cell = LP.cell_volume(grid, lev)
             q_vac_cell = cfg.vacuum_density > 0.0 ? (cfg.vacuum_density * vol_cell / max(m_over_abs_q, 1.0e-300)) : 0.0
@@ -481,8 +496,8 @@ function LP._gpu_merge_particles!(
                 _merge_cells_kernel!(backend, 128)(
                     soa, offsets, perm, sc.d_count,
                     ncells, max_cell_p, k_elem,
-                    q_vac_cell, max_w_ratio, use_body, bcenter, brad, plo, xhi_safe,
-                    is_fake_2d, base_seed, lev, gidx; ndrange = ncells,
+                    q_vac_cell, max_w_ratio, use_body, bcenter, brad, bshape_dev, bblo, bbhi, dx_min,
+                    plo, xhi_safe, is_fake_2d, base_seed, lev, gidx; ndrange = ncells,
                 )
                 AMReX.sync_julia_stream!()
                 copyto!(sc.h_count, 1, sc.d_count, 1, 1)
@@ -1069,8 +1084,9 @@ end
         @Const(opts_ppc::NTuple{3, Int}), @Const(opts_npc::Int),
         @Const(adaptive_ppc::Bool), @Const(min_weight_ratio::Float64), @Const(n_ref::Float64),
         @Const(use_body::Bool), @Const(bc::NTuple{3, Float64}), @Const(br2::Float64),
+        @Const(bshape::BS), @Const(bblo::NTuple{3, Float64}), @Const(bbhi::NTuple{3, Float64}),
         @Const(active_only::Bool), @Const(lev::Int), @Const(step::Int),
-    )
+    ) where {BS <: Union{Nothing, LP.AbstractGeoShape}}
     cid = @index(Global, Linear)
     @inbounds if cid <= ncells
         c0 = cid - 1
@@ -1083,8 +1099,8 @@ end
         if !Bit.is_refined(st) && (!active_only || Bit.is_kinetic_active(st))
             xc = plo[1] + (i + 0.5) * dx[1]
             yc = plo[2] + (j + 0.5) * dx[2]
-            zc = is_fake_2d ? 0.0 : plo[3] + (k + 0.5) * dx[3]
-            in_body = use_body && ((xc - bc[1])^2 + (yc - bc[2])^2 + (is_fake_2d ? 0.0 : (zc - bc[3])^2) < br2)
+            zc = is_fake_2d ? bc[3] : plo[3] + (k + 0.5) * dx[3]
+            in_body = use_body && LP._point_inside_body(xc, yc, zc, bc, br2, bshape, bblo, bbhi, is_fake_2d)
             if !in_body
                 (ic0, jc0, kc0), _, wc = LP.find_node_interpolation_cic(xc, yc, zc, plo, inv_dx, is_fake_2d)
                 nsrc = LP._cic_scalar(S_arr, ic0, jc0, kc0, wc, 1, is_fake_2d) * dt
@@ -1173,6 +1189,9 @@ function LP._gpu_add_particles_source!(
     use_body = grid.config.use_body
     bc = grid.config.body_center
     br2 = grid.config.body_radius^2
+    bblo = grid.body_aabb_lo
+    bbhi = grid.body_aabb_hi
+    bshape_dev = use_body ? _adapt_body_shape(backend, grid.body_shape_eff) : nothing
     total_added = 0
 
     _with_ext_stream(; sync_on_exit = true) do
@@ -1199,7 +1218,7 @@ function LP._gpu_add_particles_source!(
                     plo, dx, inv_dx, vol, dt, m, abs_qom, Int(sp.qom_sign),
                     sp.config.density, init_ppc, ndim, is_fake_2d,
                     opts.ppc, opts_npc, opts.adaptive_ppc, opts.min_weight_ratio, n_ref,
-                    use_body, bc, br2, active_only, lev, step; ndrange = ncells,
+                    use_body, bc, br2, bshape_dev, bblo, bbhi, active_only, lev, step; ndrange = ncells,
                 )
                 AMReX.sync_julia_stream!()
                 copyto!(sc.h_counts, 1, sc.d_counts, 1, 1)

@@ -661,6 +661,7 @@ function apply_body_logical_sheath!(
     )
     !grid.config.use_body && return nothing
     _is_sheath_body_pbc(pbc) || return nothing
+    _require_spherical_body(grid, "BODY_PBC_LOGICAL_SHEATH / BODY_PBC_IONO_SHEATH")
 
     cfg = sheath.cfg
     R_eff = cfg.sheath_radius > 0.0 ? cfg.sheath_radius : grid.config.body_radius
@@ -1174,6 +1175,101 @@ end
     return (bx, by, bz)
 end
 
+@inline function _cell_exterior_fraction(
+        cx::Float64, cy::Float64, cz::Float64,
+        dx::NTuple{3, Float64}, bcenter::NTuple{3, Float64},
+        R::Float64, ::Nothing, ::NTuple{3, Float64}, ::NTuple{3, Float64}, is_fake_2d::Bool,
+    )::Float64
+    return _cell_exterior_fraction(cx, cy, cz, dx, bcenter, R, is_fake_2d)
+end
+
+@inline function _cell_exterior_fraction(
+        cx::Float64, cy::Float64, cz::Float64,
+        dx::NTuple{3, Float64}, bcenter::NTuple{3, Float64},
+        R::Float64, bshape::BS, bblo::NTuple{3, Float64}, bbhi::NTuple{3, Float64}, is_fake_2d::Bool,
+    )::Float64 where {BS <: AbstractGeoShape}
+    ns = 4
+    inv_ns = 1.0 / ns
+    x_lo = cx - 0.5 * dx[1]
+    y_lo = cy - 0.5 * dx[2]
+    z_lo = cz - 0.5 * dx[3]
+    r2 = R * R
+    out = 0
+    if is_fake_2d
+        for sj in 0:(ns - 1), si in 0:(ns - 1)
+            px = x_lo + (si + 0.5) * inv_ns * dx[1]
+            py = y_lo + (sj + 0.5) * inv_ns * dx[2]
+            _point_inside_body(px, py, bcenter[3], bcenter, r2, bshape, bblo, bbhi, true) || (out += 1)
+        end
+        return out / (ns * ns)
+    else
+        for sk in 0:(ns - 1), sj in 0:(ns - 1), si in 0:(ns - 1)
+            px = x_lo + (si + 0.5) * inv_ns * dx[1]
+            py = y_lo + (sj + 0.5) * inv_ns * dx[2]
+            pz = z_lo + (sk + 0.5) * inv_ns * dx[3]
+            _point_inside_body(px, py, pz, bcenter, r2, bshape, bblo, bbhi, false) || (out += 1)
+        end
+        return out / (ns * ns * ns)
+    end
+end
+
+@inline function _sample_exterior_point_in_cell(
+        xlo::Float64, ylo::Float64, zlo::Float64,
+        dx::NTuple{3, Float64}, bcenter::NTuple{3, Float64},
+        R_body::Float64, ::Nothing, ::NTuple{3, Float64}, ::NTuple{3, Float64},
+        is_fake_2d::Bool, rng::AbstractRNG,
+    )::NTuple{3, Float64}
+    return _sample_exterior_point_in_cell(xlo, ylo, zlo, dx, bcenter, R_body, is_fake_2d, rng)
+end
+
+@inline function _sample_exterior_point_in_cell(
+        xlo::Float64, ylo::Float64, zlo::Float64,
+        dx::NTuple{3, Float64}, bcenter::NTuple{3, Float64},
+        R_body::Float64, bshape::BS, bblo::NTuple{3, Float64}, bbhi::NTuple{3, Float64},
+        is_fake_2d::Bool, rng::AbstractRNG,
+    )::NTuple{3, Float64} where {BS <: AbstractGeoShape}
+    R2 = R_body * R_body
+    z_mid = zlo + 0.5 * dx[3]
+    for _ in 1:32
+        px = xlo + rand(rng) * dx[1]
+        py = ylo + rand(rng) * dx[2]
+        pz = is_fake_2d ? z_mid : (zlo + rand(rng) * dx[3])
+        _point_inside_body(px, py, is_fake_2d ? bcenter[3] : pz, bcenter, R2, bshape, bblo, bbhi, is_fake_2d) ||
+            return (px, py, pz)
+    end
+    ns = 4
+    inv_ns = 1.0 / ns
+    cnt = 0
+    bx = xlo + 0.5 * dx[1]
+    by = ylo + 0.5 * dx[2]
+    bz = z_mid
+    if is_fake_2d
+        for sj in 0:(ns - 1), si in 0:(ns - 1)
+            px = xlo + (si + 0.5) * inv_ns * dx[1]
+            py = ylo + (sj + 0.5) * inv_ns * dx[2]
+            if !_point_inside_body(px, py, bcenter[3], bcenter, R2, bshape, bblo, bbhi, true)
+                cnt += 1
+                if cnt == 1 || rand(rng) * cnt < 1.0
+                    bx = px; by = py
+                end
+            end
+        end
+    else
+        for sk in 0:(ns - 1), sj in 0:(ns - 1), si in 0:(ns - 1)
+            px = xlo + (si + 0.5) * inv_ns * dx[1]
+            py = ylo + (sj + 0.5) * inv_ns * dx[2]
+            pz = zlo + (sk + 0.5) * inv_ns * dx[3]
+            if !_point_inside_body(px, py, pz, bcenter, R2, bshape, bblo, bbhi, false)
+                cnt += 1
+                if cnt == 1 || rand(rng) * cnt < 1.0
+                    bx = px; by = py; bz = pz
+                end
+            end
+        end
+    end
+    return (bx, by, bz)
+end
+
 @inline function _sample_ExB_velocity(
         E_arr, B_arr, x::Float64, y::Float64, z::Float64,
         plo::NTuple{3, Float64}, inv_dx::NTuple{3, Float64}, is_fake_2d::Bool,
@@ -1214,10 +1310,25 @@ function apply_body_reservoir!(
     )::Nothing
     grid.is_gpu && return _gpu_apply_body_reservoir!(cfg, species, grid, dt_eff, node_E, node_B, rng)
     !grid.config.use_body && return nothing
-    R_body = grid.config.body_radius
-    r_min = cfg.r_min > 0.0 ? cfg.r_min : R_body
+    return _apply_body_reservoir_typed!(cfg, species, grid, dt_eff, node_E, node_B, rng, grid.body_shape_eff)
+end
+
+@noinline function _apply_body_reservoir_typed!(
+        cfg::BodyReservoirConfig,
+        species::AbstractVector{PicParticles},
+        grid::PICGrid,
+        dt_eff::Float64,
+        node_E::Union{Nothing, AbstractVector{<:AMReX.JlMultiFab}},
+        node_B::Union{Nothing, AbstractVector{<:AMReX.JlMultiFab}},
+        rng::AbstractRNG,
+        bshape::BS,
+    )::Nothing where {BS <: Union{Nothing, AbstractGeoShape}}
+    R_body = bshape === nothing ? grid.config.body_radius : grid.body_bounding_radius
+    r_min = cfg.r_min > 0.0 ? cfg.r_min : (bshape === nothing ? R_body : 0.0)
     r_max = cfg.r_max
     r_max > r_min || return nothing
+    bblo = grid.body_aabb_lo
+    bbhi = grid.body_aabb_hi
 
     primary_ion = 0
     primary_elec = 0
@@ -1326,7 +1437,7 @@ function apply_body_reservoir!(
 
             @inbounds for kc in k_iter, jc in ry, ic in rx
                 bits = cs_arr[ic, jc, kc, 1]
-                Bit.is_refined(bits) && continue
+                (Bit.is_refined(bits) || Bit.is_body_interior(bits)) && continue
                 cx = plo[1] + (ic + 0.5) * dx[1]
                 cy = plo[2] + (jc + 0.5) * dx[2]
                 cz = is_f2d ? bcenter[3] : (plo[3] + (kc + 0.5) * dx[3])
@@ -1337,7 +1448,7 @@ function apply_body_reservoir!(
                 h_half = 0.5 * (is_f2d ? sqrt(dx[1]^2 + dx[2]^2) : sqrt(dx[1]^2 + dx[2]^2 + dx[3]^2))
                 (rc + h_half >= r_min && rc - h_half < r_max) || continue
 
-                frac_ext = _cell_exterior_fraction(cx, cy, cz, dx, bcenter, R_body, is_f2d)
+                frac_ext = _cell_exterior_fraction(cx, cy, cz, dx, bcenter, R_body, bshape, bblo, bbhi, is_f2d)
                 frac_ext <= 0.0 && continue
                 r_eval = max(rc, r_min + 1.0e-12)
                 alpha = _reservoir_taper(r_eval, r_min, r_max, cfg.taper_width)
@@ -1365,7 +1476,7 @@ function apply_body_reservoir!(
                         qp_add = deficit_i / n_add
                         for _ in 1:n_add
                             px, py, pz = _sample_exterior_point_in_cell(
-                                xlo_c, ylo_c, zlo_c, dx, bcenter, R_body, is_f2d, rng,
+                                xlo_c, ylo_c, zlo_c, dx, bcenter, R_body, bshape, bblo, bbhi, is_f2d, rng,
                             )
                             push!(add_i_x, px); push!(add_i_y, py); push!(add_i_z, pz)
                             push!(add_i_u, vdx + vth_i * randn(rng))
@@ -1389,7 +1500,7 @@ function apply_body_reservoir!(
                         qp_e = -q_inj_mag / n_add
                         for _ in 1:n_add
                             px, py, pz = _sample_exterior_point_in_cell(
-                                xlo_c, ylo_c, zlo_c, dx, bcenter, R_body, is_f2d, rng,
+                                xlo_c, ylo_c, zlo_c, dx, bcenter, R_body, bshape, bblo, bbhi, is_f2d, rng,
                             )
                             push!(add_e_x, px); push!(add_e_y, py); push!(add_e_z, pz)
                             push!(add_e_u, vdx + vth_e * randn(rng))

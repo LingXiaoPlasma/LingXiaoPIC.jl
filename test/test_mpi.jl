@@ -529,6 +529,62 @@ try
         end
     end
     AMReX.parallel_barrier()
+
+    # Arbitrary Inner Body Mesh (Rank-0 load & broadcast + conducting step)
+    owl_stl_mpi = joinpath(@__DIR__, "data", "owl.stl")
+    mesh_mpi = load_body_mesh(owl_stl_mpi; scale = 1.0, center = (0.0, 0.0, 0.0), z_slice = 0.0)
+    g_mesh_mpi = PICGrid(
+        GridConfig(
+            n_cells = (32, 32, 1),
+            prob_lo = (-3.2, -3.2, -0.05),
+            prob_hi = (3.2, 3.2, 0.05),
+            is_periodic = (false, false, true),
+            max_grid_size = 16,
+            body_shape = mesh_mpi,
+        ),
+    )
+    sp_mesh_mpi = SpeciesConfig(
+        name = "protons", charge = 1.0, mass = 1.0,
+        ppc = (1, 1, 1), density = 1.0,
+        u_bulk = (0.2, 0.0, 0.0), u_th = (0.04, 0.04, 0.04),
+    )
+    hsim_mesh_mpi = HybridSimulation(
+        g_mesh_mpi, [sp_mesh_mpi];
+        field_bc = FieldBCConfig(
+            lo = (BC_OUTFLOW, BC_OUTFLOW, BC_PERIODIC),
+            hi = (BC_OUTFLOW, BC_OUTFLOW, BC_PERIODIC),
+            body_mode = BODY_CONDUCTING,
+        ),
+        part_bc = ParticleBCConfig(
+            lo = (PBC_ABSORB, PBC_ABSORB, PBC_PERIODIC),
+            hi = (PBC_ABSORB, PBC_ABSORB, PBC_PERIODIC),
+            body_mode = BODY_PBC_REFLECT,
+        ),
+    )
+    init_particles_maxwellian!(hsim_mesh_mpi.species[1], g_mesh_mpi; rng = Random.MersenneTwister(7100 + rank))
+    init_hybrid_fields!(hsim_mesh_mpi; B_fn = (x, y, z) -> (0.2, 0.1, 1.0))
+    step_hybrid!(hsim_mesh_mpi, 0.01)
+
+    n_in_loc = 0
+    AMReX.each_fab(g_mesh_mpi.cell_status[1]) do mfi, _, _
+        gidx = Int(AMReX.grid_index(mfi))
+        tidx = Int(AMReX.local_tile_index(mfi))
+        np = Int(AMReX.tile_num_particles(hsim_mesh_mpi.species[1].pc, Int32(0), Int32(gidx), Int32(tidx)))
+        np == 0 && return
+        sv = AMReX.tile_soa_views(hsim_mesh_mpi.species[1].pc, 0, gidx, tidx, Val(0), Val(0))
+        for p in 1:np
+            AMReX.is_valid_idcpu(sv.idcpu[p]) || continue
+            is_inside_body(g_mesh_mpi, sv.px[p], sv.py[p], 0.0) && (n_in_loc += 1)
+        end
+    end
+    n_in_glob = Int(AMReX.parallel_reduce_sum_long(Int64(n_in_loc)))
+    @testset "MPI ($nprocs ranks) Arbitrary Body Mesh" begin
+        @test is_inside_body(g_mesh_mpi, 0.0, 0.0, 0.0)
+        @test is_inside_body(g_mesh_mpi, 0.0, -1.25, 0.0)
+        @test !is_inside_body(g_mesh_mpi, 0.0, 2.25, 0.0)
+        @test n_in_glob == 0
+    end
+    AMReX.parallel_barrier()
 finally
     GC.gc()
     AMReX.amrex_finalize()

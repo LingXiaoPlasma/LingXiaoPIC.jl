@@ -458,14 +458,12 @@ function LP._gpu_mask_non_active_nodes!(
 end
 
 @kernel function _dirichlet_E_nodes_kernel!(
-        d_dst, d_src, d_ns, @Const(has_src::Bool),
+        d_dst, d_src, d_ns, d_nbn, @Const(has_src::Bool),
         @Const(check_dom::Bool), @Const(do_full_body::Bool), @Const(do_cond_body::Bool), @Const(max_d::Int),
         @Const(dir_lo::NTuple{3, Bool}), @Const(dir_hi::NTuple{3, Bool}),
         @Const(dlo::NTuple{3, Int}), @Const(dhi::NTuple{3, Int}),
-        @Const(plo::NTuple{3, FT}), @Const(dx::NTuple{3, FT}), @Const(bc0::NTuple{3, FT}),
-        @Const(is_fake_2d::Bool),
         @Const(mx::Int), @Const(my::Int), @Const(mz::Int), @Const(nf::Int),
-    ) where {FT <: AbstractFloat}
+    )
     lin = @index(Global, Linear)
     if lin <= mx * my * mz * nf
         tx0, ty0, tz0, fab_idx = _decode_4d(lin, mx, my, mz)
@@ -492,14 +490,15 @@ end
                     is_dir = true
                 else
                     d_arr = ed.arr
+                    FT = eltype(d_arr)
                     z0 = zero(FT)
-                    nx = plo[1] + i * dx[1] - bc0[1]
-                    ny = plo[2] + j * dx[2] - bc0[2]
-                    nz = is_fake_2d ? z0 : (plo[3] + k * dx[3] - bc0[3])
-                    r = sqrt(nx * nx + ny * ny + nz * nz)
-                    if r > z0
-                        inv_r = one(FT) / r
-                        nx *= inv_r; ny *= inv_r; nz *= inv_r
+                    nbn = @inbounds d_nbn[fab_idx].arr
+                    @inbounds begin
+                        nx = nbn[i, j, k, 1]
+                        ny = nbn[i, j, k, 2]
+                        nz = nbn[i, j, k, 3]
+                    end
+                    if (nx * nx + ny * ny + nz * nz) > z0
                         @inbounds if has_src
                             s_arr = d_src[fab_idx].arr
                             dn = d_arr[i, j, k, 1] * nx + d_arr[i, j, k, 2] * ny + d_arr[i, j, k, 3] * nz
@@ -543,7 +542,7 @@ function _launch_dirichlet_E_nodes!(
     max_d = grid.is_fake_2d ? 2 : 3
     bmode = bc.body_mode != LP.BODY_NONE ? bc.body_mode : grid.config.body_field_bc
     do_full_body = grid.config.use_body && (bmode == LP.BODY_IONOSPHERE || bmode == LP.BODY_LINETIED)
-    do_cond_body = grid.config.use_body && bmode == LP.BODY_CONDUCTING
+    do_cond_body = grid.config.use_body && bmode == LP.BODY_CONDUCTING && !isempty(grid.node_body_normal)
     check_dom = lev == 0 && !all(grid.config.is_periodic)
     (!check_dom && !do_full_body && !do_cond_body) && return nothing
     dir_lo = ntuple(d -> !grid.config.is_periodic[d] && LP._is_dirichlet_bc(bc.lo[d]), 3)
@@ -552,21 +551,18 @@ function _launch_dirichlet_E_nodes!(
     rx_dom, ry_dom, rz_dom = grid.domain_bounds[1]
     dlo = (first(rx_dom), first(ry_dom), first(rz_dom))
     dhi = (last(rx_dom) + 1, last(ry_dom) + 1, last(rz_dom) + 1)
-    plo = LP.prob_lo(grid, lev)
-    dx = LP.cell_size(grid, lev)
-    bc0 = grid.config.body_center
     has_src = src !== nothing
     _with_ext_stream(; sync_on_exit = true) do
         d_dst = _get_desc(dst)
         d_src = has_src ? _get_desc(src) : d_dst
         d_ns = _get_desc(grid.node_status[lev + 1])
+        d_nbn = do_cond_body ? _get_desc(grid.node_body_normal[lev + 1]) : d_dst
         backend = KA.get_backend(d_dst.entries)
         mx = Int(d_dst.max_valid_dims[1]); my = Int(d_dst.max_valid_dims[2]); mz = Int(d_dst.max_valid_dims[3])
         _launch_3d!(
             _dirichlet_E_nodes_kernel!, backend, mx, my, mz, d_dst.n_fabs,
-            d_dst, d_src, d_ns, has_src, check_dom, do_full_body, do_cond_body, max_d,
-            dir_lo, dir_hi, dlo, dhi, _FT.(plo), _FT.(dx), _FT.(bc0), grid.is_fake_2d,
-            mx, my, mz, d_dst.n_fabs,
+            d_dst, d_src, d_ns, d_nbn, has_src, check_dom, do_full_body, do_cond_body, max_d,
+            dir_lo, dir_hi, dlo, dhi, mx, my, mz, d_dst.n_fabs,
         )
     end
     return nothing
@@ -2164,10 +2160,11 @@ end
         @Const(n_pc_iter::Int), @Const(is_neutral::Bool), @Const(is_fake_2d::Bool),
         @Const(is_per::NTuple{3, Bool}), @Const(use_body::Bool),
         @Const(bcenter::NTuple{3, FT}), @Const(body_radius::FT), @Const(brad2::FT),
+        @Const(bshape::BS), @Const(bblo::NTuple{3, FT}), @Const(bbhi::NTuple{3, FT}), @Const(dx_min::FT),
         @Const(pbc::LP.ParticleBCConfig), @Const(relativistic::Bool), @Const(pusher::LP.PusherType),
         @Const(defer_body_bc::Bool),
         @Const(max_subcycles::Int), @Const(wc_dt_max::FT),
-    ) where {FT <: AbstractFloat}
+    ) where {FT <: AbstractFloat, BS <: Union{Nothing, LP.AbstractGeoShape}}
     p = @index(Global, Linear)
     @inbounds if p <= np
         id = soa.idcpu[p]
@@ -2265,7 +2262,8 @@ end
                         if use_body && !(defer_body_bc && !is_neutral)
                             absorbed, xb, yb, zb, ub, vb, wb = LP._apply_particle_body_bc(
                                 x_cur, y_cur, z_cur, u_cur, v_cur, w_cur,
-                                bcenter, body_radius, brad2, LP._body_pbc_absorbs(pbc), is_fake_2d,
+                                bcenter, body_radius, brad2, bshape, bblo, bbhi, dx_min,
+                                LP._body_pbc_absorbs(pbc), is_fake_2d,
                             )
                             if absorbed
                                 soa.idcpu[p] = AMReX.make_invalid_idcpu(id)
@@ -2292,7 +2290,8 @@ end
                     if n_sub == 1 && use_body && !(defer_body_bc && !is_neutral)
                         absorbed, xb, yb, zb, ub, vb, wb = LP._apply_particle_body_bc(
                             x_new, y_new, z_new, u_fin, v_fin, w_fin,
-                            bcenter, body_radius, brad2, LP._body_pbc_absorbs(pbc), is_fake_2d,
+                            bcenter, body_radius, brad2, bshape, bblo, bbhi, dx_min,
+                            LP._body_pbc_absorbs(pbc), is_fake_2d,
                         )
                         if absorbed
                             soa.idcpu[p] = AMReX.make_invalid_idcpu(id)
@@ -2340,14 +2339,18 @@ function LP._gpu_push_particles_implicit_pc!(
     bcenter = grid.config.body_center
     body_radius = grid.config.body_radius
     brad2 = body_radius^2
+    bblo = grid.body_aabb_lo
+    bbhi = grid.body_aabb_hi
     has_current = current_mf !== nothing
 
     _with_ext_stream(; sync_on_exit = true) do
         backend = _grid_backend(grid)
+        bshape_dev = use_body ? _adapt_body_shape(backend, grid.body_shape_eff) : nothing
         for lev in 0:(nlev - 1)
             plo = LP.prob_lo(grid, lev)
             phi = LP.prob_hi(grid, lev)
             dx = LP.cell_size(grid, lev)
+            dx_min = is_fake_2d ? min(dx[1], dx[2]) : min(dx[1], dx[2], dx[3])
             inv_dx = LP.inv_cell_size(grid, lev)
             inv_vol = LP.inv_cell_volume(grid, lev)
             E_mf = node_E_theta[lev + 1]
@@ -2367,7 +2370,9 @@ function LP._gpu_push_particles_implicit_pc!(
                     _FT.(plo), _FT.(phi), _FT.(dx), _FT.(inv_dx), _FT(inv_vol),
                     _FT(dt), _FT(inv_dt), _FT(qdto2mc), _FT(q_factor),
                     n_pc_iter, is_neutral, is_fake_2d, is_per,
-                    use_body, _FT.(bcenter), _FT(body_radius), _FT(brad2), pbc, relativistic, pusher,
+                    use_body, _FT.(bcenter), _FT(body_radius), _FT(brad2),
+                    bshape_dev, _FT.(bblo), _FT.(bbhi), _FT(dx_min),
+                    pbc, relativistic, pusher,
                     defer_body_bc, max_subcycles, _FT(wc_dt_max);
                     ndrange = np,
                 )
@@ -2853,9 +2858,10 @@ end
         @Const(outer_ax::NTuple{3, Bool}),
         @Const(is_fake_2d::Bool), @Const(is_per::NTuple{3, Bool}),
         @Const(use_body::Bool), @Const(bcenter::NTuple{3, FT}), @Const(brad2::FT),
+        @Const(bshape::BS), @Const(bblo::NTuple{3, FT}), @Const(bbhi::NTuple{3, FT}),
         @Const(mask_collar::Bool), @Const(mask_thresh::Float64),
         @Const(bcenter64::NTuple{3, Float64}), @Const(bc::LP.BodyCollarConfig),
-    ) where {FT <: AbstractFloat}
+    ) where {FT <: AbstractFloat, BS <: Union{Nothing, LP.AbstractGeoShape}}
     p = @index(Global, Linear)
     @inbounds if p <= np
         if AMReX.is_valid_idcpu(idcpu[p])
@@ -2918,37 +2924,10 @@ end
 
                 keep = true
                 if use_body
-                    zb = is_fake_2d ? bcenter[3] : z_new
-                    if (x_new - bcenter[1])^2 + (y_new - bcenter[2])^2 + (zb - bcenter[3])^2 < brad2
-                        rx_p = xp - bcenter[1]
-                        ry_p = yp - bcenter[2]
-                        rz_p = is_fake_2d ? z0 : (zp - bcenter[3])
-                        r_p = sqrt(rx_p * rx_p + ry_p * ry_p + rz_p * rz_p)
-                        if r_p > FT(1.0e-15)
-                            inv_rp = one(FT) / r_p
-                            nx = rx_p * inv_rp
-                            ny = ry_p * inv_rp
-                            nz = is_fake_2d ? z0 : rz_p * inv_rp
-                            sn = sx * nx + sy * ny + sz * nz
-                            if sn < z0
-                                x_t, y_t, z_t = LP._wrap_or_clamp_pos(
-                                    xp + (sx - sn * nx), yp + (sy - sn * ny),
-                                    is_fake_2d ? zp : (zp + (sz - sn * nz)),
-                                    plo, phi, is_per, is_fake_2d,
-                                )
-                                zb_t = is_fake_2d ? bcenter[3] : z_t
-                                if (x_t - bcenter[1])^2 + (y_t - bcenter[2])^2 + (zb_t - bcenter[3])^2 < brad2
-                                    keep = false
-                                else
-                                    x_new = x_t; y_new = y_t; z_new = z_t
-                                end
-                            else
-                                keep = false
-                            end
-                        else
-                            keep = false
-                        end
-                    end
+                    keep, x_new, y_new, z_new = LP._divE_project_shift_body(
+                        xp, yp, zp, x_new, y_new, z_new, sx, sy, sz,
+                        bcenter, brad2, bshape, bblo, bbhi, plo, phi, is_per, is_fake_2d,
+                    )
                 end
                 if keep && mask_collar && LP._collar_weight_at(
                         Float64(x_new), Float64(y_new), Float64(z_new), bcenter64, is_fake_2d, bc,
@@ -3010,6 +2989,9 @@ function _gpu_shift_particles_divE!(
     bcenter = grid.config.body_center
     body_radius = grid.config.body_radius
     brad2 = body_radius^2
+    bblo = grid.body_aabb_lo
+    bbhi = grid.body_aabb_hi
+    bshape_dev = use_body ? _adapt_body_shape(backend, grid.body_shape_eff) : nothing
     mask_collar = LP._has_active_collar(body_collar) && body_collar.mask_divE
     mask_thresh = mask_collar ? body_collar.mask_divE_threshold : 1.0
     bc_val = mask_collar ? body_collar : LP.BodyCollarConfig()
@@ -3037,6 +3019,7 @@ function _gpu_shift_particles_divE!(
                 _FT(shift_coef), _FT.(plo), _FT.(phi), _FT.(dx), _FT.(inv_dx), _FT(max_shift),
                 lev, dlo, dhi, outer_ax,
                 is_fake_2d, is_per, use_body, _FT.(bcenter), _FT(brad2),
+                bshape_dev, _FT.(bblo), _FT.(bbhi),
                 mask_collar, mask_thresh, bcenter, bc_val; ndrange = np,
             )
         end
@@ -4077,20 +4060,20 @@ end
             if is_fake_2d
                 chi_avg = 0.25 * (
                     max(Float64(chi[i, j, 0, 1]), chi_floor) +
-                    max(Float64(chi[i + 1, j, 0, 1]), chi_floor) +
-                    max(Float64(chi[i, j + 1, 0, 1]), chi_floor) +
-                    max(Float64(chi[i + 1, j + 1, 0, 1]), chi_floor)
+                        max(Float64(chi[i + 1, j, 0, 1]), chi_floor) +
+                        max(Float64(chi[i, j + 1, 0, 1]), chi_floor) +
+                        max(Float64(chi[i + 1, j + 1, 0, 1]), chi_floor)
                 )
             else
                 chi_avg = 0.125 * (
                     max(Float64(chi[i, j, k, 1]), chi_floor) +
-                    max(Float64(chi[i + 1, j, k, 1]), chi_floor) +
-                    max(Float64(chi[i, j + 1, k, 1]), chi_floor) +
-                    max(Float64(chi[i + 1, j + 1, k, 1]), chi_floor) +
-                    max(Float64(chi[i, j, k + 1, 1]), chi_floor) +
-                    max(Float64(chi[i + 1, j, k + 1, 1]), chi_floor) +
-                    max(Float64(chi[i, j + 1, k + 1, 1]), chi_floor) +
-                    max(Float64(chi[i + 1, j + 1, k + 1, 1]), chi_floor)
+                        max(Float64(chi[i + 1, j, k, 1]), chi_floor) +
+                        max(Float64(chi[i, j + 1, k, 1]), chi_floor) +
+                        max(Float64(chi[i + 1, j + 1, k, 1]), chi_floor) +
+                        max(Float64(chi[i, j, k + 1, 1]), chi_floor) +
+                        max(Float64(chi[i + 1, j, k + 1, 1]), chi_floor) +
+                        max(Float64(chi[i, j + 1, k + 1, 1]), chi_floor) +
+                        max(Float64(chi[i + 1, j + 1, k + 1, 1]), chi_floor)
                 )
             end
             d_inv[offset + m] = 1.0 / max(LP.fourPI * c_wt * chi_avg * inv_dx2_sum, 1.0e-30)
@@ -4666,12 +4649,13 @@ end
         @Const(is_fake_2d::Bool), @Const(is_per::NTuple{3, Bool}),
         @Const(use_body::Bool), @Const(bcenter::NTuple{3, FT}),
         @Const(body_radius::FT), @Const(brad2::FT),
+        @Const(bshape::BS), @Const(bblo::NTuple{3, FT}), @Const(bbhi::NTuple{3, FT}), @Const(dx_min::FT),
         @Const(pbc::LP.ParticleBCConfig), @Const(commit::Bool),
         @Const(defer_body_bc::Bool), @Const(is_pos_charge::Bool),
         @Const(cfl_max::FT), @Const(wc_dt_max::FT),
         @Const(picard_tol::FT), @Const(picard_max_iter::Int), @Const(max_substeps::Int),
         @Const(relativistic::Bool), @Const(pusher::LP.PusherType),
-    ) where {FT <: AbstractFloat}
+    ) where {FT <: AbstractFloat, BS <: Union{Nothing, LP.AbstractGeoShape}}
     p = @index(Global, Linear)
     @inbounds if p <= np
         id = soa.idcpu[p]
@@ -4861,7 +4845,8 @@ end
                                 abs_flag = (!commit && defer_body_bc && !is_neutral) ? is_pos_charge : LP._body_pbc_absorbs(pbc)
                                 abs_b, xb, yb, zb, ub, vb, wb = LP._apply_particle_body_bc(
                                     x_cur, y_cur, z_cur, u_cur, v_cur, w_cur,
-                                    bcenter, body_radius, brad2, abs_flag, is_fake_2d,
+                                    bcenter, body_radius, brad2, bshape, bblo, bbhi, dx_min,
+                                    abs_flag, is_fake_2d,
                                 )
                                 if abs_b
                                     was_absorbed = true
@@ -4935,12 +4920,17 @@ function _gpu_push_particles_esirkepov_subcycled!(
     bcenter = grid.config.body_center
     body_radius = grid.config.body_radius
     brad2 = body_radius^2
+    bblo = grid.body_aabb_lo
+    bbhi = grid.body_aabb_hi
+    bshape_dev = use_body ? _adapt_body_shape(backend, grid.body_shape_eff) : nothing
     is_neutral = sp.config.is_neutral
 
     for lev in 0:(nlev - 1)
         plo = LP.prob_lo(grid, lev)
         phi = LP.prob_hi(grid, lev)
         L = (phi[1] - plo[1], phi[2] - plo[2], phi[3] - plo[3])
+        dx = LP.cell_size(grid, lev)
+        dx_min = is_fake_2d ? min(dx[1], dx[2]) : min(dx[1], dx[2], dx[3])
         inv_dx = LP.inv_cell_size(grid, lev)
         inv_vol = LP.inv_cell_volume(grid, lev)
         E_mf = node_E_push[lev + 1]
@@ -4984,7 +4974,9 @@ function _gpu_push_particles_esirkepov_subcycled!(
                 E_arr, B_arr, j_arr, soa, np, is_neutral, _FT(qom), _FT(q_factor),
                 _FT.(plo), _FT.(phi), _FT.(L), _FT.(inv_dx), _FT(inv_vol), _FT(dt),
                 _FT.(fab_lo), _FT.(fab_hi), _FT.(safe_lo), _FT.(safe_hi), safe_node,
-                is_fake_2d, is_per, use_body, _FT.(bcenter), _FT(body_radius), _FT(brad2), pbc,
+                is_fake_2d, is_per, use_body, _FT.(bcenter), _FT(body_radius), _FT(brad2),
+                bshape_dev, _FT.(bblo), _FT.(bbhi), _FT(dx_min),
+                pbc,
                 commit, defer_body_bc, sp.charge > 0.0, _FT(cfl_max), _FT(wc_dt_max), _FT(picard_tol), picard_max_iter, max_substeps,
                 relativistic, pusher;
                 ndrange = np,

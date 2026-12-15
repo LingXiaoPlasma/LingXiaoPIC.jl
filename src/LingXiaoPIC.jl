@@ -46,9 +46,13 @@ using IonosphereElectrodynamics: AbstractIonosphereFieldModel, DipoleFieldModel,
     eval_B0, eval_ionosphere_E, ionosphere_field_view, map_fac_sample_point, solve_ionosphere!
 using Krylov
 using LingXiaoBase: AbstractAMReXGrid, AbstractGeoShape, AbstractPlasmaUnits, AbstractTimedObject,
-    AbstractUnitSystem, Bit, BoxShape, LingXiaoBase, NormalizedUnits, ParaboloidShape, PhysicalUnits,
-    PlanetaryUnits, QUANTITY_KINDS, ShellShape, SphereShape, cell_volume, code_speed_of_light,
-    contains_point, inv_cell_volume, register_refine_shape!, si2no_factors, to_code, to_physical
+    AbstractUnitSystem, Bit, BoxShape, ComplementShape, CustomSDFShape, CylinderShape,
+    DifferenceShape, EllipsoidShape, IntersectionShape, LingXiaoBase, NormalizedUnits,
+    ParaboloidShape, PhysicalUnits, PlanetaryUnits, QUANTITY_KINDS, ShapeQuery, ShellShape,
+    SphereShape, TriangleMeshShape, UnionShape, bounding_box, bounding_radius, cell_volume,
+    code_speed_of_light, contains_point, inv_cell_volume, load_triangle_mesh,
+    register_refine_shape!, shape_query, si2no_factors, signed_distance, surface_normal,
+    to_code, to_physical
 import LingXiaoBase: is_fake_1d, is_fake_2d, mark_refined_cells!, reallocate_fields!,
     rebuild_status_masks!, update_cell_status!, update_node_status!
 using LingXiaoIO: LingXiaoIO, EventSchedule, next_event_time, read_crustal_coefficients
@@ -66,6 +70,7 @@ include("config.jl")
 include("units.jl")
 include("shape.jl")
 include("grid.jl")
+include("inner_body.jl")
 include("grid_utility.jl")
 include("intrinsic_b.jl")
 include("external_coil.jl")
@@ -118,7 +123,12 @@ export eval_disc_B, eval_disc_u_bulk, eval_disc_E, eval_disc_species
 export apply_absorbing_layer!, apply_silver_muller_bc!, apply_cpml_curl_E!, apply_cpml_curl_B!, drifting_maxwellian_inward_flux, sample_drifting_maxwellian_flux
 export inject_inflow_particles!, inject_open_particles!, inject_inflow_pairs!, inject_open_pairs!
 
-export AbstractGeoShape, BoxShape, SphereShape, ShellShape, ParaboloidShape, contains_point
+export AbstractGeoShape, BoxShape, SphereShape, CylinderShape, EllipsoidShape, ShellShape,
+    ParaboloidShape, CustomSDFShape, UnionShape, IntersectionShape, DifferenceShape,
+    ComplementShape, TriangleMeshShape, ShapeQuery, contains_point, signed_distance,
+    surface_normal, bounding_box, shape_query, bounding_radius, load_triangle_mesh
+export load_body_mesh, is_body_sphere, body_bounds, body_bounding_radius,
+    is_inside_body, query_body
 export find_node_interpolation_cic, bspline_weights_1d
 export interpolate_node_vector_cic, deposit_node_vector_cic!, deposit_node_scalar_cic!
 export interpolate_node_vector_bspline, deposit_node_vector_bspline!,
@@ -263,8 +273,15 @@ export compute_power_spectrum_1d, compute_dispersion_wk
         _ = _normal_barrier_energy(-0.2, 0.0, 0.0, 1.0, 0.0, 0.0, 25.0, false)
         _ = _normal_barrier_energy(-0.2, 0.0, 0.0, 1.0, 0.0, 0.0, 25.0, true)
         _ = _reservoir_taper(1.8, 1.5, 2.0, 0.4)
+        _ = bounding_radius(BoxShape((-1.0, -1.0, 0.0), (1.0, 1.0, 1.0)), (0.0, 0.0, 0.0), 3)
+        _ = shape_query(BoxShape((-1.0, -1.0, 0.0), (1.0, 1.0, 1.0)), 1.5, 0.2, 0.3, 3)
 
         precompile(PICGrid, (GridConfig,))
+        precompile(is_body_sphere, (PICGrid,))
+        precompile(body_bounds, (PICGrid,))
+        precompile(body_bounding_radius, (PICGrid,))
+        precompile(is_inside_body, (PICGrid, Float64, Float64, Float64))
+        precompile(query_body, (PICGrid, Float64, Float64, Float64))
         precompile(HybridSimulation, (PICGrid, Vector{SpeciesConfig}))
         precompile(init_particles_maxwellian!, (PicParticles, PICGrid))
         precompile(init_hybrid_fields!, (HybridSimulation,))

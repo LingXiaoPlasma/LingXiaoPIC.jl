@@ -139,10 +139,12 @@ function _run_stage41_parity_suite()
     # 1. All 12 grid_utility.jl operators (2D & 3D, multi-FAB)
     # -----------------------------------------------------------------------
     for (tag, ncells, mgs) in (("2d", (16, 12, 1), 8), ("3d", (12, 10, 8), 6))
-        g = PICGrid(GridConfig(
-            n_cells = ncells, prob_lo = (0.0, 0.0, 0.0), prob_hi = (2.0, 2.0, 2.0),
-            is_periodic = (true, true, true), max_grid_size = mgs, n_ghost = 2,
-        ))
+        g = PICGrid(
+            GridConfig(
+                n_cells = ncells, prob_lo = (0.0, 0.0, 0.0), prob_hi = (2.0, 2.0, 2.0),
+                is_periodic = (true, true, true), max_grid_size = mgs, n_ghost = 2,
+            )
+        )
         geom = geometry(g, 0)
         inv_dx = inv_cell_size(g, 0)
 
@@ -207,10 +209,12 @@ function _run_stage41_parity_suite()
     # -----------------------------------------------------------------------
     # 2. Boundary Conditions & Grid Region Markers
     # -----------------------------------------------------------------------
-    g_bc = PICGrid(GridConfig(
-        n_cells = (12, 10, 1), prob_lo = (0.0, 0.0, 0.0), prob_hi = (3.0, 2.5, 1.0),
-        is_periodic = (false, false, true), max_grid_size = 6, n_ghost = 2,
-    ))
+    g_bc = PICGrid(
+        GridConfig(
+            n_cells = (12, 10, 1), prob_lo = (0.0, 0.0, 0.0), prob_hi = (3.0, 2.5, 1.0),
+            is_periodic = (false, false, true), max_grid_size = 6, n_ghost = 2,
+        )
+    )
     fbc = FieldBCConfig(
         lo = (BC_FIXED, BC_CONDUCTING, BC_PERIODIC),
         hi = (BC_OUTFLOW, BC_WAVE, BC_PERIODIC),
@@ -308,10 +312,12 @@ function _run_stage41_parity_suite()
 
     # Relativistic pushers: Boris, Vay, Higuera-Cary in 3D + Silver-Muller
     for pusher in (PUSHER_BORIS, PUSHER_VAY, PUSHER_HIGUERA_CARY)
-        g_rel = PICGrid(GridConfig(
-            n_cells = (8, 8, 8), prob_lo = (0.0, 0.0, 0.0), prob_hi = (2.0, 2.0, 2.0),
-            is_periodic = (false, true, true), max_grid_size = 4, n_ghost = 2,
-        ))
+        g_rel = PICGrid(
+            GridConfig(
+                n_cells = (8, 8, 8), prob_lo = (0.0, 0.0, 0.0), prob_hi = (2.0, 2.0, 2.0),
+                is_periodic = (false, true, true), max_grid_size = 4, n_ghost = 2,
+            )
+        )
         el_rel = SpeciesConfig(name = "e", charge = -1.0, mass = 1.0, ppc = (1, 1, 1), density = 0.05, u_bulk = (0.3, 0.1, -0.2), u_th = (0.1, 0.1, 0.1))
         fbc_sm = FieldBCConfig(lo = (BC_SILVER_MULLER, BC_PERIODIC, BC_PERIODIC), hi = (BC_SILVER_MULLER, BC_PERIODIC, BC_PERIODIC))
         pbc_sm = ParticleBCConfig(lo = (PBC_REFLECT, PBC_PERIODIC, PBC_PERIODIC), hi = (PBC_ABSORB, PBC_PERIODIC, PBC_PERIODIC))
@@ -330,11 +336,13 @@ function _run_stage41_parity_suite()
     end
 
     # CPML + BeamIC + conducting body
-    g_cpml = PICGrid(GridConfig(
-        n_cells = (16, 12, 1), prob_lo = (-2.0, -1.5, 0.0), prob_hi = (2.0, 1.5, 1.0),
-        is_periodic = (false, false, true), max_grid_size = 8, n_ghost = 2,
-        use_body = true, body_center = (0.0, 0.0, 0.0), body_radius = 0.4, body_field_bc = BODY_CONDUCTING,
-    ))
+    g_cpml = PICGrid(
+        GridConfig(
+            n_cells = (16, 12, 1), prob_lo = (-2.0, -1.5, 0.0), prob_hi = (2.0, 1.5, 1.0),
+            is_periodic = (false, false, true), max_grid_size = 8, n_ghost = 2,
+            use_body = true, body_center = (0.0, 0.0, 0.0), body_radius = 0.4, body_field_bc = BODY_CONDUCTING,
+        )
+    )
     sim_cpml = ExplicitPICSimulation(
         g_cpml, [SpeciesConfig(name = "e", charge = -1.0, mass = 1.0, ppc = (2, 2, 1), density = 0.05, u_th = (0.05, 0.05, 0.05))];
         field_bc = FieldBCConfig(lo = (BC_OUTFLOW, BC_OUTFLOW, BC_PERIODIC), hi = (BC_OUTFLOW, BC_OUTFLOW, BC_PERIODIC), body_mode = BODY_CONDUCTING),
@@ -355,10 +363,12 @@ function _run_stage41_parity_suite()
     # -----------------------------------------------------------------------
     # 4. Hybrid PIC Tests (RK4, SSPRK3, PC, Hall, Upwind, Pe eq, B0, Regional, Hyp divB, Coils)
     # -----------------------------------------------------------------------
-    g_hyb = PICGrid(GridConfig(
-        n_cells = (16, 12, 1), prob_lo = (0.0, 0.0, 0.0), prob_hi = (4.0, 3.0, 1.0),
-        is_periodic = (true, true, true), max_grid_size = 8, n_ghost = 2,
-    ))
+    g_hyb = PICGrid(
+        GridConfig(
+            n_cells = (16, 12, 1), prob_lo = (0.0, 0.0, 0.0), prob_hi = (4.0, 3.0, 1.0),
+            is_periodic = (true, true, true), max_grid_size = 8, n_ghost = 2,
+        )
+    )
     hyb_sp = SpeciesConfig(name = "ion", charge = 1.0, mass = 1.0, ppc = (2, 2, 1), density = 1.0, u_bulk = (0.1, -0.05, 0.0), u_th = (0.15, 0.15, 0.15), quiet_start = true)
 
     # 4a: RK4 + Hall + Fluid Pe (advection, Spitzer + aligned conduction, e-i heating) + hyp divB + smooth
@@ -395,11 +405,13 @@ function _run_stage41_parity_suite()
     res["hyb_4b"] = _dump_hybrid_state(hsim_4b)
 
     # 4c: 3D Hybrid + Dipole B0 + Conducting Body + Regional Dissipation + External Coils
-    g_3d = PICGrid(GridConfig(
-        n_cells = (8, 8, 8), prob_lo = (-2.0, -2.0, -2.0), prob_hi = (2.0, 2.0, 2.0),
-        is_periodic = (false, false, false), max_grid_size = 4, n_ghost = 2,
-        use_body = true, body_center = (0.0, 0.0, 0.0), body_radius = 0.6, body_field_bc = BODY_CONDUCTING,
-    ))
+    g_3d = PICGrid(
+        GridConfig(
+            n_cells = (8, 8, 8), prob_lo = (-2.0, -2.0, -2.0), prob_hi = (2.0, 2.0, 2.0),
+            is_periodic = (false, false, false), max_grid_size = 4, n_ghost = 2,
+            use_body = true, body_center = (0.0, 0.0, 0.0), body_radius = 0.6, body_field_bc = BODY_CONDUCTING,
+        )
+    )
     dip = DipoleB0((0.0, 0.0, 0.0), (0.0, 0.0, -1.0))
     reg = RegionalDissipation(shape = BoxShape((-1.0, -1.0, -1.0), (1.0, 1.0, 1.0)), eta = 0.01, eta_hyper = 0.002)
     hcfg_3d = HybridSolverConfig(
@@ -528,17 +540,19 @@ function _run_stage42_parity_suite()
 
     # 1. All 6 preconditioners + BiCGSTAB + divE_cleaning (:gmres & :mlmg) on 2D multi-FAB
     for (tag, ptype, ktype, do_sm, div_sol) in (
-        ("none_gmres", PRECOND_NONE, SOLVER_GMRES, false, :gmres),
-        ("diag_bicg", PRECOND_DIAG, SOLVER_BICGSTAB, false, :gmres),
-        ("bj_gmres", PRECOND_BLOCK_JACOBI, SOLVER_GMRES, true, :gmres),
-        ("dilu_gmres", PRECOND_DILU, SOLVER_GMRES, false, :mlmg),
-        ("mbilu_gmres", PRECOND_MBILU, SOLVER_GMRES, false, :gmres),
-        ("bilu_gmres", PRECOND_BILU, SOLVER_GMRES, true, :mlmg),
-    )
-        g = PICGrid(GridConfig(
-            n_cells = (10, 8, 1), prob_lo = (0.0, 0.0, 0.0), prob_hi = (5.0, 4.0, 1.0),
-            is_periodic = (true, true, true), max_grid_size = 5, n_ghost = 2,
-        ))
+            ("none_gmres", PRECOND_NONE, SOLVER_GMRES, false, :gmres),
+            ("diag_bicg", PRECOND_DIAG, SOLVER_BICGSTAB, false, :gmres),
+            ("bj_gmres", PRECOND_BLOCK_JACOBI, SOLVER_GMRES, true, :gmres),
+            ("dilu_gmres", PRECOND_DILU, SOLVER_GMRES, false, :mlmg),
+            ("mbilu_gmres", PRECOND_MBILU, SOLVER_GMRES, false, :gmres),
+            ("bilu_gmres", PRECOND_BILU, SOLVER_GMRES, true, :mlmg),
+        )
+        g = PICGrid(
+            GridConfig(
+                n_cells = (10, 8, 1), prob_lo = (0.0, 0.0, 0.0), prob_hi = (5.0, 4.0, 1.0),
+                is_periodic = (true, true, true), max_grid_size = 5, n_ghost = 2,
+            )
+        )
         cfg = ImplicitSolverConfig(
             tol = 1.0e-12, max_iter = 200,
             krylov_type = ktype, precond_type = ptype,
@@ -564,11 +578,13 @@ function _run_stage42_parity_suite()
     end
 
     # 2. Relativistic Vay implicit PIC + solve_em = false + DipoleB0 + conducting body
-    g_rel = PICGrid(GridConfig(
-        n_cells = (8, 8, 1), prob_lo = (-2.0, -2.0, -1.0), prob_hi = (2.0, 2.0, 1.0),
-        is_periodic = (false, false, true), max_grid_size = 8, n_ghost = 2,
-        use_body = true, body_center = (0.0, 0.0, 0.0), body_radius = 0.55,
-    ))
+    g_rel = PICGrid(
+        GridConfig(
+            n_cells = (8, 8, 1), prob_lo = (-2.0, -2.0, -1.0), prob_hi = (2.0, 2.0, 1.0),
+            is_periodic = (false, false, true), max_grid_size = 8, n_ghost = 2,
+            use_body = true, body_center = (0.0, 0.0, 0.0), body_radius = 0.55,
+        )
+    )
     cfg_rel = ImplicitSolverConfig(
         tol = 1.0e-11, relativistic = true, pusher = PUSHER_VAY, precond_type = PRECOND_BLOCK_JACOBI,
     )
@@ -610,10 +626,12 @@ function _run_stage42_parity_suite()
     res["imp_2d_frozen"] = _dump_implicit_state(isim_frz)
 
     # 3. active_only region Dirichlet lifting parity
-    g_act = PICGrid(GridConfig(
-        n_cells = (12, 8, 1), prob_lo = (0.0, 0.0, 0.0), prob_hi = (6.0, 4.0, 1.0),
-        is_periodic = (true, true, true), max_grid_size = 6, n_ghost = 2,
-    ))
+    g_act = PICGrid(
+        GridConfig(
+            n_cells = (12, 8, 1), prob_lo = (0.0, 0.0, 0.0), prob_hi = (6.0, 4.0, 1.0),
+            is_periodic = (true, true, true), max_grid_size = 6, n_ghost = 2,
+        )
+    )
     mark_node_region_bits!(g_act, (x, y, z) -> (1.5 <= x <= 4.5), (x, y, z) -> false)
     isim_act = ImplicitPICSimulation(
         g_act, sp2d_cfgs;
@@ -628,10 +646,12 @@ function _run_stage42_parity_suite()
     res["imp_2d_active_only"] = _dump_implicit_state(isim_act)
 
     # 4. 3D Implicit PIC (243-comp mass matrix, PRECOND_BILU & :mlmg divE cleaning)
-    g_3d = PICGrid(GridConfig(
-        n_cells = (6, 6, 6), prob_lo = (0.0, 0.0, 0.0), prob_hi = (3.0, 3.0, 3.0),
-        is_periodic = (true, true, true), max_grid_size = 6, n_ghost = 2,
-    ))
+    g_3d = PICGrid(
+        GridConfig(
+            n_cells = (6, 6, 6), prob_lo = (0.0, 0.0, 0.0), prob_hi = (3.0, 3.0, 3.0),
+            is_periodic = (true, true, true), max_grid_size = 6, n_ghost = 2,
+        )
+    )
     sp3d_cfgs = [
         SpeciesConfig(name = "e", charge = -1.0, mass = 0.05, ppc = (2, 2, 2), density = 1.0, u_th = (0.1, 0.1, 0.1)),
         SpeciesConfig(name = "i", charge = 1.0, mass = 1.0, ppc = (2, 2, 2), density = 1.0, u_th = (0.03, 0.03, 0.03)),
@@ -657,10 +677,12 @@ function _run_stage42_parity_suite()
 
     # 5. Mode 2: Charge-conserving nonlinear implicit PIC (2D AA, 2D JFNK, 3D AA)
     for (tag, use_jfnk) in (("cc_2d_aa", false), ("cc_2d_jfnk", true))
-        g_cc = PICGrid(GridConfig(
-            n_cells = (8, 6, 1), prob_lo = (0.0, 0.0, 0.0), prob_hi = (4.0, 3.0, 1.0),
-            is_periodic = (true, true, true), max_grid_size = 4, n_ghost = 2,
-        ))
+        g_cc = PICGrid(
+            GridConfig(
+                n_cells = (8, 6, 1), prob_lo = (0.0, 0.0, 0.0), prob_hi = (4.0, 3.0, 1.0),
+                is_periodic = (true, true, true), max_grid_size = 4, n_ghost = 2,
+            )
+        )
         cfg_cc = ImplicitSolverConfig(
             tol = 1.0e-12, nl_tol = 1.0e-11, nl_max_iter = 12,
             charge_conserving = true, use_jfnk = use_jfnk, anderson_m = 4,
@@ -674,10 +696,12 @@ function _run_stage42_parity_suite()
         res["imp_$(tag)"] = _dump_implicit_state(isim_cc)
     end
 
-    g_cc3 = PICGrid(GridConfig(
-        n_cells = (6, 6, 6), prob_lo = (0.0, 0.0, 0.0), prob_hi = (3.0, 3.0, 3.0),
-        is_periodic = (true, true, true), max_grid_size = 6, n_ghost = 2,
-    ))
+    g_cc3 = PICGrid(
+        GridConfig(
+            n_cells = (6, 6, 6), prob_lo = (0.0, 0.0, 0.0), prob_hi = (3.0, 3.0, 3.0),
+            is_periodic = (true, true, true), max_grid_size = 6, n_ghost = 2,
+        )
+    )
     isim_cc3 = ImplicitPICSimulation(
         g_cc3, sp3d_cfgs;
         solver_cfg = ImplicitSolverConfig(
@@ -695,7 +719,7 @@ function _run_stage42_parity_suite()
 end
 
 function _compare_values(key::String, gval, rval; rtol::Float64 = 1.0e-11, atol::Float64 = 1.0e-12)
-    if rval isa AbstractArray{<:AbstractFloat}
+    return if rval isa AbstractArray{<:AbstractFloat}
         @test length(gval) == length(rval)
         @test isapprox(gval, rval; rtol = rtol, atol = atol)
     elseif rval isa AbstractArray
@@ -748,10 +772,12 @@ function _run_stage43_parity_suite()
     res = Dict{String, Any}()
 
     # 1. Interpolation & VectorFieldInterpolant
-    g_interp = PICGrid(GridConfig(
-        n_cells = (8, 6, 1), prob_lo = (0.0, 0.0, 0.0), prob_hi = (4.0, 3.0, 1.0),
-        is_periodic = (true, true, true), max_grid_size = 4, n_ghost = 1,
-    ))
+    g_interp = PICGrid(
+        GridConfig(
+            n_cells = (8, 6, 1), prob_lo = (0.0, 0.0, 0.0), prob_hi = (4.0, 3.0, 1.0),
+            is_periodic = (true, true, true), max_grid_size = 4, n_ghost = 1,
+        )
+    )
     mf_B = LingXiaoPIC.allocate_cell_mf(g_interp, 0, 3, 1)
     _fill_analytic!(g_interp, mf_B, 0.5, (x, y, z) -> (1.0 + 0.2 * x, -0.5 + 0.3 * y, 0.25))
     axes2d, data2d = extract_level_grid_data(g_interp, mf_B; lev = 0, comp = 2)
@@ -766,10 +792,12 @@ function _run_stage43_parity_suite()
         us; planet_radius = 0.25,
         components = [NeutralComponent(profile = :exponential, n0 = 2.5, H = 5.0, T = 0.05)],
     )
-    g_exo = PICGrid(GridConfig(
-        n_cells = (6, 6, 1), prob_lo = (-1.5, -1.5, 0.0), prob_hi = (1.5, 1.5, 1.0),
-        is_periodic = (false, false, true), max_grid_size = 6,
-    ))
+    g_exo = PICGrid(
+        GridConfig(
+            n_cells = (6, 6, 1), prob_lo = (-1.5, -1.5, 0.0), prob_hi = (1.5, 1.5, 1.0),
+            is_periodic = (false, false, true), max_grid_size = 6,
+        )
+    )
     neu_m = build_neutral_average(g_exo, exo_m)
     res["exo_model_neu"] = _dump_mf(neu_m[1])
 
@@ -784,10 +812,12 @@ function _run_stage43_parity_suite()
     res["exo_grid_nkin"] = _dump_mf(nkin_g[1])
 
     # 3. Reactions set_source! (ChemistryReaction + ExosphereModel) & emission_shell_weights
-    g_rx = PICGrid(GridConfig(
-        n_cells = (8, 4, 1), prob_lo = (0.0, 0.0, 0.0), prob_hi = (4.0, 2.0, 1.0),
-        is_periodic = (true, true, true), max_grid_size = 4,
-    ))
+    g_rx = PICGrid(
+        GridConfig(
+            n_cells = (8, 4, 1), prob_lo = (0.0, 0.0, 0.0), prob_hi = (4.0, 2.0, 1.0),
+            is_periodic = (true, true, true), max_grid_size = 4,
+        )
+    )
     sp_A = SpeciesConfig(name = "A+", charge = 1.0, mass = 2.0, ppc = (2, 2, 1), density = 2.0, u_bulk = (0.3, 0.0, 0.0), u_th = (0.02, 0.02, 0.02))
     sp_B = SpeciesConfig(name = "B+", charge = 1.0, mass = 4.0, ppc = (1, 1, 1), density = 1.0e-3, u_th = (0.01, 0.01, 0.01))
     hsim_rx = HybridSimulation(g_rx, [sp_A, sp_B]; solver_cfg = HybridSolverConfig(electron_temperature = 0.1, use_hall = false))
@@ -807,10 +837,12 @@ function _run_stage43_parity_suite()
     res["rx_node_loss_1"] = _dump_mf(rs.node_loss[1][1])
     res["rx_node_loss_2"] = _dump_mf(rs.node_loss[2][1])
 
-    g_em = PICGrid(GridConfig(
-        n_cells = (12, 12, 1), prob_lo = (-3.0, -3.0, -0.25), prob_hi = (3.0, 3.0, 0.25),
-        is_periodic = (false, false, true), max_grid_size = 6,
-    ))
+    g_em = PICGrid(
+        GridConfig(
+            n_cells = (12, 12, 1), prob_lo = (-3.0, -3.0, -0.25), prob_hi = (3.0, 3.0, 0.25),
+            is_periodic = (false, false, true), max_grid_size = 6,
+        )
+    )
     em = IonosphereEmission(
         us; radius = 1.0, solar_dir = (1.0, 0.0, 0.0), noon = 1.0, night = 0.1,
         ppc = 2, rates = [1.0, 1.0], temperatures = [0.05, 0.05],
@@ -818,11 +850,13 @@ function _run_stage43_parity_suite()
     res["rx_emission_w"] = _dump_mf(emission_shell_weights(g_em, em, (0.0, 0.0, 0.0))[1])
 
     # 4. 3D Ionosphere Coupling (extract_fac!, update_ionosphere!, apply_ionosphere_E_bc!)
-    g_iono = PICGrid(GridConfig(
-        n_cells = (8, 8, 8), prob_lo = (-4.0, -4.0, -4.0), prob_hi = (4.0, 4.0, 4.0),
-        is_periodic = (false, false, false), max_grid_size = 8,
-        use_body = true, body_radius = 1.5, body_field_bc = BODY_IONOSPHERE,
-    ))
+    g_iono = PICGrid(
+        GridConfig(
+            n_cells = (8, 8, 8), prob_lo = (-4.0, -4.0, -4.0), prob_hi = (4.0, 4.0, 4.0),
+            is_periodic = (false, false, false), max_grid_size = 8,
+            use_body = true, body_radius = 1.5, body_field_bc = BODY_IONOSPHERE,
+        )
+    )
     b_dip = IntrinsicBField(; dipole = DipoleB0((0.0, 0.0, 0.0), (0.0, 0.0, -2.0)))
     bc_iono = FieldBCConfig(lo = (BC_OUTFLOW, BC_OUTFLOW, BC_OUTFLOW), hi = (BC_INFLOW, BC_OUTFLOW, BC_OUTFLOW), body_mode = BODY_IONOSPHERE)
     pbc_iono = ParticleBCConfig(lo = (PBC_OUTFLOW, PBC_OUTFLOW, PBC_OUTFLOW), hi = (PBC_INFLOW, PBC_OUTFLOW, PBC_OUTFLOW), absorb_at_body = true)
@@ -843,10 +877,12 @@ function _run_stage43_parity_suite()
         intrinsic_field = b_dip, ionosphere = coupler,
     )
     init_particles_maxwellian!(hsim_iono.species[1], g_iono; rng = MersenneTwister(4303), random_pos = false)
-    init_hybrid_fields!(hsim_iono; B_fn = (x, y, z) -> begin
-        r2 = x * x + y * y + z * z + 1.0
-        (-0.05 * y / r2, 0.05 * x / r2, 0.02 * (x * z) / r2)
-    end)
+    init_hybrid_fields!(
+        hsim_iono; B_fn = (x, y, z) -> begin
+            r2 = x * x + y * y + z * z + 1.0
+            (-0.05 * y / r2, 0.05 * x / r2, 0.02 * (x * z) / r2)
+        end
+    )
     update_ionosphere!(coupler, hsim_iono; force = true)
     apply_ionosphere_E_bc!(hsim_iono.node_E[1], g_iono, 0, coupler; b0 = hsim_iono.b0)
     res["iono_jr"] = copy(isolver.jr_outward)
@@ -880,10 +916,12 @@ function _run_stage43_parity_suite()
     res["spec_1d"] = compute_power_spectrum_1d(g_rx, hsim_rx.center_B[1]; comp = 3, axis = 1)[2]
 
     # 6. TestParticleTracker (analytic isbits + grid + VectorFieldInterpolant)
-    tp_grid = PICGrid(GridConfig(
-        n_cells = (8, 8, 8), prob_lo = (-4.0, -4.0, -4.0), prob_hi = (4.0, 4.0, 4.0),
-        is_periodic = (true, true, true), max_grid_size = 4,
-    ))
+    tp_grid = PICGrid(
+        GridConfig(
+            n_cells = (8, 8, 8), prob_lo = (-4.0, -4.0, -4.0), prob_hi = (4.0, 4.0, 4.0),
+            is_periodic = (true, true, true), max_grid_size = 4,
+        )
+    )
     tp_ana = TestParticleTracker(tp_grid; charge = 1.0, mass = 1.0, record_history = true)
     pids_a = add_test_particles!(tp_ana, [(0.0, 0.2, 0.0)], [(0.4, 0.0, 0.1)])
     dt_tp = 2π / (2.0 * 20.0)
@@ -995,10 +1033,12 @@ end
     end
 
     @testset "Stage 4.2 Implicit PIC Physics Invariants" begin
-        g_inv = PICGrid(GridConfig(
-            n_cells = (8, 6, 1), prob_lo = (0.0, 0.0, 0.0), prob_hi = (4.0, 3.0, 1.0),
-            is_periodic = (true, true, true), max_grid_size = 4, n_ghost = 2,
-        ))
+        g_inv = PICGrid(
+            GridConfig(
+                n_cells = (8, 6, 1), prob_lo = (0.0, 0.0, 0.0), prob_hi = (4.0, 3.0, 1.0),
+                is_periodic = (true, true, true), max_grid_size = 4, n_ghost = 2,
+            )
+        )
         sp_inv = [
             SpeciesConfig(name = "e", charge = -1.0, mass = 0.04, ppc = (3, 3, 1), density = 1.0, u_th = (0.12, 0.12, 0.12)),
             SpeciesConfig(name = "i", charge = 1.0, mass = 1.0, ppc = (3, 3, 1), density = 1.0, u_th = (0.03, 0.03, 0.03)),
@@ -1049,10 +1089,12 @@ end
 
     @testset "Stage 4.2 Binary Coulomb Collisions GPU Physics" begin
         # 1. Intra-species even & odd ppc conservation + isotropization (2D multi-FAB)
-        g = PICGrid(GridConfig(
-            n_cells = (8, 8, 1), prob_lo = (0.0, 0.0, 0.0), prob_hi = (4.0, 4.0, 1.0),
-            is_periodic = (true, true, true), max_grid_size = 4,
-        ))
+        g = PICGrid(
+            GridConfig(
+                n_cells = (8, 8, 1), prob_lo = (0.0, 0.0, 0.0), prob_hi = (4.0, 4.0, 1.0),
+                is_periodic = (true, true, true), max_grid_size = 4,
+            )
+        )
         cfg_cc = CoulombCollisionConfig(coulomb_log = 10.0, nu0 = 0.5, nanbu_cutoff = 0.1)
         for ppc_cfg in ((2, 2, 1), (3, 1, 1))
             sp = PicParticles(g, SpeciesConfig(name = "i", charge = 1.0, mass = 1.0, ppc = ppc_cfg, density = 1.0, u_th = (0.4, 0.05, 0.05)), 1)
@@ -1078,10 +1120,12 @@ end
 
         # 2. Inter-species hot/cold unequal counts + large-angle Nanbu branch (2D & 3D)
         for (nc_c, mgs_c, tag) in (((6, 6, 1), 3, "2d"), ((4, 4, 4), 4, "3d"))
-            g2 = PICGrid(GridConfig(
-                n_cells = nc_c, prob_lo = (0.0, 0.0, 0.0), prob_hi = (3.0, 3.0, 3.0),
-                is_periodic = (true, true, true), max_grid_size = mgs_c,
-            ))
+            g2 = PICGrid(
+                GridConfig(
+                    n_cells = nc_c, prob_lo = (0.0, 0.0, 0.0), prob_hi = (3.0, 3.0, 3.0),
+                    is_periodic = (true, true, true), max_grid_size = mgs_c,
+                )
+            )
             sp_a = PicParticles(g2, SpeciesConfig(name = "hot", charge = 1.0, mass = 1.0, ppc = (4, 1, 1), density = 4.0, u_th = (0.2, 0.2, 0.2)), 1)
             sp_b = PicParticles(g2, SpeciesConfig(name = "cold", charge = -1.0, mass = 4.0, ppc = (3, 1, 1), density = 12.0, u_th = (0.01, 0.01, 0.01)), 2)
             init_particles_maxwellian!(sp_a, g2; rng = MersenneTwister(2103))
@@ -1106,10 +1150,12 @@ end
     end
 
     @testset "Stage 4.2 Monte Carlo Collisions (MCC) GPU Physics" begin
-        g = PICGrid(GridConfig(
-            n_cells = (8, 4, 1), prob_lo = (0.0, 0.0, 0.0), prob_hi = (4.0, 2.0, 1.0),
-            is_periodic = (true, true, true), max_grid_size = 4,
-        ))
+        g = PICGrid(
+            GridConfig(
+                n_cells = (8, 4, 1), prob_lo = (0.0, 0.0, 0.0), prob_hi = (4.0, 2.0, 1.0),
+                is_periodic = (true, true, true), max_grid_size = 4,
+            )
+        )
         bg_isbits = MCCBackground((x, y, z) -> 10.0; u_bulk = (0.0, 0.0, 0.0), v_th = 0.0)
         # Non-isbits captured density closure to test host-staged fallback path as well
         n0_ref = Ref(10.0)
@@ -1182,38 +1228,40 @@ end
         @test Int(AMReX.total_number_of_particles(sp_cx_slow.pc)) == n_slow0 + res_cxc.collided
     end
 
-function _gpu_particle_invariants(sp::PicParticles, grid::PICGrid)
-    mass_tot = 0.0
-    charge_tot = 0.0
-    px_tot = 0.0; py_tot = 0.0; pz_tot = 0.0
-    ke_tot = 0.0
-    inv_qom = sp.config.is_neutral ? 1.0 : (sp.mass / abs(sp.charge))
-    q_factor = sp.config.is_neutral ? 0.0 : Float64(sp.qom_sign)
-    positions = NTuple{3, Float64}[]
-    velocities = NTuple{3, Float64}[]
-    weights = Float64[]
-    LingXiaoPIC._collect_test_particles!(positions, velocities, weights, sp, grid, nothing, 1, typemax(Int))
-    @inbounds for p in eachindex(weights)
-        aq = abs(weights[p])
-        mp = aq * inv_qom
-        ux, uy, uz = velocities[p]
-        mass_tot += mp
-        charge_tot += q_factor * aq
-        px_tot += mp * ux
-        py_tot += mp * uy
-        pz_tot += mp * uz
-        ke_tot += 0.5 * mp * (ux * ux + uy * uy + uz * uz)
+    function _gpu_particle_invariants(sp::PicParticles, grid::PICGrid)
+        mass_tot = 0.0
+        charge_tot = 0.0
+        px_tot = 0.0; py_tot = 0.0; pz_tot = 0.0
+        ke_tot = 0.0
+        inv_qom = sp.config.is_neutral ? 1.0 : (sp.mass / abs(sp.charge))
+        q_factor = sp.config.is_neutral ? 0.0 : Float64(sp.qom_sign)
+        positions = NTuple{3, Float64}[]
+        velocities = NTuple{3, Float64}[]
+        weights = Float64[]
+        LingXiaoPIC._collect_test_particles!(positions, velocities, weights, sp, grid, nothing, 1, typemax(Int))
+        @inbounds for p in eachindex(weights)
+            aq = abs(weights[p])
+            mp = aq * inv_qom
+            ux, uy, uz = velocities[p]
+            mass_tot += mp
+            charge_tot += q_factor * aq
+            px_tot += mp * ux
+            py_tot += mp * uy
+            pz_tot += mp * uz
+            ke_tot += 0.5 * mp * (ux * ux + uy * uy + uz * uz)
+        end
+        return (mass = mass_tot, charge = charge_tot, px = px_tot, py = py_tot, pz = pz_tot, ke = ke_tot)
     end
-    return (mass = mass_tot, charge = charge_tot, px = px_tot, py = py_tot, pz = pz_tot, ke = ke_tot)
-end
 
     @testset "Stage 4.3 I/O, Split/Merge, Reactions, TestParticles & AMR GPU Physics" begin
         # 1. I/O roundtrip (plotfile, IDL .out, LogWriter, save_checkpoint!/load_checkpoint!)
         mktempdir() do tmpdir
-            g_io = PICGrid(GridConfig(
-                n_cells = (8, 4, 1), prob_lo = (0.0, 0.0, 0.0), prob_hi = (4.0, 2.0, 1.0),
-                is_periodic = (true, true, true), max_grid_size = 4,
-            ))
+            g_io = PICGrid(
+                GridConfig(
+                    n_cells = (8, 4, 1), prob_lo = (0.0, 0.0, 0.0), prob_hi = (4.0, 2.0, 1.0),
+                    is_periodic = (true, true, true), max_grid_size = 4,
+                )
+            )
             sp_io = SpeciesConfig(name = "ion", charge = 1.0, mass = 1.0, ppc = (2, 2, 1), density = 1.0, u_th = (0.05, 0.05, 0.05))
             sim_io = HybridSimulation(g_io, [sp_io]; solver_cfg = HybridSolverConfig(electron_temperature = 0.01))
             init_particles_maxwellian!(sim_io.species[1], g_io; rng = MersenneTwister(4310))
@@ -1239,10 +1287,12 @@ end
             eb_orig = calc_B_energy(g_io, sim_io.center_B)
             np_orig = Int(AMReX.total_number_of_particles(sim_io.species[1].pc))
 
-            g_io2 = PICGrid(GridConfig(
-                n_cells = (8, 4, 1), prob_lo = (0.0, 0.0, 0.0), prob_hi = (4.0, 2.0, 1.0),
-                is_periodic = (true, true, true), max_grid_size = 4,
-            ))
+            g_io2 = PICGrid(
+                GridConfig(
+                    n_cells = (8, 4, 1), prob_lo = (0.0, 0.0, 0.0), prob_hi = (4.0, 2.0, 1.0),
+                    is_periodic = (true, true, true), max_grid_size = 4,
+                )
+            )
             sim_io2 = HybridSimulation(g_io2, [sp_io]; solver_cfg = HybridSolverConfig(electron_temperature = 0.01))
             load_checkpoint!(sim_io2, ckpt_dir)
             @test Int(AMReX.total_number_of_particles(sim_io2.species[1].pc)) == np_orig
@@ -1288,10 +1338,12 @@ end
 
         # 3. Reactions (ChemistryReaction + apply_reactions! + TwoWay GriddedNeutralField + IonosphereEmission)
         us = NormalizedUnits()
-        g_rx2 = PICGrid(GridConfig(
-            n_cells = (4, 4, 4), prob_lo = (-2.0, -2.0, -2.0), prob_hi = (2.0, 2.0, 2.0),
-            is_periodic = (true, true, true), max_grid_size = 4,
-        ))
+        g_rx2 = PICGrid(
+            GridConfig(
+                n_cells = (4, 4, 4), prob_lo = (-2.0, -2.0, -2.0), prob_hi = (2.0, 2.0, 2.0),
+                is_periodic = (true, true, true), max_grid_size = 4,
+            )
+        )
         sp_h = SpeciesConfig(name = "H+", charge = 1.0, mass = 1.0, ppc = (2, 2, 2), density = 1.0, u_th = (0.05, 0.05, 0.05))
         hsim_2w = HybridSimulation(g_rx2, [sp_h]; solver_cfg = HybridSolverConfig(electron_temperature = 0.2))
         init_particles_maxwellian!(hsim_2w.species[1], g_rx2; rng = MersenneTwister(4330))
@@ -1311,10 +1363,12 @@ end
         @test sum(g_neu2.sources.dmom_x) < 0.0
 
         # IonosphereEmission mass + charge neutrality in ExplicitPICSimulation
-        g_em2 = PICGrid(GridConfig(
-            n_cells = (16, 16, 1), prob_lo = (-3.0, -3.0, -0.2), prob_hi = (3.0, 3.0, 0.2),
-            is_periodic = (false, false, true), max_grid_size = 8,
-        ))
+        g_em2 = PICGrid(
+            GridConfig(
+                n_cells = (16, 16, 1), prob_lo = (-3.0, -3.0, -0.2), prob_hi = (3.0, 3.0, 0.2),
+                is_periodic = (false, false, true), max_grid_size = 8,
+            )
+        )
         sp_emi = SpeciesConfig(name = "O+", charge = 1.0, mass = 16.0, ppc = (1, 1, 1), density = 1.0, u_th = (0.01, 0.01, 0.01))
         sp_eme = SpeciesConfig(name = "e-", charge = -1.0, mass = 1.0, ppc = (1, 1, 1), density = 1.0, u_th = (0.05, 0.05, 0.05))
         esim_em = ExplicitPICSimulation(g_em2, [sp_emi, sp_eme])
@@ -1364,5 +1418,112 @@ end
         regrid_pic!(hsim_lb; load_balance = true, particle_weight = 2.0, strategy = :knapsack)
         @test Int(AMReX.total_number_of_particles(hsim_lb.species[1].pc)) == np_before_amr
         @test isfinite(calc_B_energy(g_lb, hsim_lb.center_B))
+    end
+
+    @testset "GPU Arbitrary Inner Body (Box, CSG, Owl Mesh)" begin
+        # 1. BoxShape conducting + reflecting on GPU
+        g_gbox = PICGrid(
+            GridConfig(
+                n_cells = (16, 16, 1),
+                prob_lo = (-2.0, -2.0, 0.0),
+                prob_hi = (2.0, 2.0, 1.0),
+                is_periodic = (true, true, true),
+                body_shape = BoxShape((-0.45, -0.45, -1.0), (0.45, 0.45, 1.0)),
+            ),
+        )
+        sp_gb = SpeciesConfig(
+            name = "i", charge = 1.0, mass = 1.0,
+            ppc = (2, 2, 1), density = 1.0,
+            u_bulk = (0.25, 0.0, 0.0), u_th = (0.04, 0.04, 0.04),
+        )
+        sim_gb = HybridSimulation(
+            g_gbox, [sp_gb];
+            field_bc = FieldBCConfig(body_mode = BODY_CONDUCTING),
+            part_bc = ParticleBCConfig(body_mode = BODY_PBC_REFLECT),
+        )
+        init_particles_maxwellian!(sim_gb.species[1], g_gbox; rng = MersenneTwister(6101))
+        init_hybrid_fields!(sim_gb; B_fn = (x, y, z) -> (0.2, -0.1, 1.0))
+        for _ in 1:3
+            step_hybrid!(sim_gb, 0.01)
+        end
+        positions_b = NTuple{3, Float64}[]
+        velocities_b = NTuple{3, Float64}[]
+        weights_b = Float64[]
+        LingXiaoPIC._collect_test_particles!(
+            positions_b, velocities_b, weights_b, sim_gb.species[1], g_gbox, nothing, 1, typemax(Int),
+        )
+        @test !isempty(positions_b)
+        @test all(pt -> !is_inside_body(g_gbox, pt[1], pt[2], 0.0), positions_b)
+
+        # Plot packing body* variables on GPU
+        mktempdir() do tmp_g
+            out_g = joinpath(tmp_g, "gpu_body.out")
+            write_idl_out!(
+                sim_gb, out_g;
+                vars = ["body", "bodySurf", "bodyInt", "bodyNx", "bodyNy", "bodyNz"],
+            )
+            @test isfile(out_g)
+        end
+
+        # 2. CSG (+lobe1 +lobe2 -cavity) + Implicit Mode 1 with divE_cleaning on GPU
+        l1 = SphereShape((-0.5, 0.0, 0.0), 0.7)
+        l2 = SphereShape((0.5, 0.0, 0.0), 0.7)
+        cav = BoxShape((-0.25, -0.25, -1.0), (0.25, 0.25, 1.0))
+        g_gcsg = PICGrid(
+            GridConfig(
+                n_cells = (16, 16, 1),
+                prob_lo = (-2.0, -2.0, 0.0),
+                prob_hi = (2.0, 2.0, 1.0),
+                is_periodic = (true, true, true),
+                body_shape = DifferenceShape(UnionShape(l1, l2), cav),
+            ),
+        )
+        sp_ge = SpeciesConfig(name = "e", charge = -1.0, mass = 0.04, ppc = (1, 1, 1), density = 1.0, u_th = (0.05, 0.05, 0.05))
+        sp_gi = SpeciesConfig(name = "i", charge = 1.0, mass = 1.0, ppc = (1, 1, 1), density = 1.0, u_th = (0.02, 0.02, 0.02))
+        isim_gc = ImplicitPICSimulation(
+            g_gcsg, [sp_gi, sp_ge];
+            solver_cfg = ImplicitSolverConfig(charge_conserving = false, tol = 1.0e-6),
+            field_bc = FieldBCConfig(body_mode = BODY_CONDUCTING),
+            part_bc = ParticleBCConfig(body_mode = BODY_PBC_REFLECT),
+        )
+        init_particles_maxwellian!(isim_gc.species[1], g_gcsg; rng = MersenneTwister(6201))
+        init_particles_maxwellian!(isim_gc.species[2], g_gcsg; rng = MersenneTwister(6202))
+        init_implicit_fields!(isim_gc; B_fn = (x, y, z) -> (0.0, 0.0, 1.0))
+        step_implicit_pic!(isim_gc, 0.01)
+        divE_cleaning!(isim_gc, 0.01)
+        pos_c = NTuple{3, Float64}[]; vel_c = NTuple{3, Float64}[]; w_c = Float64[]
+        LingXiaoPIC._collect_test_particles!(pos_c, vel_c, w_c, isim_gc.species[1], g_gcsg, nothing, 1, typemax(Int))
+        @test all(pt -> !is_inside_body(g_gcsg, pt[1], pt[2], 0.0), pos_c)
+
+        # 3. Closed TriangleMeshShape (owl.stl) on GPU (Explicit + Implicit Mode 1 + TestParticleTracker)
+        owl_stl = joinpath(@__DIR__, "data", "owl.stl")
+        mesh_g = load_body_mesh(owl_stl; scale = 1.0, center = (0.0, 0.0, 0.0), z_slice = 0.0)
+        g_gowl = PICGrid(
+            GridConfig(
+                n_cells = (32, 32, 1),
+                prob_lo = (-3.2, -3.2, -0.05),
+                prob_hi = (3.2, 3.2, 0.05),
+                is_periodic = (true, true, true),
+                body_shape = mesh_g,
+            ),
+        )
+        esim_go = ExplicitPICSimulation(
+            g_gowl, [sp_gi, sp_ge];
+            field_bc = FieldBCConfig(body_mode = BODY_CONDUCTING),
+            part_bc = ParticleBCConfig(body_mode = BODY_PBC_REFLECT),
+        )
+        init_particles_maxwellian!(esim_go.species[1], g_gowl; rng = MersenneTwister(6301))
+        init_particles_maxwellian!(esim_go.species[2], g_gowl; rng = MersenneTwister(6302))
+        init_explicit_fields!(esim_go; B_fn = (x, y, z) -> (0.2, 0.1, 1.0))
+        step_explicit_pic!(esim_go, 0.002)
+        pos_o = NTuple{3, Float64}[]; vel_o = NTuple{3, Float64}[]; w_o = Float64[]
+        LingXiaoPIC._collect_test_particles!(pos_o, vel_o, w_o, esim_go.species[1], g_gowl, nothing, 1, typemax(Int))
+        @test !isempty(pos_o)
+        @test all(pt -> !is_inside_body(g_gowl, pt[1], pt[2], 0.0), pos_o)
+
+        tp_go = TestParticleTracker(g_gowl; charge = 1.0, mass = 1.0, record_history = false)
+        add_test_particles!(tp_go, [(-0.95, 0.2, 0.0), (2.5, 2.5, 0.0)], [(8.0, 0.0, 0.0), (0.05, 0.0, 0.0)])
+        step_test_particles!(tp_go, 0.08)
+        @test Int(AMReX.total_number_of_particles(tp_go.pc)) == 1
     end
 end

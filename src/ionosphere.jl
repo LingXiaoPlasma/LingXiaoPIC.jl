@@ -332,6 +332,7 @@ function apply_ionosphere_E_bc!(
         b0::Union{Nothing, IntrinsicB0Fields} = nothing,
     )
     grid.config.use_body || return nothing
+    _require_spherical_body(grid, "BODY_IONOSPHERE")
     ns_mf = grid.node_status[lev + 1]
     plo = prob_lo(grid, lev)
     dx = cell_size(grid, lev)
