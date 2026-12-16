@@ -35,7 +35,7 @@ module LingXiaoPIC
 
 using AMReX
 import AMReX: allocate_cell_imf, allocate_cell_mf, allocate_node_imf, allocate_node_mf
-using BorisPushers: update_velocity_boris, update_velocity_vay, update_velocity_higuera_cary
+using BorisPushersCore: update_velocity_boris, update_velocity_vay, update_velocity_higuera_cary
 using Exosphere: Exosphere, ExosphereModel, NeutralComponentCode, OpticalDepth, ShadowCylinder,
     build_exosphere_model, chapman_function, exo_component_density, exo_density,
     exo_scale_height, integrate_exosphere_box!, n_components, photo_attenuation

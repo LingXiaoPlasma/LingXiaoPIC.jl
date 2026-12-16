@@ -108,20 +108,19 @@ Standard non-relativistic Boris velocity update matching FLEKS `boris_push_nonre
         bx::T, by::T, bz::T,
         qdto2mc::T,
     ) where {T <: AbstractFloat}
-    v = update_velocity_boris(
-        SVector{3, T}(ux, uy, uz),
-        SVector{3, T}(ex, ey, ez),
-        SVector{3, T}(bx, by, bz),
+    return update_velocity_boris(
+        (ux, uy, uz),
+        (ex, ey, ez),
+        (bx, by, bz),
         qdto2mc,
     )
-    return (v[1], v[2], v[3])
 end
 
 """
     boris_push_relativistic(ux, uy, uz, ex, ey, ez, bx, by, bz, qdto2mc)
 
 Relativistic Boris velocity update on 3-velocities (`c = 1` in normalized CGS units) matching
-`TestParticles.cpp`, delegating the 4-velocity step to `BorisPushers.update_velocity_boris`.
+`TestParticles.cpp`, delegating the 4-velocity step to `BorisPushersCore.update_velocity_boris`.
 """
 @inline function boris_push_relativistic(
         ux::T, uy::T, uz::T,
@@ -135,9 +134,9 @@ Relativistic Boris velocity update on 3-velocities (`c = 1` in normalized CGS un
     inv_gamma0 = sqrt(max(eps_g, o1 - v2))
     gamma0 = o1 / inv_gamma0
     u_new = update_velocity_boris(
-        SVector{3, T}(ux * gamma0, uy * gamma0, uz * gamma0),
-        SVector{3, T}(ex, ey, ez),
-        SVector{3, T}(bx, by, bz),
+        (ux * gamma0, uy * gamma0, uz * gamma0),
+        (ex, ey, ez),
+        (bx, by, bz),
         qdto2mc,
         o1,
     )
@@ -156,14 +155,13 @@ Relativistic Boris update directly on 4-velocity `u = γ v` (`c = 1`, `inv_c2 = 
         bx::T, by::T, bz::T,
         qdto2mc::T,
     )::NTuple{3, T} where {T <: AbstractFloat}
-    u_new = update_velocity_boris(
-        SVector{3, T}(ux, uy, uz),
-        SVector{3, T}(ex, ey, ez),
-        SVector{3, T}(bx, by, bz),
+    return update_velocity_boris(
+        (ux, uy, uz),
+        (ex, ey, ez),
+        (bx, by, bz),
         qdto2mc,
         one(T),
     )
-    return (u_new[1], u_new[2], u_new[3])
 end
 
 """
@@ -178,14 +176,13 @@ preserving exact `E × B` drift equilibrium cancellation.
         bx::T, by::T, bz::T,
         qdto2mc::T,
     )::NTuple{3, T} where {T <: AbstractFloat}
-    u_new = update_velocity_vay(
-        SVector{3, T}(ux, uy, uz),
-        SVector{3, T}(ex, ey, ez),
-        SVector{3, T}(bx, by, bz),
+    return update_velocity_vay(
+        (ux, uy, uz),
+        (ex, ey, ez),
+        (bx, by, bz),
         qdto2mc,
         one(T),
     )
-    return (u_new[1], u_new[2], u_new[3])
 end
 
 """
@@ -200,14 +197,13 @@ preserving exact phase-space volume and `E × B` cancellation.
         bx::T, by::T, bz::T,
         qdto2mc::T,
     )::NTuple{3, T} where {T <: AbstractFloat}
-    u_new = update_velocity_higuera_cary(
-        SVector{3, T}(ux, uy, uz),
-        SVector{3, T}(ex, ey, ez),
-        SVector{3, T}(bx, by, bz),
+    return update_velocity_higuera_cary(
+        (ux, uy, uz),
+        (ex, ey, ez),
+        (bx, by, bz),
         qdto2mc,
         one(T),
     )
-    return (u_new[1], u_new[2], u_new[3])
 end
 
 """

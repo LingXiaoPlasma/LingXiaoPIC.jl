@@ -5,7 +5,7 @@ authors = ["Hongyang Zhou <hyzhou@umich.edu>"]
 
 [deps]
 AMReX = "a8c90f12-3b4e-4d5a-9c1e-7f8a2b3c4d5e"
-BorisPushers = "1e8b2ed2-ea1c-4b6e-b3f5-67c29d6bd197"
+BorisPushersCore = "d84b9e2c-51f3-4a7d-9b8e-3c12f604e8a1"
 Exosphere = "47cd2838-a960-420f-862c-bf8cfebb7396"
 FastInterpolations = "9ea80cae-fc13-4c00-8066-6eaedb12f34b"
 IonosphereElectrodynamics = "8a2b5c6d-3e4f-4a9b-8c5d-6e7f8a9b0c1d"
@@ -23,11 +23,22 @@ StaticArrays = "90137ffa-7385-5640-81b9-e52037218182"
 TimerOutputs = "a759f4b9-e2f1-59dc-863e-4aeb61b1ea8f"
 Unitful = "1986cc42-f94f-5a68-af5c-568840ba703d"
 
+[weakdeps]
+Adapt = "79e6a3ab-5dfb-504d-930d-738a2a938a0e"
+Atomix = "a9b6321e-bd34-4604-b9c9-b65b8de01458"
+KernelAbstractions = "63c18a36-062a-441e-b654-da1e3ab1ce7c"
+
+[sources]
+BorisPushersCore = {rev = "master", subdir = "lib/BorisPushersCore", url = "https://github.com/henry2004y/TestParticle.jl.git"}
+
+[extensions]
+LingXiaoPICKAExt = ["KernelAbstractions", "Adapt", "Atomix"]
+
 [compat]
 AMReX = "0.1"
 Adapt = "4"
 Atomix = "1"
-BorisPushers = "0.2"
+BorisPushersCore = "0.1"
 Exosphere = "0.1"
 FastInterpolations = "0.4"
 IonosphereElectrodynamics = "0.1"
@@ -47,14 +58,6 @@ StaticArrays = "1.9"
 TimerOutputs = "1.2"
 Unitful = "1"
 julia = "1.13"
-
-[weakdeps]
-Adapt = "79e6a3ab-5dfb-504d-930d-738a2a938a0e"
-Atomix = "a9b6321e-bd34-4604-b9c9-b65b8de01458"
-KernelAbstractions = "63c18a36-062a-441e-b654-da1e3ab1ce7c"
-
-[extensions]
-LingXiaoPICKAExt = ["KernelAbstractions", "Adapt", "Atomix"]
 
 [extras]
 LingXiaoTest = "f7ba2add-ffdd-4721-8c66-500d843b2f9f"
