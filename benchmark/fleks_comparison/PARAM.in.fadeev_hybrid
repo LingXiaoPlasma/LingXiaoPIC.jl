@@ -1,0 +1,148 @@
+#DESCRIPTION
+2D Fadeev Magnetic Reconnection Performance Benchmark - Hybrid-PIC
+Kinetic ions + massless fluid electrons (Ohm's law + RK4 Faraday).
+Matched to LingXiaoPIC.jl bench_fadeev_hybrid.jl (64x32x1, 16x16x1 blocks, 10x10 PPC).
+
+#INITFROMSWMF
+F                       initFromSWMF
+
+#GEOMETRY
+-31.4                   xMin
+ 31.4                   xMax
+-15.7                   yMin
+ 15.7                   yMax
+-0.5                    zMin
+ 0.5                    zMax
+
+#NCELL
+64                      nCellX
+32                      nCellY
+1                       nCellZ
+
+#MAXBLOCKSIZE
+16                      maxBlockSizeX
+16                      maxBlockSizeY
+1                       maxBlockSizeZ
+
+#PERIODICITY
+T                       isPeriodicX
+F                       isPeriodicY
+T                       isPeriodicZ
+
+#FIELDBOXBOUNDARY
+periodic                fieldBoxBoundaryLo  (x)
+periodic                fieldBoxBoundaryHi
+outflow                 fieldBoxBoundaryLo  (y)
+outflow                 fieldBoxBoundaryHi
+periodic                fieldBoxBoundaryLo  (z)
+periodic                fieldBoxBoundaryHi
+
+#PARTICLEBOXBOUNDARY
+periodic                particleBoxBoundaryLo
+periodic                particleBoxBoundaryHi
+outflow                 particleBoxBoundaryLo
+outflow                 particleBoxBoundaryHi
+periodic                particleBoxBoundaryLo
+periodic                particleBoxBoundaryHi
+
+#SOLVEEM
+F                       solveEM
+
+#HYBRIDPIC
+T                       useHybridPIC
+
+#FIELDINTEGRATOR
+rk4                     fieldIntegrator
+
+#BSUBCYCLE
+1                       nBSubcycle
+
+#RESISTIVITY
+8.0e5                   etaResistivity  [m^2/s]
+
+#ELECTRONTEMPERATURE
+20.0                    electronTemperature  [eV]
+1.0                     electronGamma
+1.0                     electronDensity0
+
+#MINIMUMDENSITY
+1.0e-6                  rhoMinOhm
+
+#HYBRIDUPWIND
+T                       useHybridUpwind
+mc                      upwindLimiter
+0.0                     upwindCoefWhistler
+-1.0                    upwindFixedSpeed
+1.0                     upwindSensorFloor
+
+#RESAMPLING
+F                       doReSampling
+
+#PLASMA
+1                       nSpecies
+1.0                     mass
+1.0                     charge
+
+#UNIFORMSTATE
+12.5                    rho [/cc]
+0.0                     ux [km/s]
+0.0                     uy [km/s]
+0.0                     uz [km/s]
+304000.0                T [K]
+0.0                     bx [T]
+0.0                     by [T]
+0.0                     bz [T]
+0.0                     ex [V/m]
+0.0                     ey [V/m]
+0.0                     ez [V/m]
+
+#TESTCASE
+fadeev
+
+#FADEEVIC
+5.0                     L
+0.4                     eps
+2                       numIslands
+1.0                     b0
+0.0                     bg
+-0.05                   perturb
+0.2                     nb
+
+#TIMESTEPPING
+T                       useFixedDt
+0.02                    dt
+
+#NORMALIZATION
+1.0e5                   lNormSI
+1.0e5                   uNormSI
+
+#MONITOR
+999999                  dnReport
+
+#SAVELOG
+999999                  dnSavePic
+999999                  dnSavePT
+
+#PARTICLES
+10                      nParticle per cell in X
+10                      nParticle per cell in Y
+1                       nParticle per cell in Z
+
+#COMOVING
+F                       solveFieldInCoMov
+0                       nSmoothBackGroundU
+
+#UPWINDE
+F                       useUpwindE
+0.0                     limiterThetaE
+
+#UPWINDB
+F                       doSmoothB
+0.0                     theta
+
+#SAVEPLOT
+0                       nPlot
+
+#STOP
+600                     MaxIter
+-1.0                    TimeMax

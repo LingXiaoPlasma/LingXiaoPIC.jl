@@ -1,0 +1,13 @@
+[deps]
+AMReX = "a8c90f12-3b4e-4d5a-9c1e-7f8a2b3c4d5e"
+CUDA_Runtime_jll = "76a88914-d11a-5bdc-97e0-2f5a05c973a2"
+LingXiaoPIC = "f2e81a34-5c6b-4e8d-9a2f-1b3c5d7e9f01"
+Preferences = "21216c6a-2e73-6563-6e65-726566657250"
+Printf = "de0858da-6303-5e67-8744-51eddeeeb8d7"
+Random = "9a3f8284-a2c9-5f02-9a11-845980a1fd5c"
+TimerOutputs = "a759f4b9-e2f1-59dc-863e-4aeb61b1ea8f"
+Unitful = "1986cc42-f94f-5a68-af5c-568840ba703d"
+
+[sources]
+AMReX = {path = "/home/hyzhou/simulation/LingXiaoPlasma/AMReX.jl"}
+LingXiaoPIC = {path = "../.."}

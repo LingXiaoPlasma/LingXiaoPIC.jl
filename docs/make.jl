@@ -73,6 +73,7 @@ try
                 "Multi-Level AMR & Particle Resampling" => "amr_split_merge.md",
                 "I/O, Restart, Diagnostics & Test Particles" => "diagnostics_postproc.md",
             ],
+            "Performance & Benchmarks" => "performance_benchmarks.md",
             "API Reference" => "api.md",
         ],
         checkdocs = :none,

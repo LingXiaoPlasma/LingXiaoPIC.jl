@@ -1,0 +1,149 @@
+#DESCRIPTION
+2D Fadeev Magnetic Reconnection Performance Benchmark - Semi-Implicit Full-PIC
+Kinetic ions and electrons + theta-implicit Maxwell/GMRES (blockjacobi precond).
+Matched to LingXiaoPIC.jl bench_fadeev_pic.jl (64x32x1, 16x16x1 blocks, 10x10 PPC).
+
+#INITFROMSWMF
+F                       initFromSWMF
+
+#GEOMETRY
+-31.4                   xMin
+ 31.4                   xMax
+-15.7                   yMin
+ 15.7                   yMax
+-0.5                    zMin
+ 0.5                    zMax
+
+#NCELL
+64                      nCellX
+32                      nCellY
+1                       nCellZ
+
+#MAXBLOCKSIZE
+16                      maxBlockSizeX
+16                      maxBlockSizeY
+1                       maxBlockSizeZ
+
+#PERIODICITY
+T                       isPeriodicX
+F                       isPeriodicY
+T                       isPeriodicZ
+
+#FIELDBOXBOUNDARY
+periodic                fieldBoxBoundaryLo  (x)
+periodic                fieldBoxBoundaryHi
+outflow                 fieldBoxBoundaryLo  (y)
+outflow                 fieldBoxBoundaryHi
+periodic                fieldBoxBoundaryLo  (z)
+periodic                fieldBoxBoundaryHi
+
+#PARTICLEBOXBOUNDARY
+periodic                particleBoxBoundaryLo
+periodic                particleBoxBoundaryHi
+outflow                 particleBoxBoundaryLo
+outflow                 particleBoxBoundaryHi
+periodic                particleBoxBoundaryLo
+periodic                particleBoxBoundaryHi
+
+#SOLVEEM
+T                       solveEM
+
+#HYBRIDPIC
+F                       useHybridPIC
+
+#DISCRETIZATION
+0.51                    theta
+0.0                     ratioDivC2C
+
+#EFIELDSOLVER
+1.0e-6                  EFieldTol
+200                     EFieldIter
+amrex                   solverType
+blockjacobi             precondType
+
+#DIVE
+F                       doCorrectDivE
+
+#RESAMPLING
+F                       doReSampling
+
+#PLASMA
+2                       nSpecies
+1.0                     mass
+1.0                     charge
+0.04                    mass
+-1.0                    charge
+
+#UNIFORMSTATE
+12.5                    rho [/cc]
+0.0                     ux [km/s]
+0.0                     uy [km/s]
+0.0                     uz [km/s]
+304000.0                T [K]
+12.5                    rho [/cc]
+0.0                     ux [km/s]
+0.0                     uy [km/s]
+0.0                     uz [km/s]
+304000.0                T [K]
+0.0                     bx [T]
+0.0                     by [T]
+0.0                     bz [T]
+0.0                     ex [V/m]
+0.0                     ey [V/m]
+0.0                     ez [V/m]
+
+#TESTCASE
+fadeev
+
+#FADEEVIC
+5.0                     L
+0.4                     eps
+2                       numIslands
+1.0                     b0
+0.0                     bg
+-0.05                   perturb
+0.2                     nb
+
+#TIMESTEPPING
+T                       useFixedDt
+0.005                   dt
+
+#NORMALIZATION
+1.0e5                   lNormSI
+1.0e5                   uNormSI
+
+#MONITOR
+999999                  dnReport
+
+#SAVELOG
+999999                  dnSavePic
+999999                  dnSavePT
+
+#PARTICLES
+10                      nParticle per cell in X
+10                      nParticle per cell in Y
+1                       nParticle per cell in Z
+
+#COMOVING
+F                       solveFieldInCoMov
+0                       nSmoothBackGroundU
+
+#UPWINDE
+F                       useUpwindE
+0.0                     limiterThetaE
+
+#UPWINDB
+F                       doSmoothB
+0.0                     theta
+
+#SMOOTHJ
+F                       doSmoothJ
+0                       nSmoothJ
+0.5                     coefSmoothJ
+
+#SAVEPLOT
+0                       nPlot
+
+#STOP
+200                     MaxIter
+-1.0                    TimeMax

@@ -124,3 +124,11 @@ julia --project=LingXiaoPIC.jl -e 'using Pkg; Pkg.test(; test_args=["whistler"])
 julia --project=LingXiaoPIC.jl -e 'using Pkg; Pkg.test(; test_args=["bc", "body", "reactions"])'
 ```
 
+## Performance & Memory Benchmarks
+
+Matched 2D Fadeev reconnection benchmarks against C++ `FLEKS` (`64×32×1`, `16×16×1` boxes, `10×10` PPC; `1x1`, `2x1`, `2x2` MPI × threads) are recorded in [docs/src/performance_benchmarks.md](docs/src/performance_benchmarks.md), [benchmark/fleks_comparison/REPORT.md](benchmark/fleks_comparison/REPORT.md), and [benchmark/fleks_comparison/MEMORY_REPORT.md](benchmark/fleks_comparison/MEMORY_REPORT.md):
+
+- **Hybrid-PIC (600 steps, 204.8k ions):** `LingXiaoPIC.jl` is `1.30×` faster at `1x1` (`7.73 s` vs. `10.02 s`), `1.24×` faster at `2x1` (`4.28 s` vs. `5.31 s`), and `1.63×` faster at `2x2` (`4.05 s` vs. `6.59 s`), with `0 B` steady-state Julia heap allocations (`1x1`/`2x1`) and `0` GC pauses.
+- **Semi-Implicit Full-PIC (200 steps, 409.6k particles):** Near-parity at `1x1` (`13.83 s` vs. `13.60 s`) and `2x1` (`7.13 s` vs. `7.31 s`), and `1.45×` faster at `2x2` (`5.25 s` vs. `7.59 s`) via box-level `Threads.@threads :static` scaling (`2.64×` vs. `1x1`), matching GMRES at `2.0` iterations/step.
+- **Memory Footprint:** `LingXiaoPIC.jl` carries a `~1.0–1.25 GiB` per-rank Julia/LLVM runtime floor (duplicated per MPI rank, shared across Julia threads) vs. `FLEKS`'s `~40–48 MiB` C++/MPI/OpenMP floor (`OS Peak RSS`: `1,235–1,290 MiB`/rank vs. `58–152 MiB`/rank).
+
