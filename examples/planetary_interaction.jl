@@ -22,6 +22,7 @@
 # ```
 
 using AMReX
+using Exosphere: Exosphere, OpticalDepth
 using LingXiaoPIC
 using Unitful
 using UniformStreamlines

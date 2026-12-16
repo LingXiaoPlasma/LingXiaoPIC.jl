@@ -13,6 +13,8 @@ and broadcasts the vertex/triangle buffers to all ranks before each rank builds 
 2D slice locally. `center` and `z_slice` are converted with `to_code(units, :length, ...)`;
 `scale` is a dimensionless factor (or a length quantity converted to code units).
 """
+_mesh_scale_to_code(::AbstractUnitSystem, scale::Real)::Float64 = Float64(scale)
+
 function load_body_mesh(
         path::AbstractString;
         units::AbstractUnitSystem = NormalizedUnits(),
@@ -21,7 +23,7 @@ function load_body_mesh(
         rot_deg = (0.0, 0.0, 0.0),
         z_slice::Union{Nothing, Real} = nothing,
     )::TriangleMeshShape{Float64}
-    sc = scale isa Unitful.Quantity ? Float64(to_code(units, :length, scale)) : Float64(scale)
+    sc = _mesh_scale_to_code(units, scale)
     ctr = to_code(units, :length, _vec3(center))
     rot = _vec3(rot_deg)
     rot_f64 = (Float64(rot[1]), Float64(rot[2]), Float64(rot[3]))

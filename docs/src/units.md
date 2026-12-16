@@ -1,6 +1,6 @@
 # Units & Physical Inputs
 
-LingXiaoPIC.jl takes **physical inputs**, in SI or in a convenient planetary unit set, and converts them **once**, when the simulation is built, into normalized code units. You never convert to code units by hand, and a dimensional number without units is rejected.
+LingXiaoPIC.jl takes **physical inputs**, in SI or in a convenient planetary unit set (with `Unitful` loaded via `using Unitful` to activate `LingXiaoBaseUnitfulExt` and `LingXiaoPICUnitfulExt`), and converts them **once**, when the simulation is built, into normalized code units. You never convert to code units by hand, and a dimensional number without units is rejected.
 
 ```julia
 using LingXiaoPIC, Unitful

@@ -247,17 +247,14 @@ apply_beam_split!
 
 ## Exosphere, Reactions & Sources
 
+Exosphere builders (`exosphere`, `shadow_cylinder`, `optical_depth`, `build_neutral_average`,
+`build_neutral_kinematics`) require `using Exosphere` (`LingXiaoPICExosphereExt`).
+
 ```@docs
 NeutralComponent
-ShadowCylinder
-OpticalDepth
-ExosphereModel
 exosphere
-exo_component_density
-exo_density
-exo_scale_height
-chapman_function
-photo_attenuation
+shadow_cylinder
+optical_depth
 build_neutral_average
 ElectronImpact
 Recombination

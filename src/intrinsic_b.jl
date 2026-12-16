@@ -348,30 +348,40 @@ function to_config(us::AbstractUnitSystem, d::LineDipoleField)::LineDipoleB0
     return LineDipoleB0(c, beq * rref^2 * m_dir, rmin)
 end
 
+struct _DefaultNanoTesla end
+const _DEFAULT_NT = _DefaultNanoTesla()
+
 """
-    CrustalField(; r_planet, C, D, unit, center=(0,0,0))
-    CrustalField(path, n_max; r_planet, unit=u"nT", center=(0,0,0))
+    CrustalField(; r_planet, C, D, unit=..., center=(0,0,0))
+    CrustalField(path, n_max; r_planet, unit=..., center=(0,0,0))
 
 Physical crustal-field spec: Schmidt semi-normalized `g`/`h` coefficient matrices
 (`n_max × n_max`, `[n+1, m+1]`, reference radius = `r_planet`) in units of `unit`
-(a magnetic-field unit such as `u"nT"`; use `nothing` under `NormalizedUnits`).
+(defaults to `u"nT"` under `PhysicalUnits` when `Unitful` is loaded, or `1.0e-9` T without;
+use `unit = nothing` under `NormalizedUnits`).
 """
 Base.@kwdef struct CrustalField{R, U, P}
     r_planet::R
     C::Matrix{Float64}
     D::Matrix{Float64}
-    unit::U = Unitful.u"nT"
+    unit::U = _DEFAULT_NT
     center::P = (0.0, 0.0, 0.0)
 end
 
-function CrustalField(path::AbstractString, n_max::Int; r_planet, unit = Unitful.u"nT", center = (0.0, 0.0, 0.0))
+function CrustalField(path::AbstractString, n_max::Int; r_planet, unit = _DEFAULT_NT, center = (0.0, 0.0, 0.0))
     C, D = read_crustal_coefficients(path, n_max)
     return CrustalField(; r_planet = r_planet, C = C, D = D, unit = unit, center = center)
 end
 
 function to_config(us::AbstractUnitSystem, c::CrustalField)::CrustalB0
     rp = to_code(us, :length, c.r_planet)
-    uf = c.unit === nothing ? to_code(us, :magnetic_field, 1.0) : to_code(us, :magnetic_field, 1.0 * c.unit)
+    uf = if c.unit === _DEFAULT_NT
+        us isa PhysicalUnits ? 1.0e-9 * si2no_factors(us).Si2NoB : to_code(us, :magnetic_field, 1.0)
+    elseif c.unit === nothing
+        to_code(us, :magnetic_field, 1.0)
+    else
+        to_code(us, :magnetic_field, 1.0 * c.unit)
+    end
     ctr = SVector{3, Float64}(to_code(us, :length, _vec3(c.center)))
     return CrustalB0(ctr, rp, c.C, c.D, uf)
 end

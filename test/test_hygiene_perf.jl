@@ -1,6 +1,7 @@
 # Phase 6 & 7: Code Hygiene (Aqua.jl), Type-Stability (@inferred), Zero-Allocation Kernels,
 # FastInterpolations.jl & TimerOutputs.jl
 
+using FastInterpolations
 using LingXiaoTest
 
 @noinline function _measure_alloc(f::F) where {F}
@@ -258,6 +259,51 @@ end
             sm_cfg = SplitMergeConfig()
             @test _measure_alloc(() -> split_particles!(hsim_rk.species[1], grid, sm_cfg)) <= 64
             @test _measure_alloc(() -> merge_particles!(hsim_rk.species[1], grid, sm_cfg)) <= 64
+        end
+
+        @testset "Core-only loading isolation (weakdeps stay unloaded)" begin
+            script = """
+                using AMReX, LingXiaoPIC, Random
+                loaded = Set(pkg.name for pkg in keys(Base.loaded_modules))
+                for forbidden in (
+                    "BorisPushers", "KernelAbstractions", "LLVM", "Atomix",
+                    "LingXiaoPICKAExt", "FastInterpolations", "Unitful",
+                    "Exosphere", "IonosphereElectrodynamics",
+                )
+                    @assert !(forbidden in loaded) "Unexpectedly loaded: \$forbidden"
+                end
+                @assert "BorisPushersCore" in loaded
+
+                # Unitful-free fallbacks for CrustalField, td_balanced_temperature, rd_walen_velocity
+                us = PhysicalUnits(1.0e5, 1.0e5, 1.0, 1.0, 1.0, 1.0, 1.0e-7, 1.0e-2, 1.0, 1.0, 1.0)
+                cf = CrustalField(; r_planet = 0.0, C = zeros(1, 1), D = zeros(1, 1))
+                try
+                    to_config(us, cf)
+                    error("expected positive planet radius error")
+                catch e
+                    @assert e isa ArgumentError && occursin("positive planet radius", e.msg)
+                end
+                cf_n = CrustalField(; r_planet = 1.0, C = ones(1, 1), D = zeros(1, 1))
+                cf_none = CrustalField(; r_planet = 1.0, C = ones(1, 1), D = zeros(1, 1), unit = nothing)
+                @assert to_config(NormalizedUnits(), cf_n).coefC == to_config(NormalizedUnits(), cf_none).coefC
+
+                st1 = [DiscontinuitySpeciesState(density = 1.0, u_bulk = (2.0, 0.0, 0.0), vth = 0.2)]
+                b1 = (0.0, 0.3, 0.4)
+                b2 = (0.0, -0.4, 0.3)
+                @assert LingXiaoPIC.td_balanced_temperature(NormalizedUnits(), st1, b1, b2, 2.0) > 0.0
+                u2 = LingXiaoPIC.rd_walen_velocity(NormalizedUnits(), (2.0, 0.0, 0.0), b1, b2, st1)
+                @assert length(u2) == 3
+
+                AMReX.amrex_init(false)
+                grid = PICGrid(GridConfig(n_cells = (4, 4, 1), prob_lo = (0, 0, 0), prob_hi = (1, 1, 1)))
+                sim = HybridSimulation(grid, [SpeciesConfig()])
+                init_particles_maxwellian!(sim.species[1], grid; rng = MersenneTwister(1))
+                init_hybrid_fields!(sim; B_fn = (x, y, z) -> (0.0, 0.0, 1.0))
+                step_hybrid!(sim, 0.01)
+                AMReX.amrex_finalize()
+            """
+            cmd = `$(Base.julia_cmd()) --project=$(Base.active_project()) --startup-file=no -e $script`
+            @test success(run(cmd))
         end
     end
 end

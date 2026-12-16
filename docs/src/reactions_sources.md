@@ -4,6 +4,8 @@ This page covers the port of C++ FLEKS `UserSource.h`, `Particles::apply_loss`, 
 
 ## Neutral exosphere
 
+Exosphere builders are provided via the `LingXiaoPICExosphereExt` package extension: load `using Exosphere` alongside `using LingXiaoPIC` to construct exosphere models and dual-cell neutral averages.
+
 [`NeutralComponent`](@ref) profiles are measured from the planet radius $R_p$:
 
 | Profile | Density | Scale height |
@@ -14,8 +16,8 @@ This page covers the port of C++ FLEKS `UserSource.h`, `Particles::apply_loss`, 
 
 [`exosphere`](@ref) assembles the components with an optional attenuation model:
 
-- [`ShadowCylinder`](@ref): no photo-ionization in the geometric shadow.
-- [`OpticalDepth`](@ref): $e^{-\tau/\mu}$ with the vertical column $\tau=\sum_c n_c\sigma_c H_c$ (BATSRUS `ModUserMars`). Behind the terminator, rays grazing the planet at tangent radius $p$ use the column $\sum_c n_c(p)\sigma_c H_c\sqrt{2\pi p/H_c}$. The Smith & Smith [`chapman_function`](@ref) can be used instead of $1/\mu$.
+- `Exosphere.ShadowCylinder`: no photo-ionization in the geometric shadow.
+- `Exosphere.OpticalDepth`: $e^{-\tau/\mu}$ with the vertical column $\tau=\sum_c n_c\sigma_c H_c$ (BATSRUS `ModUserMars`). Behind the terminator, rays grazing the planet at tangent radius $p$ use the column $\sum_c n_c(p)\sigma_c H_c\sqrt{2\pi p/H_c}$. The Smith & Smith `Exosphere.chapman_function` can be used instead of $1/\mu$.
 
 **Dual-cell averaging.** [`build_neutral_average`](@ref) stores at every node the average of $n_c$ and $n_c\cdot\text{att}$ over the node's dual cell. It does this by adaptive octree integration with the exact planar-exponential box average $\prod_d \sinh(a_d)/a_d$, splitting cubes that straddle the body. This prevents an unresolved thin atmosphere (scale height much smaller than the cell size) from aliasing with the grid.
 
@@ -43,7 +45,7 @@ Each step of [`apply_reactions!`](@ref) runs:
 [`step_with_reactions!`](@ref) is `apply_reactions!` followed by the regular solver step.
 
 ```julia
-using LingXiaoPIC, Unitful
+using LingXiaoPIC, Exosphere, Unitful
 us  = PhysicalUnits(; L=100u"km", c=100u"km/s")
 exo = exosphere(us; planet_radius=3389.5u"km", components=[
           NeutralComponent(profile=:exponential, n0=1e17u"m^-3", H=10u"km", T=300u"K", name="O")])

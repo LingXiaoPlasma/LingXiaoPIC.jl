@@ -978,7 +978,7 @@ function LP._gpu_set_source!(rs::LP.ReactionSet, sim, dt::Float64)::Nothing
         end
     end
 
-    if rs.exo !== nothing && LP.Exosphere.coupling_mode(rs.exo) === LP.Exosphere.TwoWayCoupling()
+    if rs.exo !== nothing && LP._exo_is_two_way(rs.exo)
         LP._deposit_pic_neutral_feedback!(rs, sim, dt)
     end
     return nothing

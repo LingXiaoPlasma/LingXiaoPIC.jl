@@ -69,7 +69,7 @@ load_test_particles!(tracker2, "trajectories.csv")
 
 ## High-Order Spline Interpolation (`FastInterpolations.jl`)
 
-For post-processing, field-line tracing, and high-order test particle evaluation, `LingXiaoPIC.jl` integrates `FastInterpolations.jl` in `src/interpolation.jl`:
+For post-processing, field-line tracing, and high-order test particle evaluation, `LingXiaoPIC.jl` provides an optional package extension (`LingXiaoPICFastInterpolationsExt`, activated by `using FastInterpolations`) backed by `src/interpolation.jl`:
 
 - **[`build_scalar_interpolant`](@ref)** & **[`build_vector_field_interpolant`](@ref)**: Build zero-allocation `:linear`, `:quadratic`, or `:cubic` spline interpolants from any cell-centered or nodal `MultiFab`.
 - **[`field_jacobian`](@ref)**: Evaluates the exact $3\times 3$ spatial Jacobian $\partial F_i / \partial x_j$ (`SMatrix{3, 3, Float64, 9}`) using analytic spline derivatives `FastInterpolations.deriv1` with **zero heap allocations**.

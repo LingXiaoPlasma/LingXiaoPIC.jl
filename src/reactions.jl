@@ -195,7 +195,7 @@ struct ReactionSourceScratch
 end
 
 mutable struct ReactionSet
-    const exo::Union{Nothing, Exosphere.AbstractNeutralModel}
+    const exo::Any
     const comp_species::Vector{Int}
     const photo::Vector{Float64}
     const impact::Vector{ElectronImpact}
@@ -224,7 +224,7 @@ _hybrid_Te(sim::HybridSimulation) = sim.solver_cfg.electron_temperature
 _hybrid_Te(sim) = 0.0
 
 function ReactionSet(
-        us::AbstractUnitSystem, sim; exosphere::Union{Nothing, Exosphere.AbstractNeutralModel} = nothing,
+        us::AbstractUnitSystem, sim; exosphere = nothing,
         component_species = nothing, photo_rates = nothing, electron_impact = nothing,
         cx_cross_sections = nothing, recombination = Recombination[], chemistry = ChemistryReaction[],
         source_particles::SourceParticles = SourceParticles(),
@@ -234,7 +234,7 @@ function ReactionSet(
     grid = sim.grid
     species = _species_of(sim)
     nS = length(species)
-    nC = exosphere === nothing ? 0 : n_components(exosphere)
+    nC = exosphere === nothing ? 0 : _exo_n_components(exosphere)
     eidx = something(findfirst(sp -> sp.charge < 0 && !sp.config.is_neutral, species), 0)
     is_ion(s) = 1 <= s <= nS && species[s].charge > 0
 
@@ -340,7 +340,7 @@ function set_source!(rs::ReactionSet, sim, dt::Float64)
     nS = length(species)
     nS == 0 && return nothing
     grid.is_gpu && return _gpu_set_source!(rs, sim, dt)
-    nC = rs.exo === nothing ? 0 : n_components(rs.exo)
+    nC = rs.exo === nothing ? 0 : _exo_n_components(rs.exo)
     eS = rs.electron_species
     sc = rs.scratch
     T0 = sc.T0
@@ -552,125 +552,8 @@ function set_source!(rs::ReactionSet, sim, dt::Float64)
             AMReX.fill_boundary!(rs.node_loss[s][lev + 1], geometry(grid, lev))
         end
     end
-    if rs.exo !== nothing && Exosphere.coupling_mode(rs.exo) === Exosphere.TwoWayCoupling()
+    if rs.exo !== nothing && _exo_is_two_way(rs.exo)
         _deposit_pic_neutral_feedback!(rs, sim, dt)
-    end
-    return nothing
-end
-
-function _deposit_pic_neutral_feedback!(rs::ReactionSet, sim, dt::Float64)
-    exo = rs.exo
-    grid = sim.grid
-    nC = n_components(exo)
-    nC == 0 && return nothing
-    species = _species_of(sim)
-    nS = length(species)
-    is_fake_2d = grid.is_fake_2d
-    has_cx = !isempty(rs.cx)
-    has_photo = !isempty(rs.photo)
-    has_impact = !isempty(rs.impact)
-    eS = rs.electron_species
-    mass = rs.scratch.mass
-    Z = rs.scratch.Z
-
-    for lev in 0:(n_levels(grid) - 1)
-        plo = prob_lo(grid, lev)
-        dx = cell_size(grid, lev)
-        inv_dx = inv_cell_size(grid, lev)
-        cs = grid.cell_status[lev + 1]
-        host_cs = AMReX.is_host_accessible(cs) ? cs : AMReX.copy_mf_to_host!(AMReX.pinned_imultifab(cs; nghost = 0), cs; nghost = 0, sync = true)
-        host_moms = if AMReX.is_host_accessible(sim.node_plasma[1][lev + 1])
-            [sim.node_plasma[s][lev + 1] for s in 1:nS]
-        else
-            [AMReX.copy_mf_to_host!(AMReX.pinned_multifab(sim.node_plasma[s][lev + 1]), sim.node_plasma[s][lev + 1]; nghost = -1, sync = true) for s in 1:nS]
-        end
-        AMReX.each_fab(host_cs) do mfi, vbx, status
-            rx, ry, rz = AMReX.bounds(vbx)
-            mom = [AMReX.array4(host_moms[s], mfi) for s in 1:nS]
-            @inbounds for k in rz, j in ry, i in rx
-                st = status[i, j, k, 1]
-                Bit.is_refined(st) && continue
-                Bit.is_body(st) && continue
-                rs.active_only && !Bit.is_kinetic_active(st) && continue
-
-                xc = plo[1] + (i + 0.5) * dx[1]
-                yc = plo[2] + (j + 0.5) * dx[2]
-                zc = is_fake_2d ? 0.0 : plo[3] + (k + 0.5) * dx[3]
-                pos = SVector{3, Float64}(xc, yc, zc)
-                (i0, j0, k0), _, w = find_node_interpolation_cic(xc, yc, zc, plo, inv_dx, is_fake_2d)
-
-                # Estimate cell-center ion states and electron pressure/density
-                ne = 0.0
-                for s in 1:nS
-                    rho_s = _cic_scalar(mom[s], i0, j0, k0, w, iRho_, is_fake_2d)
-                    if Z[s] > 0 && rho_s > 0.0
-                        ne += Z[s] * (rho_s / mass[s])
-                    elseif s == eS && rho_s > 0.0
-                        ne = rho_s / mass[s]
-                    end
-                end
-                Te = if eS > 0
-                    rho_e = _cic_scalar(mom[eS], i0, j0, k0, w, iRho_, is_fake_2d)
-                    ne_loc = rho_e > 0 ? rho_e / mass[eS] : 0.0
-                    pe_loc = (
-                        _cic_scalar(mom[eS], i0, j0, k0, w, iPxx_, is_fake_2d) +
-                            _cic_scalar(mom[eS], i0, j0, k0, w, iPyy_, is_fake_2d) +
-                            _cic_scalar(mom[eS], i0, j0, k0, w, iPzz_, is_fake_2d)
-                    ) / 3
-                    ne_loc > 0 ? max(pe_loc, 0.0) / ne_loc : rs.hybrid_Te
-                else
-                    rs.hybrid_Te
-                end
-
-                att = Float64(Exosphere.photo_attenuation(exo, pos))
-                for c in 1:nC
-                    ns_c = Exosphere.neutral_state(exo, pos; species = c)
-                    dens = Float64(ns_c.n)
-                    dens <= 0.0 && continue
-                    m_n = Float64(Exosphere.species_mass(exo, c))
-                    un = SVector{3, Float64}(ns_c.u[1], ns_c.u[2], ns_c.u[3])
-                    Tn = Float64(ns_c.T)
-                    un2 = un[1]^2 + un[2]^2 + un[3]^2
-
-                    # Photo + electron-impact neutral loss rate density
-                    Sion = 0.0
-                    has_photo && (Sion += rs.photo[c] * dens * att)
-                    has_impact && (Sion += _impact_rate(rs.impact[c], ne, Te) * dens)
-                    dn_tot = -Sion
-                    dmom_tot = -(m_n * Sion) * un
-                    dE_tot = -Sion * (0.5 * m_n * un2 + 1.5 * Tn)
-
-                    # Charge-exchange momentum & energy transfer between ions and neutrals
-                    if has_cx
-                        for s in 1:nS
-                            (Z[s] > 0) || continue
-                            rho_s = _cic_scalar(mom[s], i0, j0, k0, w, iRho_, is_fake_2d)
-                            rho_s <= 0.0 && continue
-                            n_s = rho_s / mass[s]
-                            ux_s = _cic_scalar(mom[s], i0, j0, k0, w, iMx_, is_fake_2d) / rho_s
-                            uy_s = _cic_scalar(mom[s], i0, j0, k0, w, iMy_, is_fake_2d) / rho_s
-                            uz_s = _cic_scalar(mom[s], i0, j0, k0, w, iMz_, is_fake_2d) / rho_s
-                            us2 = ux_s^2 + uy_s^2 + uz_s^2
-                            ps = (
-                                _cic_scalar(mom[s], i0, j0, k0, w, iPxx_, is_fake_2d) +
-                                    _cic_scalar(mom[s], i0, j0, k0, w, iPyy_, is_fake_2d) +
-                                    _cic_scalar(mom[s], i0, j0, k0, w, iPzz_, is_fake_2d)
-                            ) / 3
-                            Ts = max(ps, 0.0) / n_s
-                            um_s = sqrt(us2)
-                            rcx = dens * n_s * rs.cx[c, s] * um_s
-                            u_vec_s = SVector{3, Float64}(ux_s, uy_s, uz_s)
-                            dmom_tot += rcx * (mass[s] * u_vec_s - m_n * un)
-                            dE_tot += rcx * ((0.5 * mass[s] * us2 + 1.5 * Ts) - (0.5 * m_n * un2 + 1.5 * Tn))
-                        end
-                    end
-
-                    Exosphere.deposit_neutral_source!(
-                        exo, pos, Exosphere.MomentSource(dn_tot, dmom_tot, dE_tot), c,
-                    )
-                end
-            end
-        end
     end
     return nothing
 end

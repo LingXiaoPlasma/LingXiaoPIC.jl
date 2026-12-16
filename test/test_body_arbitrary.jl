@@ -1,6 +1,8 @@
 # Arbitrary Inner Body Support (Analytic Shapes, CSG Trees, and Closed Triangle Meshes)
 # Mirrors FLEKS tests/body (validate.py, PARAM.in.mesh_conducting, PARAM.in.region_csg)
 
+using Exosphere: Exosphere
+
 function _count_particles_inside(sp::PicParticles, grid::PICGrid)
     n_in = 0
     is_f2d = grid.is_fake_2d
@@ -462,8 +464,8 @@ end
         @test _count_particles_inside(sim_res.species[2], g_box) == 0
 
         # 4. Exosphere build_neutral_average masking on BoxShape
-        ngrid = LingXiaoPIC.Exosphere.CartesianNeutralGrid((-2.0, -2.0, -0.5), (0.5, 0.5, 1.0), (9, 9, 2))
-        g_neu = LingXiaoPIC.Exosphere.GriddedNeutralField(ngrid, 1; masses = [1.0])
+        ngrid = Exosphere.CartesianNeutralGrid((-2.0, -2.0, -0.5), (0.5, 0.5, 1.0), (9, 9, 2))
+        g_neu = Exosphere.GriddedNeutralField(ngrid, 1; masses = [1.0])
         g_neu.n .= 2.0
         navg = build_neutral_average(g_box, g_neu)
         frac_idx = 4

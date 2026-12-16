@@ -84,36 +84,17 @@ end
 
 Construct a zero-allocation `FastInterpolations` 2D or 3D interpolant (`:linear`, `:quadratic`,
 or `:cubic`) from component `comp` of `mf` on level `lev`.
-"""
-function build_scalar_interpolant(
-        grid::PICGrid, mf::AMReX.JlMultiFab;
-        lev::Int = 0, comp::Int = 1, method::Symbol = :cubic,
-        nodal::Union{Nothing, Bool} = nothing
-    )
-    axes_tuple, data = extract_level_grid_data(grid, mf; lev = lev, comp = comp, nodal = nodal)
-    is_per = grid.config.is_periodic
-    if grid.is_fake_2d
-        extrap = (
-            is_per[1] ? FastInterpolations.WrapExtrap() : FastInterpolations.ClampExtrap(),
-            is_per[2] ? FastInterpolations.WrapExtrap() : FastInterpolations.ClampExtrap(),
-        )
-    else
-        extrap = (
-            is_per[1] ? FastInterpolations.WrapExtrap() : FastInterpolations.ClampExtrap(),
-            is_per[2] ? FastInterpolations.WrapExtrap() : FastInterpolations.ClampExtrap(),
-            is_per[3] ? FastInterpolations.WrapExtrap() : FastInterpolations.ClampExtrap(),
-        )
-    end
 
-    if method === :linear
-        return FastInterpolations.linear_interp(axes_tuple, data; extrap = extrap)
-    elseif method === :quadratic
-        return FastInterpolations.quadratic_interp(axes_tuple, data; extrap = extrap)
-    elseif method === :cubic
-        return FastInterpolations.cubic_interp(axes_tuple, data; extrap = extrap)
-    else
-        throw(ArgumentError("Unsupported interpolation method: $method (expected :linear, :quadratic, or :cubic)"))
-    end
+Requires `using FastInterpolations` to load `LingXiaoPICFastInterpolationsExt`.
+"""
+function build_scalar_interpolant end
+
+function build_scalar_interpolant(args...; kwargs...)
+    throw(
+        ArgumentError(
+            "`build_scalar_interpolant` requires `using FastInterpolations` to load `LingXiaoPICFastInterpolationsExt`."
+        ),
+    )
 end
 
 """
@@ -135,25 +116,17 @@ end
                                    nodal::Union{Nothing, Bool}=nothing) -> VectorFieldInterpolant
 
 Build a 3-component `VectorFieldInterpolant` from a 3-component `MultiFab` (`node_B`, `center_B`, or `node_E`).
-"""
-function build_vector_field_interpolant(
-        grid::PICGrid, mf::AMReX.JlMultiFab;
-        lev::Int = 0, method::Symbol = :cubic,
-        nodal::Union{Nothing, Bool} = nothing
-    )
-    itp_x = build_scalar_interpolant(grid, mf; lev = lev, comp = 1, method = method, nodal = nodal)
-    itp_y = build_scalar_interpolant(grid, mf; lev = lev, comp = 2, method = method, nodal = nodal)
-    itp_z = build_scalar_interpolant(grid, mf; lev = lev, comp = 3, method = method, nodal = nodal)
-    return VectorFieldInterpolant(itp_x, itp_y, itp_z, grid.is_fake_2d)
-end
 
-function build_vector_field_interpolant(
-        grid::PICGrid, mf::AMReX.JlMultiFab, lev::Int;
-        method::Symbol = :cubic,
-        is_node::Union{Nothing, Bool} = nothing,
-        nodal::Union{Nothing, Bool} = is_node
+Requires `using FastInterpolations` to load `LingXiaoPICFastInterpolationsExt`.
+"""
+function build_vector_field_interpolant end
+
+function build_vector_field_interpolant(args...; kwargs...)
+    throw(
+        ArgumentError(
+            "`build_vector_field_interpolant` requires `using FastInterpolations` to load `LingXiaoPICFastInterpolationsExt`."
+        ),
     )
-    return build_vector_field_interpolant(grid, mf; lev = lev, method = method, nodal = nodal)
 end
 
 @inline function (vfi::VectorFieldInterpolant)(x::Float64, y::Float64, z::Float64 = 0.0)::NTuple{3, Float64}
@@ -175,31 +148,17 @@ end
 
 Compute the exact analytical 3×3 Jacobian matrix `J_{ij} = ∂F_i / ∂x_j` at `(x, y, z)` using
 `FastInterpolations.gradient` with zero heap allocations.
+
+Requires `using FastInterpolations` to load `LingXiaoPICFastInterpolationsExt`.
 """
-@inline function field_jacobian(
-        vfi::VectorFieldInterpolant, x::Float64, y::Float64, z::Float64 = 0.0
-    )::SMatrix{3, 3, Float64, 9}
-    if vfi.is_fake_2d
-        pt = (x, y)
-        gx1, gy1 = FastInterpolations.gradient(vfi.itp_x, pt)
-        gx2, gy2 = FastInterpolations.gradient(vfi.itp_y, pt)
-        gx3, gy3 = FastInterpolations.gradient(vfi.itp_z, pt)
-        return SMatrix{3, 3, Float64, 9}(
-            gx1, gx2, gx3,
-            gy1, gy2, gy3,
-            0.0, 0.0, 0.0
-        )
-    else
-        pt = (x, y, z)
-        gx1, gy1, gz1 = FastInterpolations.gradient(vfi.itp_x, pt)
-        gx2, gy2, gz2 = FastInterpolations.gradient(vfi.itp_y, pt)
-        gx3, gy3, gz3 = FastInterpolations.gradient(vfi.itp_z, pt)
-        return SMatrix{3, 3, Float64, 9}(
-            gx1, gx2, gx3,
-            gy1, gy2, gy3,
-            gz1, gz2, gz3
-        )
-    end
+function field_jacobian end
+
+function field_jacobian(args...; kwargs...)
+    throw(
+        ArgumentError(
+            "`field_jacobian` requires `using FastInterpolations` to load `LingXiaoPICFastInterpolationsExt`."
+        ),
+    )
 end
 
 """
@@ -207,21 +166,17 @@ end
 
 Compute the exact analytical gradient of the field magnitude `∇|B| = (∇B)ᵀ B / |B|` at `(x, y, z)`
 for guiding-center drift diagnostics (`calc_guiding_center_drifts`).
+
+Requires `using FastInterpolations` to load `LingXiaoPICFastInterpolationsExt`.
 """
-@inline function grad_field_magnitude(
-        vfi::VectorFieldInterpolant, x::Float64, y::Float64, z::Float64 = 0.0
-    )::NTuple{3, Float64}
-    bx, by, bz = vfi(x, y, z)
-    b_abs = sqrt(bx * bx + by * by + bz * bz)
-    if b_abs <= 1.0e-30
-        return (0.0, 0.0, 0.0)
-    end
-    inv_b = 1.0 / b_abs
-    J = field_jacobian(vfi, x, y, z)
-    db_dx = (bx * J[1, 1] + by * J[2, 1] + bz * J[3, 1]) * inv_b
-    db_dy = (bx * J[1, 2] + by * J[2, 2] + bz * J[3, 2]) * inv_b
-    db_dz = (bx * J[1, 3] + by * J[2, 3] + bz * J[3, 3]) * inv_b
-    return (db_dx, db_dy, db_dz)
+function grad_field_magnitude end
+
+function grad_field_magnitude(args...; kwargs...)
+    throw(
+        ArgumentError(
+            "`grad_field_magnitude` requires `using FastInterpolations` to load `LingXiaoPICFastInterpolationsExt`."
+        ),
+    )
 end
 
 """

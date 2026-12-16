@@ -4,6 +4,8 @@
 # Reaction decks run in a field-free hybrid box far from a 1 m "planet" (uniform neutrals),
 # exactly like the C++ decks: lNorm = 100 km, uNorm = 100 km/s (code time unit 1 s).
 
+using Exosphere: Exosphere, OpticalDepth, ShadowCylinder, chapman_function, photo_attenuation
+
 const RX_US = PhysicalUnits(; L = 100u"km", c = 100u"km/s")
 const RX_L = 100u"km"
 

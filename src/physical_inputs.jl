@@ -35,10 +35,16 @@ Base.@kwdef struct Species{C, M, N, R, V, T, W}
     quiet_start::Bool = false
 end
 
+_unitful_ext() = Base.get_extension(@__MODULE__, :LingXiaoPICUnitfulExt)
+
 _charge_number(us::AbstractUnitSystem, q::Real) = Float64(q)
-_charge_number(us::AbstractUnitSystem, q::Unitful.Quantity) =
-    us isa PhysicalUnits ? to_code(us, :charge, q) :
-    Float64(Unitful.ustrip(Unitful.u"C", q)) / _E_SI
+function _charge_number(::AbstractUnitSystem, q)
+    throw(
+        ArgumentError(
+            "Unsupported charge input $q; load `Unitful` (`using Unitful`) to pass physical charge quantities.",
+        ),
+    )
+end
 
 _mass_code(us::AbstractUnitSystem, ::Nothing) = 1.0
 _mass_code(us::AbstractUnitSystem, m) = to_code(us, :mass, m)
@@ -407,14 +413,18 @@ function to_config(
             p_ion2 = p_tot1 - p_mag2 - p_pe2
             if p_ion2 > 0.0 && st2[1].density > 0.0
                 t2_code = p_ion2 / st2[1].density
-                t2_K = to_physical(us, :temperature, t2_code, Unitful.u"K")
-                t2_eV = to_physical(us, :temperature, t2_code, Unitful.u"eV")
+                hint_str = if (ext = _unitful_ext()) !== nothing
+                    ext._format_td_temp_hint(us, t2_code)
+                else
+                    t2_K = t2_code * LingXiaoBase.unit_scale(us, :temperature)
+                    "$(round(t2_K; sigdigits = 4)) K"
+                end
                 throw(
                     ArgumentError(
                         "Invalid Discontinuity (:td): total pressure is not balanced across the " *
                             "tangential discontinuity (|P_tot,2 - P_tot,1| / P_tot = " *
                             "$(abs(p_tot2 - p_tot1) / p_scale) > 1.5%). " *
-                            "Hint: single-ion pressure balance requires T2 ≈ $t2_K ($t2_eV).",
+                            "Hint: single-ion pressure balance requires T2 ≈ $hint_str.",
                     ),
                 )
             end
@@ -469,7 +479,7 @@ function td_balanced_temperature(
         b1,
         b2,
         n2;
-        unit = Unitful.u"K",
+        unit = nothing,
         solver_cfg = nothing,
         hybrid_options::Union{Nothing, HybridOptions} = nothing,
         mass2 = nothing,
@@ -500,7 +510,15 @@ function td_balanced_temperature(
         electron_temperature = te0, electron_density0 = ne0, electron_gamma = ge,
     )
     t2_c = m2_c * vth2_c * vth2_c
-    return us isa PhysicalUnits ? to_physical(us, :temperature, t2_c, unit) : t2_c
+    if us isa PhysicalUnits
+        if unit !== nothing
+            return to_physical(us, :temperature, t2_c, unit)
+        elseif (ext = _unitful_ext()) !== nothing
+            return ext._default_td_temp(us, t2_c)
+        end
+        return t2_c * LingXiaoBase.unit_scale(us, :temperature)
+    end
+    return t2_c
 end
 
 """
@@ -516,7 +534,7 @@ function rd_walen_velocity(
         b2,
         state1;
         walen_sign::Real = 1.0,
-        unit = Unitful.u"km/s",
+        unit = nothing,
         is_hybrid_pic::Bool = false,
     )
     s1_list = state1 isa Union{Species, SpeciesConfig, DiscontinuitySpeciesState} ? [state1] : collect(state1)
@@ -531,7 +549,13 @@ function rd_walen_velocity(
     b2_c = to_code(us, :magnetic_field, _vec3(b2))
     u2_c = rd_walen_velocity(u1_c, b1_c, b2_c, rho_m1; walen_sign = walen_sign)
     if us isa PhysicalUnits
-        return ntuple(d -> to_physical(us, :velocity, u2_c[d], unit), 3)
+        if unit !== nothing
+            return ntuple(d -> to_physical(us, :velocity, u2_c[d], unit), 3)
+        elseif (ext = _unitful_ext()) !== nothing
+            return ext._default_rd_vel(us, u2_c)
+        end
+        scale_v = LingXiaoBase.unit_scale(us, :velocity)
+        return ntuple(d -> u2_c[d] * scale_v, 3)
     end
     return u2_c
 end

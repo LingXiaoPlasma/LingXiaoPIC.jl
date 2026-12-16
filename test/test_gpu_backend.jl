@@ -2,7 +2,11 @@ using Test
 using Random
 using Serialization
 using AMReX
+using Exosphere: Exosphere
+using FastInterpolations
 using LingXiaoBase
+using Exosphere: Exosphere
+using FastInterpolations
 using LingXiaoBase: Bit
 using LingXiaoPIC
 
@@ -801,8 +805,8 @@ function _run_stage43_parity_suite()
     neu_m = build_neutral_average(g_exo, exo_m)
     res["exo_model_neu"] = _dump_mf(neu_m[1])
 
-    ng = LingXiaoPIC.Exosphere.CartesianNeutralGrid((-1.25, -1.25, -0.5), (0.5, 0.5, 1.0), (6, 6, 2))
-    g_neu = LingXiaoPIC.Exosphere.GriddedNeutralField(ng, 1; masses = [1.0], two_way = false)
+    ng = Exosphere.CartesianNeutralGrid((-1.25, -1.25, -0.5), (0.5, 0.5, 1.0), (6, 6, 2))
+    g_neu = Exosphere.GriddedNeutralField(ng, 1; masses = [1.0], two_way = false)
     g_neu.n .= 3.0
     g_neu.T .= 0.1
     g_neu.u .= Ref(LingXiaoPIC.SVector{3, Float64}(0.2, -0.1, 0.0))
@@ -1349,8 +1353,8 @@ end
         init_particles_maxwellian!(hsim_2w.species[1], g_rx2; rng = MersenneTwister(4330))
         init_hybrid_fields!(hsim_2w; B_fn = (x, y, z) -> (0.0, 0.0, 1.0))
 
-        ng2 = LingXiaoPIC.Exosphere.CartesianNeutralGrid((-1.5, -1.5, -1.5), (1.0, 1.0, 1.0), (4, 4, 4))
-        g_neu2 = LingXiaoPIC.Exosphere.GriddedNeutralField(ng2, 1; masses = [1.0], two_way = true)
+        ng2 = Exosphere.CartesianNeutralGrid((-1.5, -1.5, -1.5), (1.0, 1.0, 1.0), (4, 4, 4))
+        g_neu2 = Exosphere.GriddedNeutralField(ng2, 1; masses = [1.0], two_way = true)
         g_neu2.n .= 5.0; g_neu2.T .= 0.2; g_neu2.u .= Ref(LingXiaoPIC.SVector{3, Float64}(0.35, -0.15, 0.0))
         rs_2w = ReactionSet(
             us, hsim_2w; exosphere = g_neu2, component_species = [1],

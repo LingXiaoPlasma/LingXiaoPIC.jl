@@ -36,14 +36,9 @@ module LingXiaoPIC
 using AMReX
 import AMReX: allocate_cell_imf, allocate_cell_mf, allocate_node_imf, allocate_node_mf
 using BorisPushersCore: update_velocity_boris, update_velocity_vay, update_velocity_higuera_cary
-using Exosphere: Exosphere, ExosphereModel, NeutralComponentCode, OpticalDepth, ShadowCylinder,
-    build_exosphere_model, chapman_function, exo_component_density, exo_density,
-    exo_scale_height, integrate_exosphere_box!, n_components, photo_attenuation
 using StaticArrays
 using LinearAlgebra
 using LinearOperators
-using IonosphereElectrodynamics: AbstractIonosphereFieldModel, DipoleFieldModel, IonosphereSolver,
-    eval_B0, eval_ionosphere_E, ionosphere_field_view, map_fac_sample_point, solve_ionosphere!
 using Krylov
 using LingXiaoBase: AbstractAMReXGrid, AbstractGeoShape, AbstractPlasmaUnits, AbstractTimedObject,
     AbstractUnitSystem, Bit, BoxShape, ComplementShape, CustomSDFShape, CylinderShape,
@@ -60,11 +55,9 @@ using MagnetostaticsCore: AbstractMagneticField
 using PlasmaPopulations: AbstractVDF, C_SI, E_SI, EPS0_SI, KB_SI, ME_SI, MP_SI, MU0_SI,
     Oriented, Population
 using TimerOutputs: TimerOutputs, TimerOutput, @timeit, get_timer, print_timer, reset_timer!
-import FastInterpolations
 using PrecompileTools: @setup_workload, @compile_workload
 using Printf
 using Random
-import Unitful
 
 include("config.jl")
 include("units.jl")
@@ -201,9 +194,7 @@ export CoilWaveform, eval_waveform, eval_elliptic_ke
 export CoilLoop, eval_coil_loop_BE, WireSegment, eval_wire_segment_BE
 export Filament2D, eval_filament2d_BE, ToroidalField, eval_toroidal_BE
 export ExternalCoilField, eval_coil_BE, eval_coil_B, populate_coil_fields!
-export NeutralComponent, ShadowCylinder, OpticalDepth, ExosphereModel, exosphere,
-    shadow_cylinder, optical_depth
-export exo_component_density, exo_density, exo_scale_height, chapman_function, photo_attenuation
+export NeutralComponent, exosphere, shadow_cylinder, optical_depth
 export build_neutral_average, build_neutral_kinematics
 export ElectronImpact, Recombination, ChemistryReaction, SourceParticles, IonosphereEmission, ReactionSet
 export stiff_factor, set_source!, apply_particle_loss!, add_particles_source!
@@ -238,14 +229,6 @@ export compute_power_spectrum_1d, compute_dispersion_wk
         _ = polytropic_closure(1.0, 1.0, 1.0, 1.6667, 1.0)
         _ = calc_magnetic_moment(1.0, 0.1, 0.2, 0.0, 0.0, 0.0, 1.0)
         _ = calc_guiding_center_drifts(1.0, 1.0, 0.1, 0.2, 0.0, (0.0, 0.1, 0.0), (0.0, 0.0, 1.0), (0.01, 0.0, 0.0))
-        xr = range(0.0, 1.0; length = 8)
-        yr = range(0.0, 1.0; length = 8)
-        d2 = [sin(x) * cos(y) for x in xr, y in yr]
-        itp2 = FastInterpolations.cubic_interp((xr, yr), d2; extrap = (FastInterpolations.WrapExtrap(), FastInterpolations.WrapExtrap()))
-        vfi2 = VectorFieldInterpolant(itp2, itp2, itp2, true)
-        _ = vfi2(0.3, 0.4, 0.0)
-        _ = field_jacobian(vfi2, 0.3, 0.4, 0.0)
-        _ = grad_field_magnitude(vfi2, 0.3, 0.4, 0.0)
         dip = DipoleB0(SVector(0.0, 0.0, 0.0), SVector(0.0, 0.0, 1.0))
         _ = eval_dipole_b(dip, 1.3, -0.7, 0.4)
         ldip = LineDipoleB0((0.0, 0.0), (0.0, 1.0))

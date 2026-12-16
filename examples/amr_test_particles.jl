@@ -19,6 +19,7 @@
 # ```
 
 using AMReX
+using FastInterpolations
 using LingXiaoPIC
 using CairoMakie
 using Printf
