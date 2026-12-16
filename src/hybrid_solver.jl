@@ -38,7 +38,7 @@ mutable struct HybridSimulation <: AbstractTimedObject
     node_E_star::Vector{AMReX.JlMultiFabAllocated}
     node_E_stage::Vector{AMReX.JlMultiFabAllocated}
     node_B_stage::Vector{AMReX.JlMultiFabAllocated}
-    k_stages::Vector{NTuple{4, AMReX.JlMultiFabAllocated}}
+    k_stages::Vector{Vector{AMReX.JlMultiFabAllocated}}
     center_lap_B::Vector{AMReX.JlMultiFabAllocated}
     node_hyper_E::Vector{AMReX.JlMultiFabAllocated}
     smooth_scratch::Vector{AMReX.JlMultiFabAllocated}
@@ -71,20 +71,24 @@ mutable struct HybridSimulation <: AbstractTimedObject
 end
 
 function _add_regional_dissipation_mf!(
-        eta_mf::AMReX.JlMultiFab, etah_mf::AMReX.JlMultiFab,
+        eta_mf::Union{Nothing, AMReX.JlMultiFab},
+        etah_mf::Union{Nothing, AMReX.JlMultiFab},
         plo::NTuple{3, Float64}, dx::NTuple{3, Float64}, is_fake_2d::Bool,
         shape::S, eta::Float64, eta_hyper::Float64,
     ) where {S}
-    AMReX.each_fab(eta_mf) do mfi, _, arr_eta
-        arr_etah = AMReX.array4(etah_mf, mfi)
-        frx, fry, frz = axes(arr_eta)[1:3]
+    ref_mf = eta_mf !== nothing ? eta_mf : etah_mf
+    ref_mf === nothing && return nothing
+    AMReX.each_fab(ref_mf) do mfi, _, _
+        arr_eta = eta_mf === nothing ? nothing : AMReX.array4(eta_mf, mfi)
+        arr_etah = etah_mf === nothing ? nothing : AMReX.array4(etah_mf, mfi)
+        frx, fry, frz = axes(arr_eta !== nothing ? arr_eta : arr_etah)[1:3]
         @inbounds for k in frz, j in fry, i in frx
             xn = plo[1] + i * dx[1]
             yn = plo[2] + j * dx[2]
             zn = is_fake_2d ? 0.0 : (plo[3] + k * dx[3])
             if contains_point(shape, xn, yn, zn)
-                arr_eta[i, j, k, 1] += eta
-                arr_etah[i, j, k, 1] += eta_hyper
+                arr_eta !== nothing && (arr_eta[i, j, k, 1] += eta)
+                arr_etah !== nothing && (arr_etah[i, j, k, 1] += eta_hyper)
             end
         end
     end
@@ -99,11 +103,14 @@ function _populate_regional_dissipation!(
     )
     grid.is_gpu && return _gpu_populate_regional_dissipation!(node_eta_map, node_eta_hyper_map, grid, regional_dissipation)
     isempty(regional_dissipation) && return nothing
+    has_eta = !isempty(node_eta_map)
+    has_etah = !isempty(node_eta_hyper_map)
+    (has_eta || has_etah) || return nothing
     for lev in 0:(n_levels(grid) - 1)
         plo = prob_lo(grid, lev)
         dx = cell_size(grid, lev)
-        eta_mf = node_eta_map[lev + 1]
-        etah_mf = node_eta_hyper_map[lev + 1]
+        eta_mf = has_eta ? node_eta_map[lev + 1] : nothing
+        etah_mf = has_etah ? node_eta_hyper_map[lev + 1] : nothing
         for rd in regional_dissipation
             _add_regional_dissipation_mf!(
                 eta_mf, etah_mf, plo, dx, grid.is_fake_2d,
@@ -122,6 +129,74 @@ function _make_bc_rng(bc_rng::Union{Nothing, AbstractRNG})::MersenneTwister
     else
         return MersenneTwister(rand(bc_rng, UInt64))
     end
+end
+
+function _allocate_hybrid_field_arrays(grid::PICGrid, nspec::Int, cfg::HybridSolverConfig)
+    nlev = n_levels(grid)
+    empty_mfs() = AMReX.JlMultiFabAllocated[]
+
+    has_reg_eta = any(rd -> rd.eta > 0.0, cfg.regional_dissipation)
+    has_reg_hyper = any(rd -> rd.eta_hyper > 0.0, cfg.regional_dissipation)
+    has_hyper = cfg.eta_hyper > 0.0 || has_reg_hyper
+    has_pe_eq = cfg.use_electron_pressure_eq
+    has_divb = cfg.use_hyperbolic_divB_cleaning
+    has_smooth = (cfg.smooth_moments && cfg.n_smooth_moments > 0) || (cfg.smooth_E && cfg.n_smooth_E > 0)
+
+    center_B = [allocate_cell_mf(grid, l, 3) for l in 0:(nlev - 1)]
+    node_B = [allocate_node_mf(grid, l, 3) for l in 0:(nlev - 1)]
+    node_E = [allocate_node_mf(grid, l, 3) for l in 0:(nlev - 1)]
+    node_J = [allocate_node_mf(grid, l, 3) for l in 0:(nlev - 1)]
+    node_E_ambi = [allocate_node_mf(grid, l, 3) for l in 0:(nlev - 1)]
+    center_Pe = [allocate_cell_mf(grid, l, 1) for l in 0:(nlev - 1)]
+    center_Pe_state = has_pe_eq ? [allocate_cell_mf(grid, l, 1) for l in 0:(nlev - 1)] : empty_mfs()
+    node_rho_temp = [allocate_node_mf(grid, l, 1) for l in 0:(nlev - 1)]
+
+    center_B_stage = [allocate_cell_mf(grid, l, 3) for l in 0:(nlev - 1)]
+    center_B_start = cfg.use_rk4 ? empty_mfs() : [allocate_cell_mf(grid, l, 3) for l in 0:(nlev - 1)]
+    center_B_star = cfg.use_predictor_corrector ? [allocate_cell_mf(grid, l, 3) for l in 0:(nlev - 1)] : empty_mfs()
+    node_E_star = cfg.use_predictor_corrector ? [allocate_node_mf(grid, l, 3) for l in 0:(nlev - 1)] : empty_mfs()
+    node_E_stage = [allocate_node_mf(grid, l, 3) for l in 0:(nlev - 1)]
+    node_B_stage = [allocate_node_mf(grid, l, 3) for l in 0:(nlev - 1)]
+    k_stages = cfg.use_rk4 ?
+        [AMReX.JlMultiFabAllocated[allocate_cell_mf(grid, l, 3) for _ in 1:4] for l in 0:(nlev - 1)] :
+        [AMReX.JlMultiFabAllocated[allocate_cell_mf(grid, l, 3)] for l in 0:(nlev - 1)]
+    center_lap_B = has_hyper ? [allocate_cell_mf(grid, l, 3) for l in 0:(nlev - 1)] : empty_mfs()
+    node_hyper_E = has_hyper ? [allocate_node_mf(grid, l, 3) for l in 0:(nlev - 1)] : empty_mfs()
+    smooth_scratch = has_smooth ? [allocate_node_mf(grid, l, nMoments) for l in 0:(nlev - 1)] : empty_mfs()
+    center_hyp_phi = has_divb ? [allocate_cell_mf(grid, l, 1) for l in 0:(nlev - 1)] : empty_mfs()
+    center_div_B = has_divb ? [allocate_cell_mf(grid, l, 1) for l in 0:(nlev - 1)] : empty_mfs()
+    node_eta_map = has_reg_eta ?
+        [allocate_node_mf(grid, l, 1; init_val = cfg.eta_resistivity) for l in 0:(nlev - 1)] :
+        empty_mfs()
+    node_eta_hyper_map = has_reg_hyper ?
+        [allocate_node_mf(grid, l, 1; init_val = cfg.eta_hyper) for l in 0:(nlev - 1)] :
+        empty_mfs()
+    node_ue = has_pe_eq ? [allocate_node_mf(grid, l, 3) for l in 0:(nlev - 1)] : empty_mfs()
+    center_Pe_Te = has_pe_eq ? [allocate_cell_mf(grid, l, 1) for l in 0:(nlev - 1)] : empty_mfs()
+    center_Pe_rho = has_pe_eq ? [allocate_cell_mf(grid, l, 1) for l in 0:(nlev - 1)] : empty_mfs()
+
+    _populate_regional_dissipation!(node_eta_map, node_eta_hyper_map, grid, cfg.regional_dissipation)
+
+    node_plasma = [
+        [allocate_node_mf(grid, l, nMoments) for l in 0:(nlev - 1)]
+            for _ in 1:(nspec + 1)
+    ]
+    node_plasma_prev = Vector{Vector{AMReX.JlMultiFabAllocated}}(undef, nspec + 1)
+    for s in 1:nspec
+        node_plasma_prev[s] = empty_mfs()
+    end
+    node_plasma_prev[nspec + 1] = [allocate_node_mf(grid, l, nHybridMomentsComps) for l in 0:(nlev - 1)]
+
+    return (;
+        center_B, node_B, node_E, node_J, node_E_ambi,
+        center_Pe, center_Pe_state, node_rho_temp,
+        center_B_stage, center_B_start, center_B_star, node_E_star,
+        node_E_stage, node_B_stage, k_stages,
+        center_lap_B, node_hyper_E, smooth_scratch,
+        center_hyp_phi, center_div_B, node_eta_map, node_eta_hyper_map,
+        node_ue, center_Pe_Te, center_Pe_rho,
+        node_plasma, node_plasma_prev,
+    )
 end
 
 function HybridSimulation(
@@ -159,59 +234,21 @@ function HybridSimulation(
     rng_main = _make_bc_rng(bc_rng)
     rng_bak = copy(rng_main)
 
-    nlev = n_levels(grid)
     nspec = length(species_cfgs)
     species = [PicParticles(grid, species_cfgs[s], s) for s in 1:nspec]
-
-    center_B = [allocate_cell_mf(grid, l, 3) for l in 0:(nlev - 1)]
-    node_B = [allocate_node_mf(grid, l, 3) for l in 0:(nlev - 1)]
-    node_E = [allocate_node_mf(grid, l, 3) for l in 0:(nlev - 1)]
-    node_J = [allocate_node_mf(grid, l, 3) for l in 0:(nlev - 1)]
-    node_E_ambi = [allocate_node_mf(grid, l, 3) for l in 0:(nlev - 1)]
-    center_Pe = [allocate_cell_mf(grid, l, 1) for l in 0:(nlev - 1)]
-    center_Pe_state = [allocate_cell_mf(grid, l, 1) for l in 0:(nlev - 1)]
-    node_rho_temp = [allocate_node_mf(grid, l, 1) for l in 0:(nlev - 1)]
-
-    center_B_stage = [allocate_cell_mf(grid, l, 3) for l in 0:(nlev - 1)]
-    center_B_start = [allocate_cell_mf(grid, l, 3) for l in 0:(nlev - 1)]
-    center_B_star = [allocate_cell_mf(grid, l, 3) for l in 0:(nlev - 1)]
-    node_E_star = [allocate_node_mf(grid, l, 3) for l in 0:(nlev - 1)]
-    node_E_stage = [allocate_node_mf(grid, l, 3) for l in 0:(nlev - 1)]
-    node_B_stage = [allocate_node_mf(grid, l, 3) for l in 0:(nlev - 1)]
-    k_stages = [ntuple(_ -> allocate_cell_mf(grid, l, 3), 4) for l in 0:(nlev - 1)]
-    center_lap_B = [allocate_cell_mf(grid, l, 3) for l in 0:(nlev - 1)]
-    node_hyper_E = [allocate_node_mf(grid, l, 3) for l in 0:(nlev - 1)]
-    smooth_scratch = [allocate_node_mf(grid, l, nMoments) for l in 0:(nlev - 1)]
-    center_hyp_phi = [allocate_cell_mf(grid, l, 1) for l in 0:(nlev - 1)]
-    center_div_B = [allocate_cell_mf(grid, l, 1) for l in 0:(nlev - 1)]
-    node_eta_map = [allocate_node_mf(grid, l, 1; init_val = solver_cfg.eta_resistivity) for l in 0:(nlev - 1)]
-    node_eta_hyper_map = [allocate_node_mf(grid, l, 1; init_val = solver_cfg.eta_hyper) for l in 0:(nlev - 1)]
-    node_ue = [allocate_node_mf(grid, l, 3) for l in 0:(nlev - 1)]
-    center_Pe_Te = [allocate_cell_mf(grid, l, 1) for l in 0:(nlev - 1)]
-    center_Pe_rho = [allocate_cell_mf(grid, l, 1) for l in 0:(nlev - 1)]
-
-    _populate_regional_dissipation!(node_eta_map, node_eta_hyper_map, grid, solver_cfg.regional_dissipation)
-
-    node_plasma = [
-        [allocate_node_mf(grid, l, nMoments) for l in 0:(nlev - 1)]
-            for _ in 1:(nspec + 1)
-    ]
-    node_plasma_prev = [
-        [allocate_node_mf(grid, l, nHybridMomentsComps) for l in 0:(nlev - 1)]
-            for _ in 1:(nspec + 1)
-    ]
+    f = _allocate_hybrid_field_arrays(grid, nspec, solver_cfg)
 
     return HybridSimulation(
         grid, solver_cfg, field_bc, part_bc, units,
         intrinsic_field === nothing ? nothing : IntrinsicB0Fields(grid, intrinsic_field), species,
-        center_B, node_B, node_E, node_J, node_E_ambi,
-        center_Pe, center_Pe_state, node_rho_temp,
-        center_B_stage, center_B_start, center_B_star, node_E_star,
-        node_E_stage, node_B_stage, k_stages,
-        center_lap_B, node_hyper_E, smooth_scratch,
-        center_hyp_phi, center_div_B, node_eta_map, node_eta_hyper_map,
-        node_ue, center_Pe_Te, center_Pe_rho,
-        node_plasma, node_plasma_prev,
+        f.center_B, f.node_B, f.node_E, f.node_J, f.node_E_ambi,
+        f.center_Pe, f.center_Pe_state, f.node_rho_temp,
+        f.center_B_stage, f.center_B_start, f.center_B_star, f.node_E_star,
+        f.node_E_stage, f.node_B_stage, f.k_stages,
+        f.center_lap_B, f.node_hyper_E, f.smooth_scratch,
+        f.center_hyp_phi, f.center_div_B, f.node_eta_map, f.node_eta_hyper_map,
+        f.node_ue, f.center_Pe_Te, f.center_Pe_rho,
+        f.node_plasma, f.node_plasma_prev,
         zeros(Float64, nspec), 0.0, 0.0, 0,
         ionosphere,
         inflow_cfg, disc_resolved, wave_bc, has_inflow_inj, has_open_inj, rng_main, rng_bak,
@@ -248,47 +285,38 @@ intrinsic `b0` buffers on `sim` to match the current `sim.grid` AMR hierarchy.
 """
 function LingXiaoBase.reallocate_fields!(sim::HybridSimulation)
     grid = sim.grid
-    nlev = n_levels(grid)
     nspec = length(sim.species)
-    cfg = sim.solver_cfg
+    f = _allocate_hybrid_field_arrays(grid, nspec, sim.solver_cfg)
 
-    sim.center_B = [allocate_cell_mf(grid, l, 3) for l in 0:(nlev - 1)]
-    sim.node_B = [allocate_node_mf(grid, l, 3) for l in 0:(nlev - 1)]
-    sim.node_E = [allocate_node_mf(grid, l, 3) for l in 0:(nlev - 1)]
-    sim.node_J = [allocate_node_mf(grid, l, 3) for l in 0:(nlev - 1)]
-    sim.node_E_ambi = [allocate_node_mf(grid, l, 3) for l in 0:(nlev - 1)]
-    sim.center_Pe = [allocate_cell_mf(grid, l, 1) for l in 0:(nlev - 1)]
-    sim.center_Pe_state = [allocate_cell_mf(grid, l, 1) for l in 0:(nlev - 1)]
-    sim.node_rho_temp = [allocate_node_mf(grid, l, 1) for l in 0:(nlev - 1)]
+    sim.center_B = f.center_B
+    sim.node_B = f.node_B
+    sim.node_E = f.node_E
+    sim.node_J = f.node_J
+    sim.node_E_ambi = f.node_E_ambi
+    sim.center_Pe = f.center_Pe
+    sim.center_Pe_state = f.center_Pe_state
+    sim.node_rho_temp = f.node_rho_temp
 
-    sim.center_B_stage = [allocate_cell_mf(grid, l, 3) for l in 0:(nlev - 1)]
-    sim.center_B_start = [allocate_cell_mf(grid, l, 3) for l in 0:(nlev - 1)]
-    sim.center_B_star = [allocate_cell_mf(grid, l, 3) for l in 0:(nlev - 1)]
-    sim.node_E_star = [allocate_node_mf(grid, l, 3) for l in 0:(nlev - 1)]
-    sim.node_E_stage = [allocate_node_mf(grid, l, 3) for l in 0:(nlev - 1)]
-    sim.node_B_stage = [allocate_node_mf(grid, l, 3) for l in 0:(nlev - 1)]
-    sim.k_stages = [ntuple(_ -> allocate_cell_mf(grid, l, 3), 4) for l in 0:(nlev - 1)]
-    sim.center_lap_B = [allocate_cell_mf(grid, l, 3) for l in 0:(nlev - 1)]
-    sim.node_hyper_E = [allocate_node_mf(grid, l, 3) for l in 0:(nlev - 1)]
-    sim.smooth_scratch = [allocate_node_mf(grid, l, nMoments) for l in 0:(nlev - 1)]
-    sim.center_hyp_phi = [allocate_cell_mf(grid, l, 1) for l in 0:(nlev - 1)]
-    sim.center_div_B = [allocate_cell_mf(grid, l, 1) for l in 0:(nlev - 1)]
-    sim.node_eta_map = [allocate_node_mf(grid, l, 1; init_val = cfg.eta_resistivity) for l in 0:(nlev - 1)]
-    sim.node_eta_hyper_map = [allocate_node_mf(grid, l, 1; init_val = cfg.eta_hyper) for l in 0:(nlev - 1)]
-    sim.node_ue = [allocate_node_mf(grid, l, 3) for l in 0:(nlev - 1)]
-    sim.center_Pe_Te = [allocate_cell_mf(grid, l, 1) for l in 0:(nlev - 1)]
-    sim.center_Pe_rho = [allocate_cell_mf(grid, l, 1) for l in 0:(nlev - 1)]
+    sim.center_B_stage = f.center_B_stage
+    sim.center_B_start = f.center_B_start
+    sim.center_B_star = f.center_B_star
+    sim.node_E_star = f.node_E_star
+    sim.node_E_stage = f.node_E_stage
+    sim.node_B_stage = f.node_B_stage
+    sim.k_stages = f.k_stages
+    sim.center_lap_B = f.center_lap_B
+    sim.node_hyper_E = f.node_hyper_E
+    sim.smooth_scratch = f.smooth_scratch
+    sim.center_hyp_phi = f.center_hyp_phi
+    sim.center_div_B = f.center_div_B
+    sim.node_eta_map = f.node_eta_map
+    sim.node_eta_hyper_map = f.node_eta_hyper_map
+    sim.node_ue = f.node_ue
+    sim.center_Pe_Te = f.center_Pe_Te
+    sim.center_Pe_rho = f.center_Pe_rho
 
-    _populate_regional_dissipation!(sim.node_eta_map, sim.node_eta_hyper_map, grid, cfg.regional_dissipation)
-
-    sim.node_plasma = [
-        [allocate_node_mf(grid, l, nMoments) for l in 0:(nlev - 1)]
-            for _ in 1:(nspec + 1)
-    ]
-    sim.node_plasma_prev = [
-        [allocate_node_mf(grid, l, nHybridMomentsComps) for l in 0:(nlev - 1)]
-            for _ in 1:(nspec + 1)
-    ]
+    sim.node_plasma = f.node_plasma
+    sim.node_plasma_prev = f.node_plasma_prev
     if sim.b0 !== nothing
         sim.b0 = IntrinsicB0Fields(grid, sim.b0.field)
     end
@@ -478,6 +506,7 @@ Initialize `sim.center_Pe_state` from total ion density `sim.node_plasma[end]` v
 `polytropic_closure` and apply zero-gradient boundary conditions across all AMR levels.
 """
 function init_electron_pressure!(sim::HybridSimulation)
+    isempty(sim.center_Pe_state) && return nothing
     sim.grid.is_gpu && return _gpu_init_electron_pressure!(sim)
     grid = sim.grid
     cfg = sim.solver_cfg
@@ -613,8 +642,8 @@ function assemble_ohm_E!(
 
     rho_min = cfg.rho_min_ohm
     eta = cfg.eta_resistivity
-    has_regional_eta = !isempty(cfg.regional_dissipation)
-    eta_mf = sim.node_eta_map[lev + 1]
+    has_regional_eta = !isempty(sim.node_eta_map)
+    eta_mf = has_regional_eta ? sim.node_eta_map[lev + 1] : nJ
     use_hall = cfg.use_hall
     do_ambi = include_ambi && (cfg.electron_temperature > 0.0 || cfg.use_electron_pressure_eq)
     do_upwind = cfg.use_upwind
@@ -793,7 +822,7 @@ function assemble_ohm_E!(
     end
 
     # 4. Hyper-resistivity: E -= (eta_hyper / 4π) * curl(∇²B)
-    has_regional_eta_h = has_regional_eta && any(rd -> rd.eta_hyper > 0.0, cfg.regional_dissipation)
+    has_regional_eta_h = !isempty(sim.node_eta_hyper_map)
     if cfg.eta_hyper > 0.0 || has_regional_eta_h
         lap_B = sim.center_lap_B[lev + 1]
         hyp_E = sim.node_hyper_E[lev + 1]
@@ -849,9 +878,11 @@ function faraday_stage_rhs!(
         end
     end
     for lev in 0:(nlev - 1)
+        ks = sim.k_stages[lev + 1]
+        k_mf = length(ks) == 1 ? ks[1] : ks[stage_idx]
         curl_node_to_center!(
             sim.node_E_stage[lev + 1],
-            sim.k_stages[lev + 1][stage_idx],
+            k_mf,
             inv_cell_size(grid, lev);
             is_fake_2d = grid.is_fake_2d
         )
@@ -976,7 +1007,7 @@ function update_B_hybrid!(sim::HybridSimulation, dt::Float64; boundary_pin_cb::F
 
             # Stage 2: B2 = 3/4 B_n + 1/4 (B1 - sub_dt * curl(E(B1)))
             faraday_stage_rhs!(
-                sim, sim.center_B_stage, 2, h_end, ambi_in_stages;
+                sim, sim.center_B_stage, 1, h_end, ambi_in_stages;
                 boundary_pin_cb = boundary_pin_cb, t_abs = t_sub + sub_dt,
             )
             for lev in 0:(nlev - 1)
@@ -986,7 +1017,7 @@ function update_B_hybrid!(sim::HybridSimulation, dt::Float64; boundary_pin_cb::F
                     0.75, sim.center_B_start[lev + 1], 0,
                     0, 3, 0
                 )
-                AMReX.saxpy!(sim.center_B_stage[lev + 1], -0.25 * sub_dt, sim.k_stages[lev + 1][2], 0, 0, 3, 0)
+                AMReX.saxpy!(sim.center_B_stage[lev + 1], -0.25 * sub_dt, sim.k_stages[lev + 1][1], 0, 0, 3, 0)
                 _apply_sim_center_B_bc!(sim, lev, sim.center_B_stage[lev + 1]; time = (t_sub + 0.5 * sub_dt))
                 if boundary_pin_cb !== nothing
                     boundary_pin_cb(sim, sim.center_B_stage[lev + 1], lev, t_sub + 0.5 * sub_dt, :B)
@@ -995,7 +1026,7 @@ function update_B_hybrid!(sim::HybridSimulation, dt::Float64; boundary_pin_cb::F
 
             # Stage 3: B^{n+1} = 1/3 B_n + 2/3 (B2 - sub_dt * curl(E(B2)))
             faraday_stage_rhs!(
-                sim, sim.center_B_stage, 3, h_half, ambi_in_stages;
+                sim, sim.center_B_stage, 1, h_half, ambi_in_stages;
                 boundary_pin_cb = boundary_pin_cb, t_abs = t_sub + 0.5 * sub_dt,
             )
             for lev in 0:(nlev - 1)
@@ -1005,7 +1036,7 @@ function update_B_hybrid!(sim::HybridSimulation, dt::Float64; boundary_pin_cb::F
                     1.0 / 3.0, sim.center_B_start[lev + 1], 0,
                     0, 3, 0
                 )
-                AMReX.saxpy!(sim.center_B[lev + 1], (-2.0 / 3.0) * sub_dt, sim.k_stages[lev + 1][3], 0, 0, 3, 0)
+                AMReX.saxpy!(sim.center_B[lev + 1], (-2.0 / 3.0) * sub_dt, sim.k_stages[lev + 1][1], 0, 0, 3, 0)
                 _apply_sim_center_B_bc!(sim, lev, sim.center_B[lev + 1]; time = (t_sub + sub_dt))
                 if boundary_pin_cb !== nothing
                     boundary_pin_cb(sim, sim.center_B[lev + 1], lev, t_sub + sub_dt, :B)
@@ -1479,13 +1510,15 @@ function update_Pe_hybrid!(sim::HybridSimulation, dt::Float64)
         end
 
         # 4. Ohmic / collisional electron-ion heating H_ei = eta * J^2 + nu_ei * n_e * (T_i - T_e)
-        if cfg.ei_collision_rate > 0.0 || cfg.eta_resistivity > 0.0 || !isempty(cfg.regional_dissipation)
+        if cfg.ei_collision_rate > 0.0 || cfg.eta_resistivity > 0.0 || !isempty(sim.node_eta_map)
             AMReX.copy!(sim.node_rho_temp[lev + 1], mom_mf, 0, 0, 1, Int(AMReX.n_grow(sim.node_rho_temp[lev + 1])))
             average_node_to_center!(sim.node_rho_temp[lev + 1], sim.center_Pe_rho[lev + 1]; is_fake_2d = is_fake_2d)
             node_avg_w = is_fake_2d ? 0.25 : 0.125
+            has_eta_map = !isempty(sim.node_eta_map)
+            eta_scalar = cfg.eta_resistivity
             AMReX.each_fab(cPe_st) do mfi, vbx, arr_pe
                 arr_j = AMReX.array4(nJ, mfi)
-                arr_eta = AMReX.array4(sim.node_eta_map[lev + 1], mfi)
+                arr_eta = has_eta_map ? AMReX.array4(sim.node_eta_map[lev + 1], mfi) : arr_j
                 arr_m = AMReX.array4(mom_mf, mfi)
                 arr_r = AMReX.array4(sim.center_Pe_rho[lev + 1], mfi)
                 rx, ry, rz = AMReX.bounds(vbx)
@@ -1499,7 +1532,7 @@ function update_Pe_hybrid!(sim::HybridSimulation, dt::Float64)
                         jx += arr_j[ni, nj, nk, 1]
                         jy += arr_j[ni, nj, nk, 2]
                         jz += arr_j[ni, nj, nk, 3]
-                        eta_c += arr_eta[ni, nj, nk, 1]
+                        eta_c += has_eta_map ? arr_eta[ni, nj, nk, 1] : eta_scalar
                         if cfg.ei_collision_rate > 0.0
                             p_iso_sum += arr_m[ni, nj, nk, iPxx_] + arr_m[ni, nj, nk, iPyy_] + arr_m[ni, nj, nk, iPzz_]
                         end

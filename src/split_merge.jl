@@ -856,10 +856,10 @@ function regrid_pic!(
         _transfer_level_field!(sim.center_B, old_cB, grid, 3, AMReX.CellConservativeLinear)
         _transfer_level_field!(sim.node_B, old_nB, grid, 3, AMReX.NodeBilinear)
         _transfer_level_field!(sim.node_E, old_nE, grid, 3, AMReX.NodeBilinear)
-        if old_cPe !== nothing
+        if old_cPe !== nothing && !isempty(old_cPe) && !isempty(sim.center_Pe_state)
             _transfer_level_field!(sim.center_Pe_state, old_cPe, grid, 1, AMReX.CellConservativeLinear)
         end
-        if old_cHyp !== nothing
+        if old_cHyp !== nothing && !isempty(old_cHyp) && !isempty(sim.center_hyp_phi)
             _transfer_level_field!(sim.center_hyp_phi, old_cHyp, grid, 1, AMReX.CellConservativeLinear)
         end
 
@@ -868,7 +868,7 @@ function regrid_pic!(
             time = sim.time, disc_bc = sim.disc_bc, wave_bc = sim.wave_bc, b0 = sim.b0,
             ionosphere = _sim_ionosphere(sim), is_hybrid = _sim_is_hybrid(sim),
         )
-        if old_cPe !== nothing
+        if old_cPe !== nothing && !isempty(old_cPe) && !isempty(sim.center_Pe_state)
             for lev in 0:(n_levels(grid) - 1)
                 apply_pe_zero_gradient_bc!(grid, lev, sim.center_Pe_state[lev + 1])
             end
@@ -947,10 +947,10 @@ function load_balance_pic!(
         _copy_existing_level_field!(sim.center_B, old_cB, grid, 3)
         _copy_existing_level_field!(sim.node_B, old_nB, grid, 3)
         _copy_existing_level_field!(sim.node_E, old_nE, grid, 3)
-        if old_cPe !== nothing
+        if old_cPe !== nothing && !isempty(old_cPe) && !isempty(sim.center_Pe_state)
             _copy_existing_level_field!(sim.center_Pe_state, old_cPe, grid, 1)
         end
-        if old_cHyp !== nothing
+        if old_cHyp !== nothing && !isempty(old_cHyp) && !isempty(sim.center_hyp_phi)
             _copy_existing_level_field!(sim.center_hyp_phi, old_cHyp, grid, 1)
         end
 
@@ -959,7 +959,7 @@ function load_balance_pic!(
             time = sim.time, disc_bc = sim.disc_bc, wave_bc = sim.wave_bc, b0 = sim.b0,
             ionosphere = _sim_ionosphere(sim), is_hybrid = _sim_is_hybrid(sim),
         )
-        if old_cPe !== nothing
+        if old_cPe !== nothing && !isempty(old_cPe) && !isempty(sim.center_Pe_state)
             for lev in 0:(nlev - 1)
                 apply_pe_zero_gradient_bc!(grid, lev, sim.center_Pe_state[lev + 1])
             end

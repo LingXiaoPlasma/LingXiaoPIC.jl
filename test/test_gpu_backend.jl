@@ -127,7 +127,7 @@ function _dump_hybrid_state(sim::HybridSimulation)
         "nB" => _dump_mf(sim.node_B[1]),
         "nE" => _dump_mf(sim.node_E[1]),
         "nJ" => _dump_mf(sim.node_J[1]),
-        "cPe" => _dump_mf(sim.center_Pe_state[1]),
+        "cPe" => isempty(sim.center_Pe_state) ? Float64[] : _dump_mf(sim.center_Pe_state[1]),
         "mom" => _dump_mf(sim.node_plasma[end][1]),
         "eb" => calc_B_energy(sim.grid, sim.center_B),
         "ee" => calc_E_energy(sim.grid, sim.node_E),

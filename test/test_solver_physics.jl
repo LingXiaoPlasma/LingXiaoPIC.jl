@@ -99,4 +99,57 @@
         @test calc_B_energy(grid, sim_fz.center_B) == eB0
         @test calc_E_energy(grid, sim_fz.node_E) == eE0
     end
+
+    @testset "Lazy Optional MultiFab Allocation in HybridSimulation" begin
+        grid = PICGrid(GridConfig(n_cells = (8, 4, 1), prob_lo = (0.0, 0.0, 0.0), prob_hi = (2.0, 1.0, 1.0), is_periodic = (true, true, true)))
+        sp1 = SpeciesConfig(name = "p", charge = 1.0, mass = 1.0, ppc = (2, 2, 1), density = 1.0, u_th = (0.05, 0.05, 0.05))
+        sp2 = SpeciesConfig(name = "he", charge = 2.0, mass = 4.0, ppc = (1, 1, 1), density = 0.2, u_th = (0.02, 0.02, 0.02))
+        sim_min = HybridSimulation(grid, [sp1, sp2]; solver_cfg = HybridSolverConfig(use_rk4 = false))
+
+        @test length(sim_min.k_stages) == 1 && length(sim_min.k_stages[1]) == 1
+        @test !isempty(sim_min.center_B_start)
+        @test isempty(sim_min.center_B_star)
+        @test isempty(sim_min.node_E_star)
+        @test isempty(sim_min.center_lap_B)
+        @test isempty(sim_min.node_hyper_E)
+        @test isempty(sim_min.smooth_scratch)
+        @test isempty(sim_min.center_hyp_phi)
+        @test isempty(sim_min.center_div_B)
+        @test isempty(sim_min.node_eta_map)
+        @test isempty(sim_min.node_eta_hyper_map)
+        @test isempty(sim_min.node_ue)
+        @test isempty(sim_min.center_Pe_state)
+        @test isempty(sim_min.center_Pe_Te)
+        @test isempty(sim_min.center_Pe_rho)
+        @test isempty(sim_min.node_plasma_prev[1])
+        @test isempty(sim_min.node_plasma_prev[2])
+        @test !isempty(sim_min.node_plasma_prev[3])
+
+        init_particles_maxwellian!(sim_min.species[1], grid; rng = MersenneTwister(501))
+        init_particles_maxwellian!(sim_min.species[2], grid; rng = MersenneTwister(502))
+        init_hybrid_fields!(sim_min; B_fn = (x, y, z) -> (0.0, 0.0, 1.0))
+        step_hybrid!(sim_min, 0.01)
+        @test isfinite(calc_B_energy(grid, sim_min.center_B))
+        @test LingXiaoPIC._calc_max_divB(sim_min) >= 0.0
+
+        reallocate_fields!(sim_min)
+        @test length(sim_min.k_stages) == 1 && length(sim_min.k_stages[1]) == 1
+        @test isempty(sim_min.center_B_star)
+        @test isempty(sim_min.center_Pe_state)
+        @test !isempty(sim_min.node_plasma_prev[3])
+
+        sim_rk = HybridSimulation(grid, [sp1]; solver_cfg = HybridSolverConfig(use_rk4 = true, use_predictor_corrector = false))
+        @test length(sim_rk.k_stages) == 1 && length(sim_rk.k_stages[1]) == 4
+        @test isempty(sim_rk.center_B_start)
+        @test isempty(sim_rk.center_B_star)
+        @test isempty(sim_rk.node_E_star)
+
+        mktempdir() do tmpdir
+            chk = joinpath(tmpdir, "chk_min")
+            save_checkpoint!(sim_min, chk)
+            sim_re = HybridSimulation(grid, [sp1, sp2]; solver_cfg = HybridSolverConfig(use_rk4 = false))
+            load_checkpoint!(sim_re, chk; restore_hierarchy = false)
+            @test sim_re.step == 1
+        end
+    end
 end

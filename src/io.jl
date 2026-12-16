@@ -504,10 +504,11 @@ function save_checkpoint!(sim::AbstractSimulation, dir::AbstractString)::String
     LingXiaoIO.write_level_mfs!(d, sim.node_E, "node_E")
     LingXiaoIO.write_level_mfs!(d, sim.node_B, "node_B")
     if sim isa HybridSimulation
-        LingXiaoIO.write_level_mfs!(d, sim.center_Pe_state, "center_Pe_state")
+        isempty(sim.center_Pe_state) || LingXiaoIO.write_level_mfs!(d, sim.center_Pe_state, "center_Pe_state")
         for s in 1:(nspec + 1)
-            LingXiaoIO.write_level_mfs!(d, sim.node_plasma_prev[s], "node_plasma_prev_$(s)")
+            isempty(sim.node_plasma_prev[s]) || LingXiaoIO.write_level_mfs!(d, sim.node_plasma_prev[s], "node_plasma_prev_$(s)")
         end
+        isempty(sim.center_hyp_phi) || LingXiaoIO.write_level_mfs!(d, sim.center_hyp_phi, "center_hyp_phi")
     elseif sim isa ImplicitPICSimulation
         LingXiaoIO.write_level_mfs!(d, sim.center_hyp_phi, "center_hyp_phi")
     end
@@ -586,9 +587,22 @@ function load_checkpoint!(
     LingXiaoIO.read_level_mfs!(sim.node_E, d, "node_E")
     LingXiaoIO.read_level_mfs!(sim.node_B, d, "node_B")
     if sim isa HybridSimulation
-        LingXiaoIO.read_level_mfs!(sim.center_Pe_state, d, "center_Pe_state")
+        if !isempty(sim.center_Pe_state) && AMReX.vismf_exist(joinpath(d, "Level_0", "center_Pe_state"))
+            LingXiaoIO.read_level_mfs!(sim.center_Pe_state, d, "center_Pe_state")
+        end
         for s in 1:(nspec + 1)
-            LingXiaoIO.read_level_mfs!(sim.node_plasma_prev[s], d, "node_plasma_prev_$(s)")
+            if !isempty(sim.node_plasma_prev[s]) && AMReX.vismf_exist(joinpath(d, "Level_0", "node_plasma_prev_$(s)"))
+                LingXiaoIO.read_level_mfs!(sim.node_plasma_prev[s], d, "node_plasma_prev_$(s)")
+            end
+        end
+        if !isempty(sim.center_hyp_phi)
+            for lev in 0:(nlev - 1)
+                phi_path = joinpath(d, "Level_$(lev)", "center_hyp_phi")
+                if AMReX.vismf_exist(phi_path)
+                    AMReX.vismf_read!(sim.center_hyp_phi[lev + 1], phi_path)
+                    AMReX.fill_boundary!(sim.center_hyp_phi[lev + 1], geometry(sim.grid, lev))
+                end
+            end
         end
     elseif sim isa ImplicitPICSimulation
         for lev in 0:(nlev - 1)
@@ -608,9 +622,9 @@ function load_checkpoint!(
         _apply_sim_node_B_bc!(sim, lev, sim.node_B[lev + 1]; time = sim.time)
         _apply_sim_node_E_bc!(sim, lev, sim.node_E[lev + 1]; time = sim.time)
         if sim isa HybridSimulation
-            apply_pe_zero_gradient_bc!(sim.grid, lev, sim.center_Pe_state[lev + 1])
+            isempty(sim.center_Pe_state) || apply_pe_zero_gradient_bc!(sim.grid, lev, sim.center_Pe_state[lev + 1])
             for s in 1:(nspec + 1)
-                AMReX.fill_boundary!(sim.node_plasma_prev[s][lev + 1], geometry(sim.grid, lev))
+                isempty(sim.node_plasma_prev[s]) || AMReX.fill_boundary!(sim.node_plasma_prev[s][lev + 1], geometry(sim.grid, lev))
             end
         end
     end
@@ -658,8 +672,9 @@ LogWriter(filepath::AbstractString; schedule::EventSchedule = EventSchedule(; dn
 function _calc_max_divB(sim::HybridSimulation)::Float64
     grid = sim.grid
     max_val = 0.0
+    has_divb = !isempty(sim.center_div_B)
     for lev in 0:(n_levels(grid) - 1)
-        cDivB = sim.center_div_B[lev + 1]
+        cDivB = has_divb ? sim.center_div_B[lev + 1] : allocate_cell_mf(grid, lev, 1, 0)
         div_center_to_center!(sim.center_B[lev + 1], cDivB, inv_cell_size(grid, lev); is_fake_2d = grid.is_fake_2d)
         max_val = max(max_val, Float64(AMReX.norm0(cDivB, Int32(0), Int32(0))))
     end

@@ -124,24 +124,29 @@ function LP._gpu_populate_regional_dissipation!(
         node_eta_map, node_eta_hyper_map, grid::LP.PICGrid, regional_dissipation,
     )::Nothing
     isempty(regional_dissipation) && return nothing
+    has_eta = !isempty(node_eta_map)
+    has_etah = !isempty(node_eta_hyper_map)
+    (has_eta || has_etah) || return nothing
     _with_ext_stream(; sync_on_exit = true) do
         for lev in 0:(LP.n_levels(grid) - 1)
             plo = LP.prob_lo(grid, lev)
             dx = LP.cell_size(grid, lev)
-            eta_mf = node_eta_map[lev + 1]
-            etah_mf = node_eta_hyper_map[lev + 1]
-            p_eta = AMReX.pinned_multifab(eta_mf)
-            p_etah = AMReX.pinned_multifab(etah_mf)
-            AMReX.copy_mf_to_host!(p_eta, eta_mf; nghost = -1, sync = false)
-            AMReX.copy_mf_to_host!(p_etah, etah_mf; nghost = -1, sync = true)
+            eta_mf = has_eta ? node_eta_map[lev + 1] : nothing
+            etah_mf = has_etah ? node_eta_hyper_map[lev + 1] : nothing
+            p_eta = eta_mf === nothing ? nothing : AMReX.pinned_multifab(eta_mf)
+            p_etah = etah_mf === nothing ? nothing : AMReX.pinned_multifab(etah_mf)
+            p_eta !== nothing && AMReX.copy_mf_to_host!(p_eta, eta_mf; nghost = -1, sync = false)
+            p_etah !== nothing && AMReX.copy_mf_to_host!(p_etah, etah_mf; nghost = -1, sync = false)
+            AMReX.sync_julia_stream!()
             for rd in regional_dissipation
                 LP._add_regional_dissipation_mf!(
                     p_eta, p_etah, plo, dx, grid.is_fake_2d,
                     rd.shape, rd.eta, rd.eta_hyper,
                 )
             end
-            AMReX.copy_mf_to_device!(eta_mf, p_eta; nghost = -1, sync = false)
-            AMReX.copy_mf_to_device!(etah_mf, p_etah; nghost = -1, sync = true)
+            p_eta !== nothing && AMReX.copy_mf_to_device!(eta_mf, p_eta; nghost = -1, sync = false)
+            p_etah !== nothing && AMReX.copy_mf_to_device!(etah_mf, p_etah; nghost = -1, sync = false)
+            AMReX.sync_julia_stream!()
         end
     end
     return nothing
@@ -204,6 +209,7 @@ end
 end
 
 function LP._gpu_init_electron_pressure!(sim::LP.HybridSimulation)::Nothing
+    isempty(sim.center_Pe_state) && return nothing
     grid = sim.grid
     cfg = sim.solver_cfg
     nlev = LP.n_levels(grid)
@@ -524,6 +530,7 @@ function LP._gpu_assemble_ohm_E!(
         k_min_off = is_fake_2d ? 0 : -1
         inv_nt = is_fake_2d ? 0.5 : 0.25
 
+        has_regional_eta = !isempty(sim.node_eta_map)
         d_E = _get_desc(E_out)
         d_J = _get_desc(nJ)
         d_B = _get_desc(nB)
@@ -544,7 +551,7 @@ function LP._gpu_assemble_ohm_E!(
             _FT.(inv_dx), upwind_dirs, k_min_off, _FT(inv_nt), mx, my, mz, d_E.n_fabs,
         )
 
-        has_regional_eta_h = has_regional_eta && any(rd -> rd.eta_hyper > 0.0, cfg.regional_dissipation)
+        has_regional_eta_h = !isempty(sim.node_eta_hyper_map)
         if cfg.eta_hyper > 0.0 || has_regional_eta_h
             lap_B = sim.center_lap_B[lev + 1]
             hyp_E = sim.node_hyper_E[lev + 1]
@@ -761,6 +768,7 @@ end
 
 @kernel function _pe_ohmic_ei_heating_kernel!(
         d_pe, d_j, d_eta, d_m, d_r,
+        @Const(has_eta_map::Bool), @Const(eta_scalar::FT),
         @Const(ei_rate::FT), @Const(gamma_m1_dt::FT),
         @Const(rho_min::FT), @Const(pe_min::FT),
         @Const(is_fake_2d::Bool), @Const(node_avg_w::FT),
@@ -787,7 +795,7 @@ end
                 for dk in 0:kmax, dj in 0:1, di in 0:1
                     ni = i + di; nj = j + dj; nk = is_fake_2d ? 0 : (k + dk)
                     jx += arr_j[ni, nj, nk, 1]; jy += arr_j[ni, nj, nk, 2]; jz += arr_j[ni, nj, nk, 3]
-                    eta_c += arr_eta[ni, nj, nk, 1]
+                    eta_c += has_eta_map ? arr_eta[ni, nj, nk, 1] : eta_scalar
                     if ei_rate > z0
                         p_iso_sum += arr_m[ni, nj, nk, LP.iPxx_] + arr_m[ni, nj, nk, LP.iPyy_] + arr_m[ni, nj, nk, LP.iPzz_]
                     end
@@ -895,15 +903,17 @@ function LP._gpu_update_Pe_hybrid!(sim::LP.HybridSimulation, dt::Float64)::Nothi
                 end
             end
 
-            if cfg.ei_collision_rate > 0.0 || cfg.eta_resistivity > 0.0 || !isempty(cfg.regional_dissipation)
+            if cfg.ei_collision_rate > 0.0 || cfg.eta_resistivity > 0.0 || !isempty(sim.node_eta_map)
                 AMReX.copy!(sim.node_rho_temp[lev + 1], mom_mf, 0, 0, 1, Int(AMReX.n_grow(sim.node_rho_temp[lev + 1])))
                 LP.average_node_to_center!(sim.node_rho_temp[lev + 1], sim.center_Pe_rho[lev + 1]; is_fake_2d = is_fake_2d)
                 node_avg_w = is_fake_2d ? 0.25 : 0.125
-                d_eta = _get_desc(sim.node_eta_map[lev + 1])
+                has_eta_map = !isempty(sim.node_eta_map)
+                d_eta = has_eta_map ? _get_desc(sim.node_eta_map[lev + 1]) : d_j
                 d_r = _get_desc(sim.center_Pe_rho[lev + 1])
                 _launch_3d!(
                     _pe_ohmic_ei_heating_kernel!, backend, mx, my, mz, d_pe.n_fabs,
                     d_pe, d_j, d_eta, d_m, d_r,
+                    has_eta_map, _FT(cfg.eta_resistivity),
                     _FT(cfg.ei_collision_rate), _FT(gamma_m1 * dt), _FT(rho_min), _FT(pe_min), is_fake_2d, _FT(node_avg_w),
                     mx, my, mz, d_pe.n_fabs,
                 )
