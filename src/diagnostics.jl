@@ -934,3 +934,28 @@ function compute_dispersion_wk(
     end
     return (k = k_vec, omega = omega_vec, power = power)
 end
+
+# ---------------------------------------------------------------------------
+# 4. Process Heap / Memory Reclamation
+# ---------------------------------------------------------------------------
+
+"""
+    reclaim_memory!(; gc::Bool = true) -> Bool
+
+Force a full garbage collection (when `gc = true`) and, on Linux with glibc, call
+`malloc_trim(0)` to return unused C/LLVM/JIT heap pages to the operating system.
+Recommended once after step 1 (post-JIT warmup) on memory-constrained MPI runs.
+Returns `true` if glibc reported releasing memory, `false` otherwise (and on
+non-Linux platforms).
+"""
+function reclaim_memory!(; gc::Bool = true)::Bool
+    gc && GC.gc(true)
+    @static if Sys.islinux()
+        try
+            return ccall(:malloc_trim, Cint, (Csize_t,), 0) != 0
+        catch
+            return false
+        end
+    end
+    return false
+end

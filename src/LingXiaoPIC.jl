@@ -208,6 +208,7 @@ export build_vector_field_interpolant, field_jacobian, grad_field_magnitude, int
 export compute_vdf_1d, compute_vdf_2d, compute_vdf_par_perp
 export VirtualSatelliteRecord, VirtualSatelliteTracker, sample_virtual_satellite!
 export compute_power_spectrum_1d, compute_dispersion_wk
+export reclaim_memory!
 
 @setup_workload begin
     @compile_workload begin

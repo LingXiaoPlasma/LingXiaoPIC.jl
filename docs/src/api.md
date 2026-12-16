@@ -316,5 +316,6 @@ interpolate_along_line!
 get_timer
 reset_timer!
 print_timer
+reclaim_memory!
 ```
 

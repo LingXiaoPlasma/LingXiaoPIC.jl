@@ -300,10 +300,12 @@ end
                 init_particles_maxwellian!(sim.species[1], grid; rng = MersenneTwister(1))
                 init_hybrid_fields!(sim; B_fn = (x, y, z) -> (0.0, 0.0, 1.0))
                 step_hybrid!(sim, 0.01)
+                @assert reclaim_memory!() isa Bool
                 AMReX.amrex_finalize()
             """
             cmd = `$(Base.julia_cmd()) --project=$(Base.active_project()) --startup-file=no -e $script`
             @test success(run(cmd))
+            @test @inferred(reclaim_memory!(; gc = false)) isa Bool
         end
     end
 end

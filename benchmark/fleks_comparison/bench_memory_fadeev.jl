@@ -16,6 +16,7 @@ function parse_args(args)
     solver = "hybrid"
     nsteps = -1
     sample_every = 50
+    do_reclaim = false
     for a in args
         if startswith(a, "--solver=")
             solver = lowercase(split(a, "=")[2])
@@ -23,6 +24,8 @@ function parse_args(args)
             nsteps = parse(Int, split(a, "=")[2])
         elseif startswith(a, "--sample_every=")
             sample_every = parse(Int, split(a, "=")[2])
+        elseif a == "--reclaim"
+            do_reclaim = true
         else
             error("Unknown argument: $a")
         end
@@ -31,7 +34,7 @@ function parse_args(args)
     if nsteps < 0
         nsteps = solver == "hybrid" ? 600 : 200
     end
-    return solver, nsteps, sample_every
+    return solver, nsteps, sample_every, do_reclaim
 end
 
 function read_proc_status_mib()
@@ -223,10 +226,16 @@ function build_fullpic_sim(rank::Int)
     return sim
 end
 
-function main()
-    solver, nsteps, sample_every = parse_args(ARGS)
-    dt = solver == "hybrid" ? 0.02 : 0.005
-
+function run_benchmark(
+        build_fn::BF,
+        step_fn::SF,
+        solver::String,
+        step_key::String,
+        dt::Float64,
+        nsteps::Int,
+        sample_every::Int,
+        do_reclaim::Bool,
+    ) where {BF, SF}
     AMReX.amrex_init(false)
     try
         rank = Int(AMReX.parallel_myproc())
@@ -238,17 +247,16 @@ function main()
         snap_baseline = reduce_proc_snapshot()
 
         # 2. Build simulation & apply IC
-        sim = solver == "hybrid" ? build_hybrid_sim(rank) : build_fullpic_sim(rank)
+        sim = build_fn(rank)
         AMReX.parallel_barrier()
         snap_post_init = reduce_proc_snapshot()
         GC.gc()
         gc_live_init = reduce_mem_stats(Float64(Base.gc_live_bytes()) / 1024.0^2)
 
-        # 3. Step 1 (JIT-compiles all step kernels)
-        if solver == "hybrid"
-            step_hybrid!(sim, dt)
-        else
-            step_implicit_pic!(sim, dt)
+        # 3. Step 1 (JIT-compiles only the active solver's step kernels)
+        step_fn(sim, dt)
+        if do_reclaim
+            reclaim_memory!()
         end
         AMReX.parallel_barrier()
         snap_post_step1 = reduce_proc_snapshot()
@@ -289,11 +297,7 @@ function main()
         loop_peak_rss_sum = snap_post_step1.vmrss.sum
 
         for step in 2:nsteps
-            if solver == "hybrid"
-                step_hybrid!(sim, dt)
-            else
-                step_implicit_pic!(sim, dt)
-            end
+            step_fn(sim, dt)
             if (sample_every > 0 && step % sample_every == 0) || step == nsteps
                 snap = reduce_proc_snapshot()
                 loop_peak_rss_max = max(loop_peak_rss_max, snap.vmrss.max)
@@ -319,7 +323,11 @@ function main()
 
         # 5. End checkpoints (pre-GC and post-GC)
         snap_end_pre_gc = reduce_proc_snapshot()
-        GC.gc()
+        if do_reclaim
+            reclaim_memory!()
+        else
+            GC.gc()
+        end
         AMReX.parallel_barrier()
         snap_end_post_gc = reduce_proc_snapshot()
         gc_live_end = reduce_mem_stats(Float64(Base.gc_live_bytes()) / 1024.0^2)
@@ -332,7 +340,6 @@ function main()
         gc_alloc_mib = reduce_mem_stats(Float64(gdiff.allocd) / 1024.0^2)
 
         tdict = TimerOutputs.todict(sim.timer)
-        step_key = solver == "hybrid" ? "step_hybrid!" : "step_implicit_pic!"
         inner = get(tdict, "inner_timers", Dict{String, Any}())
         step_node = get(inner, step_key, Dict{String, Any}())
         step_alloc_bytes = Float64(get(step_node, "total_allocated_bytes", 0))
@@ -376,4 +383,10 @@ function main()
     return nothing
 end
 
-main()
+let (solver, nsteps, sample_every, do_reclaim) = parse_args(ARGS)
+    if solver == "hybrid"
+        run_benchmark(build_hybrid_sim, step_hybrid!, solver, "step_hybrid!", 0.02, nsteps, sample_every, do_reclaim)
+    else
+        run_benchmark(build_fullpic_sim, step_implicit_pic!, solver, "step_implicit_pic!", 0.005, nsteps, sample_every, do_reclaim)
+    end
+end

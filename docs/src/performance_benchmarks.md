@@ -156,13 +156,36 @@ Key memory takeaways:
 - **Per-rank Julia/LLVM baseline (`~1.20–1.23 GiB` → `~1.01–1.11 GiB` steady state):** Duplicated per MPI rank (`1x1 → 2x1` doubles aggregate RSS from `1.27 GiB` to `2.56 GiB`), but **shared across Julia threads** (`2x1 → 2x2` adds zero extra runtime memory).
 - **Zero GC overhead in steady state:** `0` GC cycles and `0.0 ms` GC pause across all 12 `LingXiaoPIC.jl` runs; Hybrid RSS growth (`+4.5–9.6 MiB` after step 300) comes from AMReX C++ `ParticleTile` vector capacity growth in magnetic-island boxes during nonlinear reconnection while `gc_live` decreases (`49.06 → 46.09 MiB`).
 
+## Memory Optimization & HPC Launch Recommendations
+
+Dependency slimming (`BorisPushersCore`, `[weakdeps]` extensions for `FastInterpolations`, `Unitful`, `Exosphere`, and `IonosphereElectrodynamics`) and lazy optional `MultiFab` allocation cut `LingXiaoPIC.jl`'s per-rank `VmHWM` on 2D Fadeev reconnection by **41–50%** (`1,273–1,290 MiB` → **`640–758 MiB`**, and **`440.3 MiB/rank` `PSS`** on 2-rank MPI) with `0 B` steady-state Hybrid allocations:
+
+| Solver & Config | Pre-Opt `VmHWM` / Rank | Post-Opt Default `VmHWM` / Rank | Post-Opt + HPC Flags + `reclaim_memory!()` |
+|---|---:|---:|---:|
+| Hybrid-PIC (`1x1`) | `1,273.4 MiB` | `721.5 MiB` (`-43.3%`, `13.48 ms/step`) | **`680.8 MiB`** (`-46.5%`, `13.26 ms/step`) |
+| Hybrid-PIC (`2x1`) | `1,290.3 MiB` | `732.1 MiB` (`-43.3%`, `7.35 ms/step`) | **`679.5 MiB`** (`-47.3%`, `7.05 ms/step`; `PSS` `440.3 MiB/rank`) |
+| Full-PIC (`1x1`) | `1,278.0 MiB` | `757.5 MiB` (`-40.7%`, `66.83 ms/step`) | **`668.4 MiB`** (`-47.7%`, `72.68 ms/step`) |
+| Full-PIC (`2x1`) | `1,275.1 MiB` | `715.8 MiB` (`-43.9%`, `36.35 ms/step`) | **`639.8 MiB`** (`-49.8%`, `38.13 ms/step`) |
+
+Recommended launch configuration for memory-constrained HPC MPI jobs (CPU):
+
+```bash
+OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 MALLOC_ARENA_MAX=2 \
+  mpiexec -n <ranks> env -u LD_LIBRARY_PATH \
+  julia --heap-size-hint=128M --gcthreads=1,0 --project=... script.jl
+```
+
+- Set `OMP_NUM_THREADS=1` unless using AMReX C++ OpenMP kernels; leaving it unset on multi-core nodes causes AMReX/libomp to spawn per-core threads per MPI rank (~`+175 MiB`/rank on 20-core nodes).
+- Use `reclaim_memory!()` (opt-in helper calling `GC.gc(true)` + glibc `malloc_trim(0)` on Linux) once after step 1 (post-JIT warmup) to return `~24–87 MiB`/rank of temporary compiler/glibc heap pages.
+- For Hybrid-PIC, `--heap-size-hint=128M --gcthreads=1,0` and `MALLOC_ARENA_MAX=2` have zero speed penalty; for Full-PIC Krylov runs, omit those flags if prioritizing peak throughput (`~4–6%` faster) over the extra `~80–90 MiB`/rank RSS savings.
+
 ## Actionable Optimization Targets & Future Benchmarks
 
 1. **Hybrid Moment Deposition (`sum_all_species_moments!`):** Currently `2.98 s` vs. FLEKS `2.74 s` at `1x1` (`1.69 s` vs. `1.39 s` at `2x1`) and `38.6–39.6%` of Hybrid wall time. Profile particle-to-node CIC deposition loop layout and boundary reduction (`sum_boundary!`) for SIMD and cache locality.
 2. **Full-PIC Implicit Particle Mover (`push_particles_implicit_pc!`):** Currently `4.59 s` vs. FLEKS `3.80 s` at `1x1` (`2.31 s` vs. `1.98 s` at `2x1`) and `33.2%` of Full-PIC wall time. Compare inner Boris + Esirkepov current deposition kernels against FLEKS `ParticlesMover.cpp`.
 3. **Hybrid Field Advance Threading & Rectangular `max_grid_size`:** `update_B_hybrid!` (`25.3–29.1%` of Hybrid wall time) is single-threaded at `2x2` (`1.106 s` at `2x1` vs. `1.179 s` at `2x2`). Parallelizing larger-box `assemble_ohm_E!` / Faraday stages and extending [`GridConfig`](@ref) `max_grid_size` to accept `NTuple{3, Int}` (matching `AMReX.AmrCore`) will improve multi-thread scaling on 2D/3D grids.
 4. **Eliminate `Threads.@threads` Task-Spawn Allocations (`2x2`):** At `2x2`, `Threads.@threads :static` allocates `~9.2 KiB/step` (Hybrid) and `~29.8 KiB/step` (Full-PIC). Replacing or hoisting closure captures (or using `Polyester.jl` / persistent worker tasks where safe) can restore strict `0 B` multi-threaded steady-state allocations.
-5. **Runtime Memory Footprint & Deployment Guidance:** Prefer fewer MPI ranks with multiple Julia threads (`-t N`) per node on memory-constrained systems to share the `~1.0–1.2 GiB` Julia/LLVM floor; investigate lazy/optional loading of heavy dependencies (`OrdinaryDiffEqCore`, etc.) and custom sysimages (`PackageCompiler.jl`) for production clusters.
+5. **Remaining Memory Follow-Ups (Sibling Packages & AOT):** `BorisPushersCore`, `[weakdeps]` extensions, lazy `HybridSimulation` `MultiFab`s, and `reclaim_memory!()` are complete; remaining gains live in sibling packages (`TimerOutputs`/`PrettyTables` optionalization in `LingXiaoBase.jl`, guarding `LazyArtifacts`/`Pkg` on custom `AMReX.jl` shims and migrating remaining `CxxWrap` constructors to pure C-ABI) and custom `PackageCompiler.jl` sysimages / Julia `--trim`.
 6. **Future Benchmark Matrix:** Expand `benchmark/fleks_comparison/` to larger single-level 2D grids (`128×64`, `256×128`), true 3D periodic/outflow benchmarks, 2-level AMR with dynamic particle splitting/merging, and CUDA GPU comparisons against `FLEKS-GPU`.
 
 ## Reproducing the Benchmarks

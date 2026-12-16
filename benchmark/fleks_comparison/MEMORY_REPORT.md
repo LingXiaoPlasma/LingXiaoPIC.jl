@@ -107,3 +107,51 @@ All runs used the OpenMP-enabled `FLEKS.exe` (`OMP_NUM_THREADS={1,2}`) and CPU `
 - Memory benchmark driver: [bench_memory_fadeev.jl](file:///home/hyzhou/simulation/LingXiaoPlasma/LingXiaoPIC.jl/benchmark/fleks_comparison/bench_memory_fadeev.jl)
 - Memory campaign runner: [run_memory_campaign.py](file:///home/hyzhou/simulation/LingXiaoPlasma/LingXiaoPIC.jl/benchmark/fleks_comparison/run_memory_campaign.py)
 - Results CSVs: [memory_summary.csv](file:///home/hyzhou/simulation/LingXiaoPlasma/LingXiaoPIC.jl/benchmark/fleks_comparison/results/memory_summary.csv), [memory_raw.csv](file:///home/hyzhou/simulation/LingXiaoPlasma/LingXiaoPIC.jl/benchmark/fleks_comparison/results/memory_raw.csv), [memory_timeseries.csv](file:///home/hyzhou/simulation/LingXiaoPlasma/LingXiaoPIC.jl/benchmark/fleks_comparison/results/memory_timeseries.csv), [fleks_arena_memory.csv](file:///home/hyzhou/simulation/LingXiaoPlasma/LingXiaoPIC.jl/benchmark/fleks_comparison/results/fleks_arena_memory.csv)
+
+---
+
+## 8. Post-Optimization Memory & Timing Measurements (`perf/memory-reduction`)
+
+Following [Issue #7](https://github.com/LingXiaoPlasma/LingXiaoPIC.jl/issues/7), the optimizations below were implemented on branch `perf/memory-reduction`:
+
+1. **Zero-dependency `BorisPushersCore`**: Replaced `BorisPushers` (which transitively pulled in `KernelAbstractions`, `Adapt`, `Atomix`, `LLVM.jl`, `SciMLBase`, `OrdinaryDiffEqCore`, and activated `LingXiaoPICKAExt` on CPU-only runs).
+2. **Optional `[weakdeps]` extensions**: Moved `FastInterpolations`, `Unitful`, `Exosphere`, and `IonosphereElectrodynamics` to package extensions.
+3. **Lazy `MultiFab` allocation in `HybridSimulation`**: Disabled optional buffers (`center_lap_B`, `node_hyper_E`, `node_eta_map`, `node_eta_hyper_map`, `center_hyp_phi`, `center_div_B`, fluid `Pe` buffers, `smooth_scratch`, `center_B_star`, `node_E_star`, `center_B_start`, and per-species `node_plasma_prev`) remain empty, and SSPRK3 reuses a single `k_stages` slot per level instead of 4.
+4. **Opt-in `reclaim_memory!()` + single-solver benchmark dispatch**: Exported `reclaim_memory!(; gc = true)` (`GC.gc(true)` + Linux glibc `malloc_trim(0)`) and refactored `bench_memory_fadeev.jl` so each invocation JIT-compiles only the selected solver (`--reclaim`).
+
+### 8.1 Core Loading Footprint (`/proc/self/smaps_rollup`, CPU, `NormalizedUnits`, No Optional Weakdeps)
+
+| Lifecycle Stage | RSS (MiB) | `VmHWM` (MiB) | `PSS` (MiB) | `Private_Dirty` (MiB) |
+|---|---:|---:|---:|---:|
+| Bare `julia` | `210.7` | `210.7` | `208.6` | `101.3` |
+| `+ using AMReX` | `415.4` | `415.1` | `413.1` | `209.7` |
+| `+ using LingXiaoPIC` | `503.6` (`+88.2`) | `503.3` | `501.0` | `264.3` |
+| `+ amrex_init(false)` (`OMP_NUM_THREADS=1`) | `525.7` | `525.1` | `523.0` | `281.7` |
+| `+ HybridSimulation` + Fadeev grid (`10×10` PPC) | `580.4` | `580.0` | `577.8` | `330.7` |
+| `+ step_hybrid!` JIT | `580.7` | `580.1` | `578.0` | `330.7` |
+| `+ reclaim_memory!()` | `557.1` | `580.1` | `554.4` | `307.1` |
+
+Compared to the pre-optimization `+ using LingXiaoPIC` baseline (`639.4 MiB` RSS, `+225 MiB` over `AMReX`), package loading overhead dropped by **`-135.8 MiB` (`-60.8%`)**.
+
+### 8.2 Fadeev Benchmark Before vs. After (CPU, `OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1`)
+
+All runs below load `Unitful` + `TimerOutputs` via `bench_memory_fadeev.jl` (Hybrid 600 steps, Full-PIC 200 steps). "Opt + Reclaim" uses `--heap-size-hint=128M --gcthreads=1,0`, `MALLOC_ARENA_MAX=2`, and `--reclaim`.
+
+| Solver | Config | Mode | Baseline RSS / Rank (MiB) | `VmHWM` / Rank (MiB) | `VmHWM` Sum (MiB) | End Post-GC RSS (MiB) | Steady Step Time (ms/step) | Steady Allocs / GC (ms) |
+|---|---|---|---:|---:|---:|---:|---:|---:|
+| **Hybrid-PIC** | `1x1` | Pre-opt (`cb87bbf`) | `1,234.6` | `1,273.4` | `1,273.4` | `1,031.7` | `—` *(12.89 in `REPORT.md`)* | `0 B` / `0.0` |
+| | `1x1` | Post-opt (default flags) | `662.0` | `721.5` (`-43.3%`) | `721.5` | `656.0` | `13.48` | `0 B` / `0.0` |
+| | `1x1` | Post-opt + Opt Flags + Reclaim | `604.5` | **`680.8` (`-46.5%`)** | **`680.8`** | **`599.4`** | **`13.26`** | `0 B` / `0.0` |
+| | `2x1` | Pre-opt (`cb87bbf`) | `1,230.8` | `1,290.3` | `2,557.0` | `1,031.4` | `—` | `0 B` / `0.0` |
+| | `2x1` | Post-opt (default flags) | `669.3` | `732.1` (`-43.3%`) | `1,452.4` | `643.0` | `7.35` | `0 B` / `0.0` |
+| | `2x1` | Post-opt + Opt Flags + Reclaim | `606.3` | **`679.5` (`-47.3%`)** | **`1,350.0`** | **`589.8`** | **`7.05`** | `0 B` / `0.0` |
+| **Full-PIC** | `1x1` | Pre-opt (`cb87bbf`) | `1,234.4` | `1,278.0` | `1,278.0` | `1,083.9` | `—` | `~1 B/step` / `0.0` |
+| | `1x1` | Post-opt (default flags) | `699.6` | `757.5` (`-40.7%`) | `757.5` | `735.0` | **`66.83`** *(repeats `67.5–68.4`)* | `~1 B/step` / `0.0` |
+| | `1x1` | Post-opt + Opt Flags + Reclaim | `620.4` | **`668.4` (`-47.7%`)** | **`668.4`** | **`643.0`** | `72.68` *(repeats `70.8–73.6`)* | `~1 B/step` / `0.0` |
+| | `2x1` | Pre-opt (`cb87bbf`) | `1,227.9` | `1,275.1` | `2,532.3` | `1,050.8` | `—` | `~1 B/step` / `0.0` |
+| | `2x1` | Post-opt (default flags) | `700.3` | `715.8` (`-43.9%`) | `1,429.9` | `694.4` | `36.35` | `~1 B/step` / `0.0` |
+| | `2x1` | Post-opt + Opt Flags + Reclaim | `628.4` | **`639.8` (`-49.8%`)** | **`1,277.9`** | **`619.5`** | `38.13` | `~1 B/step` / `0.0` |
+
+In a dedicated 2-rank MPI `HybridSimulation` (`10×10` PPC) `smaps_rollup` check with Opt Flags + `reclaim_memory!()`, per-rank `RSS` was **`570.3 MiB`**, `Shared_Clean` **`256.2–256.3 MiB`** (shared across ranks on the same node), `Private_Dirty` **`312.3–312.4 MiB`**, and true proportional resident memory (`PSS`) **`440.3 MiB/rank`** (`~325 MiB/rank` amortized on a 20-rank node).
+
+> **Trade-off Note:** For Full-PIC GMRES runs, `--heap-size-hint=128M` / `MALLOC_ARENA_MAX=2` saves an extra `~80–90 MiB/rank` RSS at a small `~4–6%` Krylov/malloc runtime cost (`~36.4 → 38.1 ms/step` at `2x1`), whereas Hybrid-PIC runs at equal or slightly faster speed (`7.35 → 7.05 ms/step` at `2x1`) with those flags enabled.
