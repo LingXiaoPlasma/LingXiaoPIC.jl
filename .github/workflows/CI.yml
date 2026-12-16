@@ -21,10 +21,10 @@ on:
       - 'examples/**'
 jobs:
   ci:
-    uses: henry2004y/LingXiaoDotGithub/.github/workflows/ci-julia.yml@main
+    uses: LingXiaoPlasma/.github/.github/workflows/ci-julia.yml@main
     with:
       julia-versions: '["1"]'
       os-list: '["ubuntu-latest"]'
-      registry-url: 'https://github.com/henry2004y/LingXiaoRegistry.git'
+      registry-url: 'https://github.com/LingXiaoPlasma/LingXiaoRegistry.git'
       codecov: true
       julia-num-threads: '2'
