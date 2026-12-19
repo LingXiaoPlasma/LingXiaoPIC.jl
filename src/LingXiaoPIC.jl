@@ -38,8 +38,6 @@ import AMReX: allocate_cell_imf, allocate_cell_mf, allocate_node_imf, allocate_n
 using BorisPushersCore: update_velocity_boris, update_velocity_vay, update_velocity_higuera_cary
 using StaticArrays
 using LinearAlgebra
-using LinearOperators
-using Krylov
 using LingXiaoBase: AbstractAMReXGrid, AbstractGeoShape, AbstractPlasmaUnits, AbstractTimedObject,
     AbstractUnitSystem, Bit, BoxShape, ComplementShape, CustomSDFShape, CylinderShape,
     DifferenceShape, EllipsoidShape, IntersectionShape, LingXiaoBase, NormalizedUnits,

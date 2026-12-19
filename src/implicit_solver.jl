@@ -52,7 +52,36 @@ mutable struct CCImplicitWorkspace{V <: AbstractVector{Float64}, M <: AbstractMa
     x_pert::V
     res_pert::V
     res0::V
-    jfnk_ws::Union{Nothing, Krylov.FgmresWorkspace{Float64, Float64, V}}
+    jfnk_ws::Any
+end
+
+function _krylov_ext_missing(fn::AbstractString)
+    throw(
+        ArgumentError(
+            "`LingXiaoPIC.$fn` requires `Krylov` (`using Krylov`) to load `LingXiaoPICKrylovExt`.",
+        ),
+    )
+end
+
+function _krylov_maxwell_solve!(args...)
+    if Base.get_extension(@__MODULE__, :LingXiaoPICKrylovExt) === nothing
+        _krylov_ext_missing("ImplicitPICSimulation")
+    end
+    throw(MethodError(_krylov_maxwell_solve!, args))
+end
+
+function _krylov_divE_solve!(args...)
+    if Base.get_extension(@__MODULE__, :LingXiaoPICKrylovExt) === nothing
+        _krylov_ext_missing("ImplicitPICSimulation")
+    end
+    throw(MethodError(_krylov_divE_solve!, args))
+end
+
+function _krylov_fgmres_solve!(args...)
+    if Base.get_extension(@__MODULE__, :LingXiaoPICKrylovExt) === nothing
+        _krylov_ext_missing("ImplicitPICSimulation")
+    end
+    throw(MethodError(_krylov_fgmres_solve!, args))
 end
 
 function CCImplicitWorkspace(ndof::Int, m_aa::Int)
@@ -148,10 +177,10 @@ mutable struct ImplicitPICSimulation <: AbstractTimedObject
     const has_particles_lev::Vector{Bool}
     const lev_has_p_ref::Base.RefValue{Bool}
     const chi_floor_ref::Base.RefValue{Float64}
-    gmres_ws::Union{Nothing, Krylov.GmresWorkspace{Float64, Float64, MPIDistVector}}
-    bicgstab_ws::Union{Nothing, Krylov.BicgstabWorkspace{Float64, Float64, MPIDistVector}}
-    divE_gmres_ws::Union{Nothing, Krylov.GmresWorkspace{Float64, Float64, MPIDistVector}}
-    divE_minres_ws::Union{Nothing, Krylov.MinresWorkspace{Float64, Float64, MPIDistVector}}
+    gmres_ws::Any
+    bicgstab_ws::Any
+    divE_gmres_ws::Any
+    divE_minres_ws::Any
     cc_ws::Union{Nothing, CCImplicitWorkspace{Vector{Float64}, Matrix{Float64}}}
 
     # Diagnostics from most recent linear / nonlinear solve
@@ -2263,34 +2292,13 @@ function solve_implicit_E!(
     b_dist = MPIDistVector(b_vec)
     x0_dist = MPIDistVector(x0_vec)
 
-    if cfg.krylov_type == SOLVER_BICGSTAB
-        ws = sim.bicgstab_ws
-        if ws === nothing || length(ws.x) != ndof
-            ws = Krylov.BicgstabWorkspace(ndof, ndof, MPIDistVector)
-            sim.bicgstab_ws = ws
-        end
-        Krylov.bicgstab!(
-            ws, A_op, b_dist, x0_dist;
-            M = P_op, ldiv = false, atol = cfg.tol, rtol = cfg.tol, itmax = cfg.max_iter
-        )
-        sol = ws.x
-        stats = ws.stats
-    else
-        ws = sim.gmres_ws
-        if ws === nothing || length(ws.x) != ndof
-            ws = Krylov.GmresWorkspace(ndof, ndof, MPIDistVector)
-            sim.gmres_ws = ws
-        end
-        Krylov.gmres!(
-            ws, A_op, b_dist, x0_dist;
-            M = P_op, ldiv = false, atol = cfg.tol, rtol = cfg.tol, itmax = cfg.max_iter
-        )
-        sol = ws.x
-        stats = ws.stats
-    end
-
-    sim.last_krylov_iters = stats.niter
-    sim.last_krylov_rnorm = isempty(stats.residuals) ? 0.0 : last(stats.residuals)
+    use_bicgstab = cfg.krylov_type == SOLVER_BICGSTAB
+    niter, rnorm = _krylov_maxwell_solve!(
+        sim, A_op, b_dist, x0_dist, P_op, use_bicgstab, cfg.tol, cfg.max_iter, sim.sol_vec,
+    )
+    sim.last_krylov_iters = niter
+    sim.last_krylov_rnorm = rnorm
+    sol = MPIDistVector(sim.sol_vec)
     unpack_vec_to_node_mf!(
         sim.node_E_theta, sol, grid, sim.field_bc;
         apply_bc = false,
@@ -3897,31 +3905,10 @@ function divE_cleaning!(sim::ImplicitPICSimulation, dt::Float64 = 0.0; active_on
                 end
             end
 
-            if is_sym
-                ws_min = sim.divE_minres_ws
-                if ws_min === nothing || length(ws_min.x) != ncells
-                    ws_min = Krylov.MinresWorkspace(ncells, ncells, MPIDistVector)
-                    sim.divE_minres_ws = ws_min
-                end
-                Krylov.minres!(
-                    ws_min, A_div, MPIDistVector(b_vec);
-                    M = P_div, ldiv = false,
-                    atol = cfg.divE_tol, rtol = cfg.divE_tol, itmax = cfg.divE_max_iter,
-                )
-                phi_sol = ws_min.x
-            else
-                ws_div = sim.divE_gmres_ws
-                if ws_div === nothing || length(ws_div.x) != ncells
-                    ws_div = Krylov.GmresWorkspace(ncells, ncells, MPIDistVector)
-                    sim.divE_gmres_ws = ws_div
-                end
-                Krylov.gmres!(
-                    ws_div, A_div, MPIDistVector(b_vec);
-                    M = P_div, ldiv = false,
-                    atol = cfg.divE_tol, rtol = cfg.divE_tol, itmax = cfg.divE_max_iter,
-                )
-                phi_sol = ws_div.x
-            end
+            phi_sol = _krylov_divE_solve!(
+                sim, A_div, MPIDistVector(b_vec), P_div,
+                is_sym, cfg.divE_tol, cfg.divE_max_iter, 0, false,
+            )
 
             # Unpack phi_sol and compute nodal grad(phi)
             idx_ref[] = 1
@@ -4394,23 +4381,8 @@ function _solve_ecsim_linear_rhs!(
     P_op = _ImplicitPrecondOp(dofs, cfg.precond_type, ndof, ilu_factors)
 
     rhs_dist = MPIDistVector(rhs_in)
-    if cfg.krylov_type == SOLVER_BICGSTAB
-        ws = sim.bicgstab_ws
-        if ws === nothing || length(ws.x) != ndof
-            ws = Krylov.BicgstabWorkspace(ndof, ndof, MPIDistVector)
-            sim.bicgstab_ws = ws
-        end
-        Krylov.bicgstab!(ws, A_op, rhs_dist; M = P_op, ldiv = false, atol = tol, rtol = tol, itmax = max_iter)
-        copyto!(sol_out, ws.x.data)
-    else
-        ws = sim.gmres_ws
-        if ws === nothing || length(ws.x) != ndof
-            ws = Krylov.GmresWorkspace(ndof, ndof, MPIDistVector)
-            sim.gmres_ws = ws
-        end
-        Krylov.gmres!(ws, A_op, rhs_dist; M = P_op, ldiv = false, atol = tol, rtol = tol, itmax = max_iter)
-        copyto!(sol_out, ws.x.data)
-    end
+    use_bicgstab = cfg.krylov_type == SOLVER_BICGSTAB
+    _krylov_maxwell_solve!(sim, A_op, rhs_dist, nothing, P_op, use_bicgstab, tol, max_iter, sol_out)
     return sol_out
 end
 
@@ -4774,10 +4746,6 @@ function _step_implicit_pic_cc!(sim::ImplicitPICSimulation, dt::Float64)
         x_pert = ws.x_pert
         res_pert = ws.res_pert
         res0 = ws.res0
-        if ws.jfnk_ws === nothing
-            ws.jfnk_ws = Krylov.FgmresWorkspace(ndof, ndof, Vector{Float64})
-        end
-        jfnk_ws = ws.jfnk_ws
         rnorm0 = rnorm
 
         N_op = _ECsimPrecondOp(sim, dt, ndof)
@@ -4791,8 +4759,7 @@ function _step_implicit_pic_cc!(sim::ImplicitPICSimulation, dt::Float64)
 
             @. neg_res = -res0
             eta = clamp(0.05 * (rnorm / max(rnorm0, 1.0e-30)), max(1.0e-12, 0.1 * cfg.nl_tol), 0.1)
-            Krylov.fgmres!(jfnk_ws, J_op, neg_res; N = N_op, ldiv = false, atol = eta * rnorm, rtol = eta, itmax = 20)
-            copyto!(delta, jfnk_ws.x)
+            _krylov_fgmres_solve!(ws, J_op, neg_res, N_op, eta * rnorm, eta, 20, delta)
             if !all(isfinite, delta)
                 copyto!(x_curr, x_best)
                 _eval_cc_residual!(res, x_curr, sim, b_field, dt; picard_tol = 1.0e-13)

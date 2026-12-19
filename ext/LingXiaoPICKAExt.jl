@@ -8,8 +8,6 @@ using Atomix
 using Random
 
 using AMReX
-using BorisPushers
-using Krylov
 using LinearAlgebra
 using LingXiaoBase
 using LingXiaoBase: Bit

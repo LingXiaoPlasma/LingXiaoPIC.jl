@@ -269,6 +269,7 @@ end
                     "BorisPushers", "KernelAbstractions", "LLVM", "Atomix",
                     "LingXiaoPICKAExt", "FastInterpolations", "Unitful",
                     "Exosphere", "IonosphereElectrodynamics",
+                    "LinearOperators", "Krylov", "SparseArrays", "LingXiaoPICKrylovExt",
                 )
                     @assert !(forbidden in loaded) "Unexpectedly loaded: \$forbidden"
                 end

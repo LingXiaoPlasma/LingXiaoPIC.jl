@@ -6,6 +6,7 @@ using LinearAlgebra
 using Random
 using AMReX
 using IonosphereElectrodynamics
+using Krylov
 using LingXiaoPIC
 
 AMReX.amrex_init(false)

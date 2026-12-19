@@ -6,9 +6,7 @@ authors = ["Hongyang Zhou <hyzhou@umich.edu>"]
 [deps]
 AMReX = "a8c90f12-3b4e-4d5a-9c1e-7f8a2b3c4d5e"
 BorisPushersCore = "d84b9e2c-51f3-4a7d-9b8e-3c12f604e8a1"
-Krylov = "ba0b0d4f-ebba-5204-a429-3ac8c609bfb7"
 LinearAlgebra = "37e2e46d-f89d-539d-b4ee-838fcccc9c8e"
-LinearOperators = "5c8ed15e-5a4c-59e4-a42b-c7e8811fb125"
 LingXiaoBase = "3b7e07d8-8b1b-46b8-9a97-da9cf6c28375"
 LingXiaoIO = "fc646fdc-dc5a-4f1f-b6ce-ba8261dcbc48"
 MagnetostaticsCore = "6a17e691-1c35-4b62-bb00-38518b517c03"
@@ -26,16 +24,15 @@ Exosphere = "47cd2838-a960-420f-862c-bf8cfebb7396"
 FastInterpolations = "9ea80cae-fc13-4c00-8066-6eaedb12f34b"
 IonosphereElectrodynamics = "8a2b5c6d-3e4f-4a9b-8c5d-6e7f8a9b0c1d"
 KernelAbstractions = "63c18a36-062a-441e-b654-da1e3ab1ce7c"
+Krylov = "ba0b0d4f-ebba-5204-a429-3ac8c609bfb7"
 Unitful = "1986cc42-f94f-5a68-af5c-568840ba703d"
-
-[sources]
-BorisPushersCore = {rev = "master", subdir = "lib/BorisPushersCore", url = "https://github.com/henry2004y/TestParticle.jl.git"}
 
 [extensions]
 LingXiaoPICExosphereExt = "Exosphere"
 LingXiaoPICFastInterpolationsExt = "FastInterpolations"
 LingXiaoPICIonosphereExt = "IonosphereElectrodynamics"
 LingXiaoPICKAExt = ["KernelAbstractions", "Adapt", "Atomix"]
+LingXiaoPICKrylovExt = "Krylov"
 LingXiaoPICUnitfulExt = "Unitful"
 
 [compat]
@@ -49,7 +46,6 @@ IonosphereElectrodynamics = "0.1"
 KernelAbstractions = "0.9, 0.10"
 Krylov = "0.10"
 LinearAlgebra = "1.10"
-LinearOperators = "2.14"
 LingXiaoBase = "0.1"
 LingXiaoIO = "0.1"
 LingXiaoTest = "0.1"
@@ -67,9 +63,10 @@ julia = "1.13"
 Exosphere = "47cd2838-a960-420f-862c-bf8cfebb7396"
 FastInterpolations = "9ea80cae-fc13-4c00-8066-6eaedb12f34b"
 IonosphereElectrodynamics = "8a2b5c6d-3e4f-4a9b-8c5d-6e7f8a9b0c1d"
+Krylov = "ba0b0d4f-ebba-5204-a429-3ac8c609bfb7"
 LingXiaoTest = "f7ba2add-ffdd-4721-8c66-500d843b2f9f"
 Test = "8dfed614-e22c-5e08-85e1-65c5234f0b40"
 Unitful = "1986cc42-f94f-5a68-af5c-568840ba703d"
 
 [targets]
-test = ["Test", "LingXiaoTest", "Exosphere", "FastInterpolations", "IonosphereElectrodynamics", "Unitful"]
+test = ["Test", "LingXiaoTest", "Exosphere", "FastInterpolations", "IonosphereElectrodynamics", "Krylov", "Unitful"]

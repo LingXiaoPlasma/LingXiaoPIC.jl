@@ -54,7 +54,7 @@ mutable struct _GpuCCWorkspace{GV <: AbstractVector{Float64}, GM <: AbstractMatr
     x_pert::GV
     res_pert::GV
     res0::GV
-    jfnk_ws::Union{Nothing, Krylov.FgmresWorkspace{Float64, Float64, MDV}}
+    jfnk_ws::Any
 end
 
 function _create_gpu_cc_ws(backend, ndof::Int, m_aa::Int, ::Type{MDV}) where {MDV}
@@ -110,10 +110,10 @@ mutable struct _ImplicitGpuCache{
     x0_vec::GV
     divE_b_vec::GV
     invB::VB3
-    gmres_ws::Union{Nothing, Krylov.GmresWorkspace{Float64, Float64, MDV}}
-    bicgstab_ws::Union{Nothing, Krylov.BicgstabWorkspace{Float64, Float64, MDV}}
-    divE_gmres_ws::Union{Nothing, Krylov.GmresWorkspace{Float64, Float64, MDV}}
-    divE_minres_ws::Union{Nothing, Krylov.MinresWorkspace{Float64, Float64, MDV}}
+    gmres_ws::Any
+    bicgstab_ws::Any
+    divE_gmres_ws::Any
+    divE_minres_ws::Any
     divE_ell_all::Union{Nothing, _GpuDivEEllCache{VI32, MI32, GV, GM}}
     divE_ell_active::Union{Nothing, _GpuDivEEllCache{VI32, MI32, GV, GM}}
     cc_ws::Union{Nothing, _GpuCCWorkspace{GV, GM, MDV}}
@@ -2041,34 +2041,13 @@ function LP._gpu_solve_implicit_E!(
         x0_dist = MDV(x0_vec)
 
         tol_eff = _FT === Float32 ? max(cfg.tol, 1.0e-5) : cfg.tol
-        if cfg.krylov_type == LP.SOLVER_BICGSTAB
-            ws = cache.bicgstab_ws
-            if ws === nothing || length(ws.x) != ndof
-                ws = Krylov.BicgstabWorkspace(ndof, ndof, MDV)
-                cache.bicgstab_ws = ws
-            end
-            Krylov.bicgstab!(
-                ws, A_op, b_dist, x0_dist;
-                M = P_op, ldiv = false, atol = tol_eff, rtol = tol_eff, itmax = cfg.max_iter,
-            )
-            sol = ws.x
-            stats = ws.stats
-        else
-            ws = cache.gmres_ws
-            if ws === nothing || length(ws.x) != ndof
-                ws = Krylov.GmresWorkspace(ndof, ndof, MDV)
-                cache.gmres_ws = ws
-            end
-            Krylov.gmres!(
-                ws, A_op, b_dist, x0_dist;
-                M = P_op, ldiv = false, atol = tol_eff, rtol = tol_eff, itmax = cfg.max_iter,
-            )
-            sol = ws.x
-            stats = ws.stats
-        end
-
-        sim.last_krylov_iters = stats.niter
-        sim.last_krylov_rnorm = isempty(stats.residuals) ? 0.0 : last(stats.residuals)
+        use_bicgstab = cfg.krylov_type == LP.SOLVER_BICGSTAB
+        niter, rnorm = LP._krylov_maxwell_solve!(
+            cache, A_op, b_dist, x0_dist, P_op, use_bicgstab, tol_eff, cfg.max_iter, nothing,
+        )
+        sol = use_bicgstab ? cache.bicgstab_ws.x : cache.gmres_ws.x
+        sim.last_krylov_iters = niter
+        sim.last_krylov_rnorm = rnorm
         _gpu_unpack_vec_to_node_mf!(
             sim.node_E_theta, sol, grid, sim.field_bc, node_map, backend;
             apply_bc = false,
@@ -4401,33 +4380,11 @@ function LP._gpu_divE_cleaning!(sim::LP.ImplicitPICSimulation, dt::Float64, acti
                     end
                     A_div = _GpuDivELinearOp(sim, cell_map, backend, ncells)
                     P_div = _GpuDivEDiagPrecondOp(d_inv_vec, ncells)
-                    if is_sym
-                        ws_min = cache.divE_minres_ws
-                        if ws_min === nothing || length(ws_min.x) != ncells
-                            ws_min = Krylov.MinresWorkspace(ncells, ncells, MDV)
-                            cache.divE_minres_ws = ws_min
-                        end
-                        Krylov.minres!(
-                            ws_min, A_div, MDV(b_vec);
-                            M = P_div, ldiv = false,
-                            atol = divE_tol_eff, rtol = divE_tol_eff, itmax = cfg.divE_max_iter,
-                        )
-                        phi_sol = ws_min.x.data
-                    else
-                        mem = cfg.divE_max_iter > 25 ? min(20, cfg.divE_max_iter) : max(1, cfg.divE_max_iter)
-                        ws_div = cache.divE_gmres_ws
-                        if ws_div === nothing || length(ws_div.x) != ncells || length(ws_div.V) != mem
-                            ws_div = Krylov.GmresWorkspace(ncells, ncells, MDV; memory = mem)
-                            cache.divE_gmres_ws = ws_div
-                        end
-                        Krylov.gmres!(
-                            ws_div, A_div, MDV(b_vec);
-                            M = P_div, ldiv = false,
-                            restart = (cfg.divE_max_iter > 25),
-                            atol = divE_tol_eff, rtol = divE_tol_eff, itmax = cfg.divE_max_iter,
-                        )
-                        phi_sol = ws_div.x.data
-                    end
+                    mem = is_sym ? 0 : (cfg.divE_max_iter > 25 ? min(20, cfg.divE_max_iter) : max(1, cfg.divE_max_iter))
+                    phi_sol = LP._krylov_divE_solve!(
+                        cache, A_div, MDV(b_vec), P_div,
+                        is_sym, divE_tol_eff, cfg.divE_max_iter, mem, (cfg.divE_max_iter > 25),
+                    ).data
                 end
                 for lev in 0:(nlev - 1)
                     phi_mf = sim.center_phi[lev + 1]
@@ -5160,23 +5117,10 @@ function _gpu_solve_ecsim_linear_rhs!(
     rhs_d = _vec_data(rhs_in)
     MDV = AMReX.GenericMPIDistVector{Float64, typeof(rhs_d)}
     rhs_dist = MDV(rhs_d)
-    if cfg.krylov_type == LP.SOLVER_BICGSTAB
-        ws = cache.bicgstab_ws
-        if ws === nothing || length(ws.x) != ndof
-            ws = Krylov.BicgstabWorkspace(ndof, ndof, MDV)
-            cache.bicgstab_ws = ws
-        end
-        Krylov.bicgstab!(ws, A_op, rhs_dist; M = P_op, ldiv = false, atol = tol, rtol = tol, itmax = max_iter)
-        copyto!(_vec_data(sol_out), ws.x.data)
-    else
-        ws = cache.gmres_ws
-        if ws === nothing || length(ws.x) != ndof
-            ws = Krylov.GmresWorkspace(ndof, ndof, MDV)
-            cache.gmres_ws = ws
-        end
-        Krylov.gmres!(ws, A_op, rhs_dist; M = P_op, ldiv = false, atol = tol, rtol = tol, itmax = max_iter)
-        copyto!(_vec_data(sol_out), ws.x.data)
-    end
+    use_bicgstab = cfg.krylov_type == LP.SOLVER_BICGSTAB
+    LP._krylov_maxwell_solve!(
+        cache, A_op, rhs_dist, nothing, P_op, use_bicgstab, tol, max_iter, _vec_data(sol_out),
+    )
     return sol_out
 end
 
@@ -5398,10 +5342,6 @@ function LP._gpu_step_implicit_pic_cc!(sim::LP.ImplicitPICSimulation, dt::Float6
             x_pert = ws.x_pert
             res_pert = ws.res_pert
             res0 = ws.res0
-            if ws.jfnk_ws === nothing
-                ws.jfnk_ws = Krylov.FgmresWorkspace(ndof, ndof, MDV)
-            end
-            jfnk_ws = ws.jfnk_ws
             rnorm0 = rnorm
 
             N_op = _GpuECsimPrecondOp(sim, cache, node_map, backend, dt, ndof)
@@ -5414,11 +5354,9 @@ function LP._gpu_step_implicit_pic_cc!(sim::LP.ImplicitPICSimulation, dt::Float6
                 copyto!(res0, res)
                 @. neg_res = -res0
                 eta = clamp(0.05 * (rnorm / max(rnorm0, 1.0e-30)), max(1.0e-12, 0.1 * nl_tol_eff), 0.1)
-                Krylov.fgmres!(
-                    jfnk_ws, J_op, MDV(neg_res);
-                    N = N_op, ldiv = false, atol = eta * rnorm, rtol = eta, itmax = 20,
+                LP._krylov_fgmres_solve!(
+                    ws, J_op, MDV(neg_res), N_op, eta * rnorm, eta, 20, delta,
                 )
-                copyto!(delta, jfnk_ws.x.data)
                 if !all(isfinite, delta)
                     copyto!(x_curr, x_best)
                     _gpu_eval_cc_residual!(res, x_curr, sim, b_field, dt, node_map, backend; picard_tol = picard_tol_eff)
