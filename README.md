@@ -1,3 +1,5 @@
+<img align="right" src="docs/src/assets/logo.svg" alt="LingXiaoPlasma logo" width="110">
+
 # LingXiaoPIC.jl
 
 [![Stable](https://img.shields.io/badge/docs-stable-blue.svg)](https://lingxiaoplasma.github.io/LingXiaoPIC.jl/stable)
@@ -6,7 +8,7 @@
 [![Coverage](https://codecov.io/gh/LingXiaoPlasma/LingXiaoPIC.jl/branch/main/graph/badge.svg)](https://codecov.io/gh/LingXiaoPlasma/LingXiaoPIC.jl)
 [![License](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](https://opensource.org/licenses/Apache-2.0)
 
-Pure-Julia implementation of the **Flexible Exascale Kinetic Simulator ([FLEKS](https://github.com/SWMFsoftware/FLEKS))** for space and astrophysical plasma simulations on block-structured Adaptive Mesh Refinement (AMR) grids, built on [`AMReX.jl`](https://github.com/henry2004y/AMReX.jl).
+Pure-Julia implementation of the **Flexible Exascale Kinetic Simulator ([FLEKS](https://github.com/SWMFsoftware/FLEKS))** (**灵鸮 / 凌霄**, *Língxiāo*) for space and astrophysical plasma simulations on block-structured Adaptive Mesh Refinement (AMR) grids, built on [`AMReX.jl`](https://github.com/henry2004y/AMReX.jl).
 
 ## Key Features
 

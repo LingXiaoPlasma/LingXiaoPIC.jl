@@ -6,6 +6,9 @@ hero:
   name: "LingXiaoPIC.jl"
   text: "Flexible Exascale Kinetic Simulator in Julia"
   tagline: "High-performance Hybrid-PIC and Semi-Implicit Full-PIC space plasma simulations on block-structured AMReX meshes."
+  image:
+    src: /logo.svg
+    alt: LingXiaoPlasma logo
   actions:
     - theme: brand
       text: Getting Started
@@ -34,7 +37,7 @@ features:
 
 # Overview
 
-**LingXiaoPIC.jl** is a pure-Julia port of the [SWMFsoftware/FLEKS](https://github.com/SWMFsoftware/FLEKS) C++ kinetic plasma code, built atop **AMReX.jl**. By combining AMReX's block-structured domain decomposition and Structure-of-Arrays (SoA) particle containers with idiomatic, zero-allocation Julia kernels, `LingXiaoPIC.jl` delivers high performance alongside interactive composability.
+**LingXiaoPIC.jl** (**灵鸮 / 凌霄**, *Língxiāo*) is a pure-Julia port of the [SWMFsoftware/FLEKS](https://github.com/SWMFsoftware/FLEKS) C++ kinetic plasma code, built atop **AMReX.jl**. By combining AMReX's block-structured domain decomposition and Structure-of-Arrays (SoA) particle containers with idiomatic, zero-allocation Julia kernels, `LingXiaoPIC.jl` delivers high performance alongside interactive composability.
 
 ## Quick Example: Hybrid-PIC Whistler Wave
 
