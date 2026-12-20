@@ -563,3 +563,9 @@ function apply_node_B_bc!(
     )
     return _apply_sim_node_B_bc!(sim, lev, node_B; clamp_lev_boundary = clamp_lev_boundary)
 end
+
+const _AnyPICSimulation = Union{HybridSimulation, ImplicitPICSimulation, ExplicitPICSimulation}
+@inline LingXiaoBase.grid(sim::_AnyPICSimulation) = sim.grid
+@inline LingXiaoBase.simulation_time(sim::_AnyPICSimulation) = sim.time
+@inline LingXiaoBase.simulation_step(sim::_AnyPICSimulation) = sim.step
+@inline LingXiaoBase.units(sim::_AnyPICSimulation) = sim.units

@@ -183,6 +183,7 @@ end
 
 @inline LingXiaoBase.is_fake_1d(::PICGrid) = false
 @inline LingXiaoBase.is_fake_2d(g::PICGrid) = g.is_fake_2d
+@inline LingXiaoBase.ndim_spatial(g::PICGrid) = g.ndim
 
 function allocate_cell_mf(
         g::PICGrid, lev::Integer, ncomp::Integer,
@@ -217,6 +218,8 @@ function allocate_node_imf(
 end
 
 function rebuild_status_masks!(g::PICGrid)
+    empty!(g.geoms)
+    append!(g.geoms, AMReX.cache_level_geometries(g.amr))
     nlev = n_levels(g)
     resize!(g.cell_status, nlev)
     resize!(g.node_status, nlev)
