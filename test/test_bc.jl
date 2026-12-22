@@ -92,6 +92,187 @@
                     end
                 end
             end
+
+            # 3. Conducting-wall mirror ghosts (node_E / node_B), wall-node moment doubling across
+            #    multiple FABs, and non-singular conducting-wall Maxwell rows across preconditioners
+            grid_w = PICGrid(
+                GridConfig(
+                    n_cells = (16, 8, 1),
+                    prob_lo = (0.0, 0.0, 0.0),
+                    prob_hi = (4.0, 2.0, 1.0),
+                    is_periodic = (true, false, true),
+                    max_grid_size = 8,
+                )
+            )
+            fbc_y = FieldBCConfig(
+                lo = (BC_PERIODIC, BC_CONDUCTING, BC_PERIODIC),
+                hi = (BC_PERIODIC, BC_CONDUCTING, BC_PERIODIC),
+            )
+            pbc_y = ParticleBCConfig(
+                lo = (PBC_PERIODIC, PBC_REFLECT, PBC_PERIODIC),
+                hi = (PBC_PERIODIC, PBC_REFLECT, PBC_PERIODIC),
+            )
+
+            # Check odd/even mirror parity in y-ghost nodes for node_E and node_B
+            nE_m = allocate_node_mf(grid_w, 0, 3; init_val = 0.0)
+            nB_m = allocate_node_mf(grid_w, 0, 3; init_val = 0.0)
+            AMReX.each_fab(nE_m) do mfi, vbx, e_arr
+                b_arr = AMReX.array4(nB_m, mfi)
+                rx, ry, rz = AMReX.bounds(vbx)
+                for k in rz, j in ry, i in rx
+                    e_arr[i, j, k, 1] = 0.3 + 0.1 * j
+                    e_arr[i, j, k, 2] = 0.7 + 0.2 * j
+                    e_arr[i, j, k, 3] = -0.4 + 0.05 * j
+                    b_arr[i, j, k, 1] = 1.0 + 0.1 * j
+                    b_arr[i, j, k, 2] = 0.5 + 0.1 * j
+                    b_arr[i, j, k, 3] = -0.2 + 0.1 * j
+                end
+            end
+            apply_node_E_bc!(grid_w, 0, nE_m, fbc_y)
+            apply_node_B_bc!(grid_w, 0, nB_m, fbc_y)
+            AMReX.each_fab(nE_m) do mfi, vbx, e_arr
+                b_arr = AMReX.array4(nB_m, mfi)
+                rx, ry, rz = AMReX.bounds(vbx)
+                for k in rz, i in rx
+                    if first(ry) == 0
+                        @test abs(e_arr[i, 0, k, 1]) < 1.0e-14
+                        @test abs(e_arr[i, 0, k, 3]) < 1.0e-14
+                        @test isapprox(e_arr[i, -1, k, 1], -e_arr[i, 1, k, 1]; atol = 1.0e-14)
+                        @test isapprox(e_arr[i, -1, k, 2], e_arr[i, 1, k, 2]; atol = 1.0e-14)
+                        @test isapprox(e_arr[i, -1, k, 3], -e_arr[i, 1, k, 3]; atol = 1.0e-14)
+                        @test abs(b_arr[i, 0, k, 2]) < 1.0e-14
+                        @test isapprox(b_arr[i, -1, k, 1], b_arr[i, 1, k, 1]; atol = 1.0e-14)
+                        @test isapprox(b_arr[i, -1, k, 2], -b_arr[i, 1, k, 2]; atol = 1.0e-14)
+                        @test isapprox(b_arr[i, -1, k, 3], b_arr[i, 1, k, 3]; atol = 1.0e-14)
+                    end
+                    if last(ry) == 8
+                        @test abs(e_arr[i, 8, k, 1]) < 1.0e-14
+                        @test abs(e_arr[i, 8, k, 3]) < 1.0e-14
+                        @test isapprox(e_arr[i, 9, k, 1], -e_arr[i, 7, k, 1]; atol = 1.0e-14)
+                        @test isapprox(e_arr[i, 9, k, 2], e_arr[i, 7, k, 2]; atol = 1.0e-14)
+                        @test isapprox(e_arr[i, 9, k, 3], -e_arr[i, 7, k, 3]; atol = 1.0e-14)
+                        @test abs(b_arr[i, 8, k, 2]) < 1.0e-14
+                        @test isapprox(b_arr[i, 9, k, 1], b_arr[i, 7, k, 1]; atol = 1.0e-14)
+                        @test isapprox(b_arr[i, 9, k, 2], -b_arr[i, 7, k, 2]; atol = 1.0e-14)
+                        @test isapprox(b_arr[i, 9, k, 3], b_arr[i, 7, k, 3]; atol = 1.0e-14)
+                    end
+                end
+            end
+
+            # Check fold_wall_ghost_nodes! with zero_normal = true vs false on vector currents
+            for zn in (true, false)
+                nJ_test = allocate_node_mf(grid_w, 0, 3; init_val = 0.0)
+                AMReX.each_fab(nJ_test) do _, vbx, arr
+                    rx, ry, rz = AMReX.bounds(vbx)
+                    frx, fry, frz = axes(arr)[1:3]
+                    for k in frz, j in fry, i in frx
+                        arr[i, j, k, 1] = 1.0
+                        arr[i, j, k, 2] = 2.0
+                        arr[i, j, k, 3] = 3.0
+                    end
+                end
+                fold_wall_ghost_nodes!(grid_w, 0, nJ_test, pbc_y; is_vector = true, zero_normal = zn)
+                AMReX.each_fab(nJ_test) do _, vbx, arr
+                    rx, ry, rz = AMReX.bounds(vbx)
+                    for k in rz, i in rx
+                        if first(ry) == 0
+                            @test arr[i, 0, k, 1] ≈ 2.0
+                            @test arr[i, 0, k, 2] ≈ (zn ? 0.0 : 4.0)
+                            @test arr[i, 0, k, 3] ≈ 6.0
+                            @test arr[i, 1, k, 1] ≈ 2.0
+                            @test arr[i, 1, k, 2] ≈ (zn ? 0.0 : 4.0)
+                            @test arr[i, 1, k, 3] ≈ 6.0
+                            @test all(c -> arr[i, -1, k, c] == 0.0, 1:3)
+                        end
+                        if last(ry) == 8
+                            @test arr[i, 8, k, 1] ≈ 2.0
+                            @test arr[i, 8, k, 2] ≈ (zn ? 0.0 : 4.0)
+                            @test arr[i, 8, k, 3] ≈ 6.0
+                            @test arr[i, 7, k, 1] ≈ 2.0
+                            @test arr[i, 7, k, 2] ≈ (zn ? 0.0 : 4.0)
+                            @test arr[i, 7, k, 3] ≈ 6.0
+                            @test all(c -> arr[i, 9, k, c] == 0.0, 1:3)
+                        end
+                    end
+                end
+            end
+
+            # Check wall-node doubling on uniform plasma moments and BILU/Block-Jacobi preconditioners
+            sp_i_w = SpeciesConfig(
+                name = "H+", charge = 1.0, mass = 25.0,
+                ppc = (4, 4, 1), density = 25.0, u_th = (0.01, 0.01, 0.01), quiet_start = true,
+            )
+            sp_e_w = SpeciesConfig(
+                name = "e-", charge = -1.0, mass = 1.0,
+                ppc = (4, 4, 1), density = 1.0, u_th = (0.05, 0.05, 0.05), quiet_start = true,
+            )
+            for ptype in (PRECOND_DIAG, PRECOND_BLOCK_JACOBI, PRECOND_BILU)
+                sim_w = ImplicitPICSimulation(
+                    grid_w, [sp_i_w, sp_e_w];
+                    solver_cfg = ImplicitSolverConfig(theta = 0.5, precond_type = ptype, tol = 1.0e-9, max_iter = 100),
+                    field_bc = fbc_y,
+                    part_bc = pbc_y,
+                )
+                init_particles_maxwellian!(sim_w.species[1], grid_w; rng = MersenneTwister(911))
+                init_particles_maxwellian!(sim_w.species[2], grid_w; rng = MersenneTwister(912))
+                init_implicit_fields!(sim_w; B_fn = (x, y, z) -> (1.0, 0.0, 0.3))
+                sum_implicit_species_moments!(sim_w)
+                (_, _), rho_i = extract_level_grid_data(grid_w, sim_w.node_plasma[1][1]; comp = iRho_)
+                # Wall-node density must be doubled to ~1.0 (not 0.5)
+                @test isapprox(sum(rho_i[:, 1]) / (size(rho_i, 1) * 25.0), 1.0; atol = 0.05)
+                @test isapprox(sum(rho_i[:, end]) / (size(rho_i, 1) * 25.0), 1.0; atol = 0.05)
+                step_implicit_pic!(sim_w, 0.05)
+                @test sim_w.last_krylov_iters < 50
+            end
+
+            # 4. 3D conducting-wall corners (2-wall and 3-wall BC_CONDUCTING + PBC_REFLECT)
+            grid_3c = PICGrid(
+                GridConfig(
+                    n_cells = (6, 6, 6),
+                    prob_lo = (0.0, 0.0, 0.0),
+                    prob_hi = (1.5, 1.5, 1.5),
+                    is_periodic = (false, false, false),
+                    max_grid_size = 6,
+                )
+            )
+            fbc_3c = FieldBCConfig(
+                lo = (BC_CONDUCTING, BC_CONDUCTING, BC_CONDUCTING),
+                hi = (BC_CONDUCTING, BC_CONDUCTING, BC_CONDUCTING),
+            )
+            pbc_3c = ParticleBCConfig(
+                lo = (PBC_REFLECT, PBC_REFLECT, PBC_REFLECT),
+                hi = (PBC_REFLECT, PBC_REFLECT, PBC_REFLECT),
+            )
+            sp_i_3c = SpeciesConfig(
+                name = "H+", charge = 1.0, mass = 25.0,
+                ppc = (2, 2, 2), density = 25.0, u_th = (0.01, 0.01, 0.01), quiet_start = true,
+            )
+            sp_e_3c = SpeciesConfig(
+                name = "e-", charge = -1.0, mass = 1.0,
+                ppc = (2, 2, 2), density = 1.0, u_th = (0.05, 0.05, 0.05), quiet_start = true,
+            )
+            for ptype in (PRECOND_DIAG, PRECOND_BLOCK_JACOBI, PRECOND_BILU)
+                sim_3c = ImplicitPICSimulation(
+                    grid_3c, [sp_i_3c, sp_e_3c];
+                    solver_cfg = ImplicitSolverConfig(theta = 0.5, precond_type = ptype, tol = 1.0e-8, max_iter = 100),
+                    field_bc = fbc_3c,
+                    part_bc = pbc_3c,
+                )
+                init_particles_maxwellian!(sim_3c.species[1], grid_3c; rng = MersenneTwister(931))
+                init_particles_maxwellian!(sim_3c.species[2], grid_3c; rng = MersenneTwister(932))
+                init_implicit_fields!(sim_3c; B_fn = (x, y, z) -> (0.1 * sin(π * y / 1.5), 0.1 * sin(π * x / 1.5), 0.3))
+                sum_implicit_species_moments!(sim_3c)
+                corner_ni = NaN
+                AMReX.each_fab(sim_3c.node_plasma[1][1]) do _, vbx, arr
+                    rx, ry, rz = AMReX.bounds(vbx)
+                    if 0 in rx && 0 in ry && 0 in rz
+                        corner_ni = arr[0, 0, 0, iRho_] / 25.0
+                    end
+                end
+                @test isapprox(corner_ni, 1.0; atol = 0.05)
+                step_implicit_pic!(sim_3c, 0.05)
+                @test sim_3c.last_krylov_iters < 30
+            end
         end
 
         @testset "bc_absorb, bc_outflow & bc_inflow: Absorbing particles & open/fixed field BCs" begin

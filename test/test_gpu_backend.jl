@@ -265,6 +265,10 @@ function _run_stage41_parity_suite()
     )
     fold_wall_ghost_nodes!(g_bc, 0, nfold, pbc_refl)
     res["bc_fold"] = _dump_mf(nfold)
+    nfold_vec = allocate_node_mf(g_bc, 0, 3; init_val = 0.0)
+    _fill_analytic!(g_bc, nfold_vec, 0.0, (x, y, z) -> (1.0 + x, 2.0 + y, 3.0 + z); nghost = 1)
+    fold_wall_ghost_nodes!(g_bc, 0, nfold_vec, pbc_refl; is_vector = true, zero_normal = false)
+    res["bc_fold_jhat"] = _dump_mf(nfold_vec)
 
     # Mark node region bits + buffer particle prune/refresh + half-stage advance
     mark_node_region_bits!(g_bc, (x, y, z) -> (x >= 0.5 && x <= 2.5), (x, y, z) -> (x < 0.5 || x > 2.5))
@@ -1529,5 +1533,298 @@ end
         add_test_particles!(tp_go, [(-0.95, 0.2, 0.0), (2.5, 2.5, 0.0)], [(8.0, 0.0, 0.0), (0.05, 0.0, 0.0)])
         step_test_particles!(tp_go, 0.08)
         @test Int(AMReX.total_number_of_particles(tp_go.pc)) == 1
+    end
+
+    @testset "GPU Conducting Walls, Wall Doubling, Mode-1 Leapfrog Force-Free, Mode-2 CC & divE" begin
+        g_cw = PICGrid(
+            GridConfig(
+                n_cells = (16, 8, 1),
+                prob_lo = (0.0, 0.0, 0.0),
+                prob_hi = (4.0, 2.0, 1.0),
+                is_periodic = (true, false, true),
+                max_grid_size = 8,
+            ),
+        )
+        fbc_cw = FieldBCConfig(
+            lo = (BC_PERIODIC, BC_CONDUCTING, BC_PERIODIC),
+            hi = (BC_PERIODIC, BC_CONDUCTING, BC_PERIODIC),
+        )
+        pbc_cw = ParticleBCConfig(
+            lo = (PBC_PERIODIC, PBC_REFLECT, PBC_PERIODIC),
+            hi = (PBC_PERIODIC, PBC_REFLECT, PBC_PERIODIC),
+        )
+
+        # 1. Odd/even mirror ghosts on GPU node_E and node_B
+        nE_g = allocate_node_mf(g_cw, 0, 3; init_val = 0.0)
+        nB_g = allocate_node_mf(g_cw, 0, 3; init_val = 0.0)
+        ng_cw = Int(AMReX.n_grow(nE_g))
+        hE_g = AMReX.pinned_multifab(nE_g; nghost = ng_cw)
+        hB_g = AMReX.pinned_multifab(nB_g; nghost = ng_cw)
+        AMReX.each_fab(hE_g; tiling = false) do mfi, vbx, e_arr
+            b_arr = AMReX.array4(hB_g, mfi)
+            rx, ry, rz = AMReX.bounds(vbx)
+            for k in rz, j in ry, i in rx
+                e_arr[i, j, k, 1] = 0.3 + 0.1 * j
+                e_arr[i, j, k, 2] = 0.7 + 0.2 * j
+                e_arr[i, j, k, 3] = -0.4 + 0.05 * j
+                b_arr[i, j, k, 1] = 1.0 + 0.1 * j
+                b_arr[i, j, k, 2] = 0.5 + 0.1 * j
+                b_arr[i, j, k, 3] = -0.2 + 0.1 * j
+            end
+        end
+        AMReX.copy_mf_to_device!(nE_g, hE_g; nghost = ng_cw, sync = true)
+        AMReX.copy_mf_to_device!(nB_g, hB_g; nghost = ng_cw, sync = true)
+        apply_node_E_bc!(g_cw, 0, nE_g, fbc_cw)
+        apply_node_B_bc!(g_cw, 0, nB_g, fbc_cw)
+        AMReX.copy_mf_to_host!(hE_g, nE_g; nghost = ng_cw, sync = true)
+        AMReX.copy_mf_to_host!(hB_g, nB_g; nghost = ng_cw, sync = true)
+        AMReX.each_fab(hE_g; tiling = false) do mfi, vbx, e_arr
+            b_arr = AMReX.array4(hB_g, mfi)
+            rx, ry, rz = AMReX.bounds(vbx)
+            for k in rz, i in rx
+                if first(ry) == 0
+                    @test abs(e_arr[i, 0, k, 1]) < 1.0e-14
+                    @test abs(e_arr[i, 0, k, 3]) < 1.0e-14
+                    @test isapprox(e_arr[i, -1, k, 1], -e_arr[i, 1, k, 1]; atol = 1.0e-14)
+                    @test isapprox(e_arr[i, -1, k, 2], e_arr[i, 1, k, 2]; atol = 1.0e-14)
+                    @test isapprox(e_arr[i, -1, k, 3], -e_arr[i, 1, k, 3]; atol = 1.0e-14)
+                    @test abs(b_arr[i, 0, k, 2]) < 1.0e-14
+                    @test isapprox(b_arr[i, -1, k, 1], b_arr[i, 1, k, 1]; atol = 1.0e-14)
+                    @test isapprox(b_arr[i, -1, k, 2], -b_arr[i, 1, k, 2]; atol = 1.0e-14)
+                    @test isapprox(b_arr[i, -1, k, 3], b_arr[i, 1, k, 3]; atol = 1.0e-14)
+                end
+                if last(ry) == 8
+                    @test abs(e_arr[i, 8, k, 1]) < 1.0e-14
+                    @test abs(e_arr[i, 8, k, 3]) < 1.0e-14
+                    @test isapprox(e_arr[i, 9, k, 1], -e_arr[i, 7, k, 1]; atol = 1.0e-14)
+                    @test isapprox(e_arr[i, 9, k, 2], e_arr[i, 7, k, 2]; atol = 1.0e-14)
+                    @test isapprox(e_arr[i, 9, k, 3], -e_arr[i, 7, k, 3]; atol = 1.0e-14)
+                    @test abs(b_arr[i, 8, k, 2]) < 1.0e-14
+                    @test isapprox(b_arr[i, 9, k, 1], b_arr[i, 7, k, 1]; atol = 1.0e-14)
+                    @test isapprox(b_arr[i, 9, k, 2], -b_arr[i, 7, k, 2]; atol = 1.0e-14)
+                    @test isapprox(b_arr[i, 9, k, 3], b_arr[i, 7, k, 3]; atol = 1.0e-14)
+                end
+            end
+        end
+
+        # 2. Wall-node doubling + conducting-wall preconditioners on GPU
+        sp_iw = SpeciesConfig(name = "H+", charge = 1.0, mass = 25.0, ppc = (4, 4, 1), density = 25.0, u_th = (0.01, 0.01, 0.01), quiet_start = true)
+        sp_ew = SpeciesConfig(name = "e-", charge = -1.0, mass = 1.0, ppc = (4, 4, 1), density = 1.0, u_th = (0.05, 0.05, 0.05), quiet_start = true)
+        for ptype in (PRECOND_DIAG, PRECOND_BLOCK_JACOBI, PRECOND_BILU)
+            sim_gw = ImplicitPICSimulation(
+                g_cw, [sp_iw, sp_ew];
+                solver_cfg = ImplicitSolverConfig(theta = 0.5, precond_type = ptype, tol = 1.0e-8, max_iter = 100),
+                field_bc = fbc_cw, part_bc = pbc_cw,
+            )
+            init_particles_maxwellian!(sim_gw.species[1], g_cw; rng = MersenneTwister(911))
+            init_particles_maxwellian!(sim_gw.species[2], g_cw; rng = MersenneTwister(912))
+            init_implicit_fields!(sim_gw; B_fn = (x, y, z) -> (tanh(y - 1.0), 0.0, 0.3))
+            sum_implicit_species_moments!(sim_gw)
+            (_, _), rho_ig = extract_level_grid_data(g_cw, sim_gw.node_plasma[1][1]; comp = iRho_)
+            @test isapprox(sum(rho_ig[:, 1]) / (size(rho_ig, 1) * 25.0), 1.0; atol = 0.05)
+            @test isapprox(sum(rho_ig[:, end]) / (size(rho_ig, 1) * 25.0), 1.0; atol = 0.05)
+            step_implicit_pic!(sim_gw, 0.05)
+            @test sim_gw.last_krylov_iters < 30
+        end
+
+        # 3. 1D warm force-free equilibrium preservation (Mode 1 leapfrog), Mode 2 CC & divE on GPU
+        mi_me = 25.0; va_c = 0.06
+        B_sc = va_c * sqrt(4π); T_sc = 1.0 / (va_c * sqrt(4π)); n_sc = 1.0 / (4π); U_sc = va_c; P_sc = va_c^2
+        m_i = 1.0; m_e = 1.0 / mi_me
+        nx_f, ny_f = 8, 32; Lx_f, Ly_f = 4.0, 10.0; dx_f = Lx_f / nx_f
+        B0 = 1.0; Bg = 0.3; lam = 1.0
+        vthi = sqrt(0.5 * 0.50 * B0^2 * P_sc / (n_sc * m_i))
+        vthe = sqrt(0.5 * 0.10 * B0^2 * P_sc / (n_sc * m_e))
+        g_ff = PICGrid(
+            GridConfig(
+                n_cells = (nx_f, ny_f, 1),
+                prob_lo = (-0.5 * Lx_f, -0.5 * Ly_f, -0.5 * dx_f),
+                prob_hi = (0.5 * Lx_f, 0.5 * Ly_f, 0.5 * dx_f),
+                is_periodic = (true, false, true),
+            ),
+        )
+        sp_fi = SpeciesConfig(name = "H+", charge = 1.0, mass = m_i, ppc = (4, 4, 1), density = n_sc * m_i, u_th = (vthi, vthi, vthi), quiet_start = true)
+        sp_fe = SpeciesConfig(name = "e-", charge = -1.0, mass = m_e, ppc = (4, 4, 1), density = n_sc * m_e, u_th = (vthe, vthe, vthe), quiet_start = true)
+        ff_ubulk = (x, y, z) -> begin
+            s = sech(y / lam); t = tanh(y / lam); bz = sqrt(B0^2 * s^2 + Bg^2)
+            (-U_sc * (-(B0^2 / lam) * s^2 * t / bz), 0.0, -U_sc * (-(B0 / lam) * s^2))
+        end
+        ff_B = (x, y, z) -> begin
+            s = sech(y / lam)
+            (B0 * tanh(y / lam) * B_sc, 0.0, sqrt(B0^2 * s^2 + Bg^2) * B_sc)
+        end
+        dt_ff = 0.025 * T_sc
+
+        sim_ff = ImplicitPICSimulation(
+            g_ff, [sp_fi, sp_fe];
+            solver_cfg = ImplicitSolverConfig(theta = 0.5, tol = 1.0e-6, max_iter = 200),
+            field_bc = fbc_cw, part_bc = pbc_cw,
+        )
+        init_particles_maxwellian!(sim_ff.species[1], g_ff; density_fn = (x, y, z) -> n_sc * m_i, rng = MersenneTwister(701))
+        init_particles_maxwellian!(sim_ff.species[2], g_ff; density_fn = (x, y, z) -> n_sc * m_e, u_bulk_fn = ff_ubulk, rng = MersenneTwister(702))
+        init_implicit_fields!(sim_ff; B_fn = ff_B)
+        Eb0 = calc_B_energy(g_ff, sim_ff.center_B)
+        Et0 = Eb0 + sim_ff.total_plasma_energy + calc_E_energy(g_ff, sim_ff.node_E)
+        for _ in 1:80
+            step_implicit_pic!(sim_ff, dt_ff)
+        end
+        Eb1 = calc_B_energy(g_ff, sim_ff.center_B)
+        Et1 = Eb1 + sim_ff.total_plasma_energy + calc_E_energy(g_ff, sim_ff.node_E)
+        @test abs(Eb1 - Eb0) / Eb0 < 0.015
+        @test abs(Et1 - Et0) / Et0 < 1.0e-4
+        (_, _), ri_g = extract_level_grid_data(g_ff, sim_ff.node_plasma[1][1]; comp = iRho_)
+        ni_gn = Float64.(ri_g) ./ (n_sc * m_i)
+        @test isapprox(sum(ni_gn[:, 1]) / size(ni_gn, 1), 1.0; atol = 0.2)
+        @test minimum(ni_gn) > 0.4
+
+        # Mode 2 CC on GPU conducting wall
+        sim_gcc = ImplicitPICSimulation(
+            g_ff, [sp_fi, sp_fe];
+            solver_cfg = ImplicitSolverConfig(theta = 0.5, charge_conserving = true, tol = 1.0e-6, nl_tol = 1.0e-6, nl_max_iter = 15, max_iter = 100),
+            field_bc = fbc_cw, part_bc = pbc_cw,
+        )
+        init_particles_maxwellian!(sim_gcc.species[1], g_ff; density_fn = (x, y, z) -> n_sc * m_i, rng = MersenneTwister(711))
+        init_particles_maxwellian!(sim_gcc.species[2], g_ff; density_fn = (x, y, z) -> n_sc * m_e, u_bulk_fn = ff_ubulk, rng = MersenneTwister(712))
+        init_implicit_fields!(sim_gcc; B_fn = ff_B)
+        for _ in 1:3
+            step_implicit_pic!(sim_gcc, dt_ff)
+            @test sim_gcc.last_nl_rnorm < 1.0e-5
+        end
+
+        # GPU divE (:gmres & :mlmg) on conducting wall
+        for solv in (:gmres, :mlmg)
+            sim_gd = ImplicitPICSimulation(
+                g_ff, [sp_fi, sp_fe];
+                solver_cfg = ImplicitSolverConfig(theta = 0.5, tol = 1.0e-6, max_iter = 100, correct_divE = true, divE_solver = solv, n_divE_iter = 3, divE_tol = 1.0e-6),
+                field_bc = fbc_cw, part_bc = pbc_cw,
+            )
+            init_particles_maxwellian!(sim_gd.species[1], g_ff; density_fn = (x, y, z) -> n_sc * m_i, rng = MersenneTwister(721))
+            init_particles_maxwellian!(sim_gd.species[2], g_ff; density_fn = (x, y, z) -> n_sc * m_e, u_bulk_fn = ff_ubulk, rng = MersenneTwister(722))
+            init_implicit_fields!(sim_gd; B_fn = ff_B)
+            for _ in 1:3
+                step_implicit_pic!(sim_gd, dt_ff)
+            end
+            @test sim_gd.step == 3
+            @test sim_gd.last_krylov_iters < 50
+        end
+
+        # 4. Cached GPU MLMG reuse equivalence & invalidation
+        @testset "GPU Cached MLMG Reuse and Invalidation" begin
+            ext_ka = Base.get_extension(LingXiaoPIC, :LingXiaoPICKAExt)
+            sim_gmc = ImplicitPICSimulation(
+                g_ff, [sp_fi, sp_fe];
+                solver_cfg = ImplicitSolverConfig(
+                    theta = 0.5, tol = 1.0e-6, max_iter = 100,
+                    correct_divE = true, divE_solver = :mlmg, n_divE_iter = 1, divE_tol = 1.0e-10,
+                ),
+                field_bc = fbc_cw, part_bc = pbc_cw,
+            )
+            plo_gm = prob_lo(g_ff, 0); dx_gm = cell_size(g_ff, 0)
+            LingXiaoPIC._gpu_fill_mf_fn!(
+                sim_gmc.center_divE_rhs[1], plo_gm, dx_gm, 0.5, true,
+                (x, y, z) -> (sin(2π * x / Lx_f) * cos(π * y / Ly_f),),
+            )
+            AMReX.set_val!(sim_gmc.node_chi[1], 0.5)
+            backend_gm = ext_ka._grid_backend(g_ff)
+            ext_ka._with_ext_stream(; sync_on_exit = true) do
+                ext_ka._gpu_solve_divE_mlmg!(sim_gmc, backend_gm)
+            end
+            cref = sim_gmc.divE_mlmg_cache
+            @test cref !== nothing
+            (_, _), phi_g0 = extract_level_grid_data(g_ff, sim_gmc.center_phi[1]; comp = 1)
+            phi_g0 = Float64.(phi_g0)
+
+            AMReX.set_val!(sim_gmc.node_chi[1], 1.2)
+            ext_ka._with_ext_stream(; sync_on_exit = true) do
+                ext_ka._gpu_solve_divE_mlmg!(sim_gmc, backend_gm)
+            end
+            @test sim_gmc.divE_mlmg_cache === cref
+            (_, _), phi_gc = extract_level_grid_data(g_ff, sim_gmc.center_phi[1]; comp = 1)
+            phi_gc = Float64.(phi_gc)
+
+            sim_gmc.divE_mlmg_cache = nothing
+            ext_ka._with_ext_stream(; sync_on_exit = true) do
+                ext_ka._gpu_solve_divE_mlmg!(sim_gmc, backend_gm)
+            end
+            (_, _), phi_gf = extract_level_grid_data(g_ff, sim_gmc.center_phi[1]; comp = 1)
+            phi_gf = Float64.(phi_gf)
+            @test maximum(abs.(phi_gc .- phi_gf)) / max(maximum(abs.(phi_gf)), 1.0e-12) < 1.0e-9
+            @test maximum(abs.(phi_gc .- phi_g0)) > 1.0e-4
+
+            reallocate_fields!(sim_gmc)
+            @test sim_gmc.divE_mlmg_cache === nothing
+            @test sim_gmc.divE_cmm === nothing
+        end
+
+        # 5. GPU multi-FAB :center_mm divE_cleaning! convergence & exact energy invariance
+        @testset "GPU Multi-FAB center_mm divE Cleaning" begin
+            for is_per_y in (true, false)
+                g_gmm = PICGrid(
+                    GridConfig(
+                        n_cells = (16, 8, 1),
+                        prob_lo = (-2.0, -1.0, -0.25),
+                        prob_hi = (2.0, 1.0, 0.25),
+                        is_periodic = (true, is_per_y, true),
+                        max_grid_size = 8,
+                    ),
+                )
+                bybc = is_per_y ? BC_PERIODIC : BC_CONDUCTING
+                pybc = is_per_y ? PBC_PERIODIC : PBC_REFLECT
+                fbc_gmm = FieldBCConfig(lo = (BC_PERIODIC, bybc, BC_PERIODIC), hi = (BC_PERIODIC, bybc, BC_PERIODIC))
+                pbc_gmm = ParticleBCConfig(lo = (PBC_PERIODIC, pybc, PBC_PERIODIC), hi = (PBC_PERIODIC, pybc, PBC_PERIODIC))
+                sp_gmm = [
+                    SpeciesConfig(name = "H+", charge = 1.0, mass = 1.0, ppc = (4, 4, 1), density = 1.0, u_th = (0.1, 0.1, 0.1)),
+                    SpeciesConfig(name = "e-", charge = -1.0, mass = 0.04, ppc = (4, 4, 1), density = 0.04, u_th = (0.5, 0.5, 0.5)),
+                ]
+                sim_gmm = ImplicitPICSimulation(
+                    g_gmm, sp_gmm;
+                    solver_cfg = ImplicitSolverConfig(
+                        theta = 0.51, correct_divE = true, divE_method = :center_mm,
+                        divE_rho_theta = 1.0, n_divE_iter = 10, divE_tol = 1.0e-8,
+                    ),
+                    field_bc = fbc_gmm, part_bc = pbc_gmm,
+                )
+                init_particles_maxwellian!(sim_gmm.species[1], g_gmm; rng = MersenneTwister(811), random_pos = true)
+                init_particles_maxwellian!(sim_gmm.species[2], g_gmm; rng = MersenneTwister(812), random_pos = true)
+                efn_gmm = is_per_y ?
+                    ((x, y, z) -> (0.05 * sin(2π * x / 4.0), 0.05 * sin(2π * y / 2.0), 0.0)) :
+                    ((x, y, z) -> (0.05 * sin(2π * x / 4.0), 0.0, 0.0))
+                init_implicit_fields!(
+                    sim_gmm;
+                    B_fn = (x, y, z) -> (tanh(y), 0.0, 0.3),
+                    E_fn = efn_gmm,
+                )
+                cmm_g = LingXiaoPIC._ensure_divE_cmm!(sim_gmm)
+                inv_dx_g = LingXiaoPIC.inv_cell_size(g_gmm, 0)
+                LingXiaoPIC.div_node_to_center!(sim_gmm.node_E[1], sim_gmm.center_div_E[1], inv_dx_g; is_fake_2d = true)
+                LingXiaoPIC._gpu_deposit_divE_center_mm!(sim_gmm, cmm_g, false)
+                (_, _), de_ga = extract_level_grid_data(g_gmm, sim_gmm.center_div_E[1]; comp = 1)
+                (_, _), rh_ga = extract_level_grid_data(g_gmm, cmm_g.center_charge_n[1]; comp = 1)
+                rga = Float64.(de_ga) .- 4π .* Float64.(rh_ga)
+                rga_in = is_per_y ? rga : rga[:, 2:(end - 1)]
+                res_ga = sqrt(sum(abs2, rga_in) / length(rga_in))
+
+                eb0 = calc_B_energy(g_gmm, sim_gmm.center_B)
+                ee0 = calc_E_energy(g_gmm, sim_gmm.node_E)
+                ep0 = sim_gmm.total_plasma_energy
+                divE_cleaning!(sim_gmm, 0.05)
+                @test calc_B_energy(g_gmm, sim_gmm.center_B) == eb0
+                @test calc_E_energy(g_gmm, sim_gmm.node_E) == ee0
+                @test sim_gmm.total_plasma_energy == ep0
+
+                LingXiaoPIC._gpu_deposit_divE_center_mm!(sim_gmm, cmm_g, false)
+                (_, _), de_gb = extract_level_grid_data(g_gmm, sim_gmm.center_div_E[1]; comp = 1)
+                (_, _), rh_gb = extract_level_grid_data(g_gmm, cmm_g.center_charge_n[1]; comp = 1)
+                rgb = Float64.(de_gb) .- 4π .* Float64.(rh_gb)
+                rgb_in = is_per_y ? rgb : rgb[:, 2:(end - 1)]
+                res_gb = sqrt(sum(abs2, rgb_in) / length(rgb_in))
+                @test res_ga > 1.0e-3
+                @test res_ga / max(res_gb, 1.0e-15) > 50.0
+
+                step_implicit_pic!(sim_gmm, 0.05)
+                @test sim_gmm.step == 1
+                @test isfinite(calc_E_energy(g_gmm, sim_gmm.node_E))
+            end
+        end
     end
 end

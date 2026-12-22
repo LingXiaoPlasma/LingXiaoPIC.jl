@@ -410,16 +410,15 @@ end
                         @inbounds for k in kr, j in jr, i in ir
                             idx_d = d == 1 ? i : (d == 2 ? j : k)
                             if btype_lo == BC_CONDUCTING
-                                i_edge = d == 1 ? dlo[1] : i
-                                j_edge = d == 2 ? dlo[2] : j
-                                k_edge = d == 3 ? dlo[3] : k
-                                i_in = d == 1 ? (dlo[1] + 1) : i
-                                j_in = d == 2 ? (dlo[2] + 1) : j
-                                k_in = d == 3 ? (dlo[3] + 1) : k
-                                arr[i_edge, j_edge, k_edge, d] = 0.0
-                                if idx_d < dlo[d]
+                                if idx_d == dlo[d]
+                                    arr[i, j, k, d] = 0.0
+                                else
+                                    i_mir = d == 1 ? clamp(2 * dlo[1] - i, first(frx), last(frx)) : i
+                                    j_mir = d == 2 ? clamp(2 * dlo[2] - j, first(fry), last(fry)) : j
+                                    k_mir = d == 3 ? clamp(2 * dlo[3] - k, first(frz), last(frz)) : k
                                     for c in 1:3
-                                        arr[i, j, k, c] = (c == d) ? 0.0 : arr[i_in, j_in, k_in, c]
+                                        sgn = (c == d) ? -1.0 : 1.0
+                                        arr[i, j, k, c] = sgn * arr[i_mir, j_mir, k_mir, c]
                                     end
                                 end
                             elseif btype_lo == BC_FIXED
@@ -468,16 +467,15 @@ end
                         @inbounds for k in kr, j in jr, i in ir
                             idx_d = d == 1 ? i : (d == 2 ? j : k)
                             if btype_hi == BC_CONDUCTING
-                                i_edge = d == 1 ? dhi[1] : i
-                                j_edge = d == 2 ? dhi[2] : j
-                                k_edge = d == 3 ? dhi[3] : k
-                                i_in = d == 1 ? (dhi[1] - 1) : i
-                                j_in = d == 2 ? (dhi[2] - 1) : j
-                                k_in = d == 3 ? (dhi[3] - 1) : k
-                                arr[i_edge, j_edge, k_edge, d] = 0.0
-                                if idx_d > dhi[d]
+                                if idx_d == dhi[d]
+                                    arr[i, j, k, d] = 0.0
+                                else
+                                    i_mir = d == 1 ? clamp(2 * dhi[1] - i, first(frx), last(frx)) : i
+                                    j_mir = d == 2 ? clamp(2 * dhi[2] - j, first(fry), last(fry)) : j
+                                    k_mir = d == 3 ? clamp(2 * dhi[3] - k, first(frz), last(frz)) : k
                                     for c in 1:3
-                                        arr[i, j, k, c] = (c == d) ? 0.0 : arr[i_in, j_in, k_in, c]
+                                        sgn = (c == d) ? -1.0 : 1.0
+                                        arr[i, j, k, c] = sgn * arr[i_mir, j_mir, k_mir, c]
                                     end
                                 end
                             elseif btype_hi == BC_FIXED
@@ -719,14 +717,19 @@ Apply boundary conditions to node-centered electric field `node_E` (`CONDUCTING`
                         @inbounds for k in kr, j in jr, i in ir
                             idx_d = d == 1 ? i : (d == 2 ? j : k)
                             if btype_lo == BC_CONDUCTING
-                                i_edge = d == 1 ? dlo[1] : i
-                                j_edge = d == 2 ? dlo[2] : j
-                                k_edge = d == 3 ? dlo[3] : k
-                                for c in 1:3
-                                    if c != d
-                                        arr[i, j, k, c] = 0.0
-                                    elseif idx_d < dlo[d]
-                                        arr[i, j, k, c] = arr[i_edge, j_edge, k_edge, c]
+                                if idx_d == dlo[d]
+                                    for c in 1:3
+                                        if c != d
+                                            arr[i, j, k, c] = 0.0
+                                        end
+                                    end
+                                else
+                                    i_mir = d == 1 ? clamp(2 * dlo[1] - i, first(frx), last(frx)) : i
+                                    j_mir = d == 2 ? clamp(2 * dlo[2] - j, first(fry), last(fry)) : j
+                                    k_mir = d == 3 ? clamp(2 * dlo[3] - k, first(frz), last(frz)) : k
+                                    for c in 1:3
+                                        sgn = (c != d) ? -1.0 : 1.0
+                                        arr[i, j, k, c] = sgn * arr[i_mir, j_mir, k_mir, c]
                                     end
                                 end
                             elseif _is_dirichlet_bc(btype_lo)
@@ -756,14 +759,19 @@ Apply boundary conditions to node-centered electric field `node_E` (`CONDUCTING`
                         @inbounds for k in kr, j in jr, i in ir
                             idx_d = d == 1 ? i : (d == 2 ? j : k)
                             if btype_hi == BC_CONDUCTING
-                                i_edge = d == 1 ? dhi[1] : i
-                                j_edge = d == 2 ? dhi[2] : j
-                                k_edge = d == 3 ? dhi[3] : k
-                                for c in 1:3
-                                    if c != d
-                                        arr[i, j, k, c] = 0.0
-                                    elseif idx_d > dhi[d]
-                                        arr[i, j, k, c] = arr[i_edge, j_edge, k_edge, c]
+                                if idx_d == dhi[d]
+                                    for c in 1:3
+                                        if c != d
+                                            arr[i, j, k, c] = 0.0
+                                        end
+                                    end
+                                else
+                                    i_mir = d == 1 ? clamp(2 * dhi[1] - i, first(frx), last(frx)) : i
+                                    j_mir = d == 2 ? clamp(2 * dhi[2] - j, first(fry), last(fry)) : j
+                                    k_mir = d == 3 ? clamp(2 * dhi[3] - k, first(frz), last(frz)) : k
+                                    for c in 1:3
+                                        sgn = (c != d) ? -1.0 : 1.0
+                                        arr[i, j, k, c] = sgn * arr[i_mir, j_mir, k_mir, c]
                                     end
                                 end
                             elseif _is_dirichlet_bc(btype_hi)
@@ -1027,16 +1035,48 @@ function apply_pe_zero_gradient_bc!(grid::PICGrid, lev::Int, pe_mf::AMReX.JlMult
     return nothing
 end
 
-"""
-    fold_wall_ghost_nodes!(grid::PICGrid, lev::Int, node_mf::AMReX.JlMultiFab, pbc::ParticleBCConfig)
+@inline function _is_odd_wall_comp(c::Int, d::Int, nc::Int, is_vector::Bool)::Bool
+    if is_vector
+        return c == d
+    elseif nc == nMoments
+        if d == 1
+            return c == iMx_ || c == iPxy_ || c == iPxz_
+        elseif d == 2
+            return c == iMy_ || c == iPxy_ || c == iPyz_
+        else
+            return c == iMz_ || c == iPxz_ || c == iPyz_
+        end
+    end
+    return false
+end
 
-Fold particle moments/current deposited into ghost nodes across reflecting/absorbing walls back into the domain.
+@inline _is_uncoupled_wall_pbc(btype::ParticleBCType)::Bool =
+    btype == PBC_REFLECT || btype == PBC_INFLOW || btype == PBC_OUTFLOW ||
+    btype == PBC_OPEN || btype == PBC_ABSORB
+
+"""
+    fold_wall_ghost_nodes!(grid::PICGrid, lev::Int, node_mf::AMReX.JlMultiFab, pbc::ParticleBCConfig;
+                           is_vector::Bool = (Int(AMReX.n_comp(node_mf)) == 3),
+                           zero_normal::Bool = true)
+
+Apply mirror symmetry for node-centered particle deposits (moments, currents, scalar charge) at
+non-periodic domain walls matching FLEKS `ParticlesMoments.cpp` (`fold_wall_ghost_nodes`) and
+`ParticlesMassMatrix.cpp` (`apply_jhat_mirror`): doubles even wall-node components (compensating
+for half-space CIC node volume), folds the first ghost layer onto the first interior node with
+matching parity on `PBC_REFLECT` faces, and clears the first ghost layer. When `zero_normal = true`
+(default, used for macroscopic fluid moments and Esirkepov/mover currents `node_J_tot`), odd
+components are zeroed at `PBC_REFLECT` faces. When `zero_normal = false` (used for the ECsim
+predicted current `node_J_hat`), all components including the wall-normal component are doubled
+on `PBC_REFLECT` faces to preserve half-volume scaling (`V_wall = V_cell / 2`), PEC image-charge
+symmetry `(-q)(-v_n) = +q v_n`, and exact ECsim gather/scatter adjointness on free normal `E_n`.
 """
 function fold_wall_ghost_nodes!(
-        grid::PICGrid, lev::Int, node_mf::AMReX.JlMultiFab, pbc::ParticleBCConfig
+        grid::PICGrid, lev::Int, node_mf::AMReX.JlMultiFab, pbc::ParticleBCConfig;
+        is_vector::Bool = (Int(AMReX.n_comp(node_mf)) == 3),
+        zero_normal::Bool = true,
     )
-    grid.is_gpu && return _gpu_fold_wall_ghost_nodes!(grid, lev, node_mf, pbc)
-    if all(grid.config.is_periodic)
+    grid.is_gpu && return _gpu_fold_wall_ghost_nodes!(grid, lev, node_mf, pbc, is_vector, zero_normal)
+    if all(grid.config.is_periodic) || Int(AMReX.n_grow(node_mf)) == 0
         return nothing
     end
     rx_dom, ry_dom, rz_dom = grid.domain_bounds[lev + 1]
@@ -1049,40 +1089,137 @@ function fold_wall_ghost_nodes!(
         rx, ry, rz = AMReX.bounds(vbx)
         vlo = (first(rx), first(ry), first(rz))
         vhi = (last(rx), last(ry), last(rz))
+        frx, fry, frz = axes(arr)[1:3]
 
         for d in 1:max_d
-            if !grid.config.is_periodic[d] && pbc.lo[d] == PBC_REFLECT
-                if vlo[d] == dlo[d]
-                    ir = d == 1 ? (dlo[1]:dlo[1]) : rx
-                    jr = d == 2 ? (dlo[2]:dlo[2]) : ry
-                    kr = d == 3 ? (dlo[3]:dlo[3]) : rz
-                    # Double wall node and fold ghost layer dlo[d] - 1 into dlo[d] + 1
-                    @inbounds for n in 1:nc, k in kr, j in jr, i in ir
+            grid.config.is_periodic[d] && continue
+            btype_lo = pbc.lo[d]
+            if _is_uncoupled_wall_pbc(btype_lo) && vlo[d] == dlo[d]
+                is_ref = (btype_lo == PBC_REFLECT)
+                ir = d == 1 ? (dlo[1]:dlo[1]) : frx
+                jr = d == 2 ? (dlo[2]:dlo[2]) : fry
+                kr = d == 3 ? (dlo[3]:dlo[3]) : frz
+                @inbounds for n in 1:nc
+                    is_odd = is_ref && zero_normal && _is_odd_wall_comp(n, d, nc, is_vector)
+                    for k in kr, j in jr, i in ir
                         i_g = d == 1 ? (dlo[1] - 1) : i
                         j_g = d == 2 ? (dlo[2] - 1) : j
                         k_g = d == 3 ? (dlo[3] - 1) : k
-                        i_in = d == 1 ? (dlo[1] + 1) : i
-                        j_in = d == 2 ? (dlo[2] + 1) : j
-                        k_in = d == 3 ? (dlo[3] + 1) : k
-                        arr[i_in, j_in, k_in, n] += arr[i_g, j_g, k_g, n]
+                        if is_odd
+                            arr[i, j, k, n] = 0.0
+                        else
+                            arr[i, j, k, n] *= 2.0
+                        end
+                        if is_ref
+                            i_in = d == 1 ? (dlo[1] + 1) : i
+                            j_in = d == 2 ? (dlo[2] + 1) : j
+                            k_in = d == 3 ? (dlo[3] + 1) : k
+                            gval = arr[i_g, j_g, k_g, n]
+                            arr[i_in, j_in, k_in, n] += is_odd ? -gval : gval
+                        end
                         arr[i_g, j_g, k_g, n] = 0.0
                     end
                 end
             end
-            if !grid.config.is_periodic[d] && pbc.hi[d] == PBC_REFLECT
-                if vhi[d] == dhi[d]
-                    ir = d == 1 ? (dhi[1]:dhi[1]) : rx
-                    jr = d == 2 ? (dhi[2]:dhi[2]) : ry
-                    kr = d == 3 ? (dhi[3]:dhi[3]) : rz
-                    @inbounds for n in 1:nc, k in kr, j in jr, i in ir
+            btype_hi = pbc.hi[d]
+            if _is_uncoupled_wall_pbc(btype_hi) && vhi[d] == dhi[d]
+                is_ref = (btype_hi == PBC_REFLECT)
+                ir = d == 1 ? (dhi[1]:dhi[1]) : frx
+                jr = d == 2 ? (dhi[2]:dhi[2]) : fry
+                kr = d == 3 ? (dhi[3]:dhi[3]) : frz
+                @inbounds for n in 1:nc
+                    is_odd = is_ref && zero_normal && _is_odd_wall_comp(n, d, nc, is_vector)
+                    for k in kr, j in jr, i in ir
                         i_g = d == 1 ? (dhi[1] + 1) : i
                         j_g = d == 2 ? (dhi[2] + 1) : j
                         k_g = d == 3 ? (dhi[3] + 1) : k
-                        i_in = d == 1 ? (dhi[1] - 1) : i
-                        j_in = d == 2 ? (dhi[2] - 1) : j
-                        k_in = d == 3 ? (dhi[3] - 1) : k
-                        arr[i_in, j_in, k_in, n] += arr[i_g, j_g, k_g, n]
+                        if is_odd
+                            arr[i, j, k, n] = 0.0
+                        else
+                            arr[i, j, k, n] *= 2.0
+                        end
+                        if is_ref
+                            i_in = d == 1 ? (dhi[1] - 1) : i
+                            j_in = d == 2 ? (dhi[2] - 1) : j
+                            k_in = d == 3 ? (dhi[3] - 1) : k
+                            gval = arr[i_g, j_g, k_g, n]
+                            arr[i_in, j_in, k_in, n] += is_odd ? -gval : gval
+                        end
                         arr[i_g, j_g, k_g, n] = 0.0
+                    end
+                end
+            end
+        end
+    end
+    return nothing
+end
+
+"""
+    apply_mass_matrix_mirror!(grid::PICGrid, lev::Int, mm_mf::AMReX.JlMultiFab, pbc::ParticleBCConfig;
+                              zero_normal::Bool = false)
+
+Apply wall-volume mirror scaling for the nodal implicit mass matrix `node_mm` at non-periodic
+domain walls: doubles wall-node mass-matrix blocks (compensating for half-space CIC node volume)
+and clears the first ghost layer. When `zero_normal = true`, rows of the wall-normal current
+component are zeroed on `PBC_REFLECT` faces; keeping `zero_normal = false` (default) preserves
+plasma permittivity on the free normal electric field `E_n` at `BC_CONDUCTING` walls.
+"""
+function apply_mass_matrix_mirror!(
+        grid::PICGrid, lev::Int, mm_mf::AMReX.JlMultiFab, pbc::ParticleBCConfig;
+        zero_normal::Bool = false,
+    )
+    grid.is_gpu && return _gpu_apply_mass_matrix_mirror!(grid, lev, mm_mf, pbc, zero_normal)
+    if all(grid.config.is_periodic) || Int(AMReX.n_grow(mm_mf)) == 0
+        return nothing
+    end
+    rx_dom, ry_dom, rz_dom = grid.domain_bounds[lev + 1]
+    dlo = (first(rx_dom), first(ry_dom), first(rz_dom))
+    dhi = (last(rx_dom) + 1, last(ry_dom) + 1, last(rz_dom) + 1)
+    max_d = grid.is_fake_2d ? 2 : 3
+    nc = Int(AMReX.n_comp(mm_mf))
+    n_blocks = nc ÷ 9
+
+    AMReX.each_fab(mm_mf) do mfi, vbx, arr
+        rx, ry, rz = AMReX.bounds(vbx)
+        vlo = (first(rx), first(ry), first(rz))
+        vhi = (last(rx), last(ry), last(rz))
+        frx, fry, frz = axes(arr)[1:3]
+
+        for d in 1:max_d
+            grid.config.is_periodic[d] && continue
+            btype_lo = pbc.lo[d]
+            if _is_uncoupled_wall_pbc(btype_lo) && vlo[d] == dlo[d]
+                is_ref = zero_normal && (btype_lo == PBC_REFLECT)
+                ir = d == 1 ? (dlo[1]:dlo[1]) : frx
+                jr = d == 2 ? (dlo[2]:dlo[2]) : fry
+                kr = d == 3 ? (dlo[3]:dlo[3]) : frz
+                @inbounds for b in 0:(n_blocks - 1), col in 1:3, row in 1:3
+                    comp = 9 * b + 3 * (col - 1) + row
+                    coef = (is_ref && row == d) ? 0.0 : 2.0
+                    for k in kr, j in jr, i in ir
+                        i_g = d == 1 ? (dlo[1] - 1) : i
+                        j_g = d == 2 ? (dlo[2] - 1) : j
+                        k_g = d == 3 ? (dlo[3] - 1) : k
+                        arr[i, j, k, comp] *= coef
+                        arr[i_g, j_g, k_g, comp] = 0.0
+                    end
+                end
+            end
+            btype_hi = pbc.hi[d]
+            if _is_uncoupled_wall_pbc(btype_hi) && vhi[d] == dhi[d]
+                is_ref = zero_normal && (btype_hi == PBC_REFLECT)
+                ir = d == 1 ? (dhi[1]:dhi[1]) : frx
+                jr = d == 2 ? (dhi[2]:dhi[2]) : fry
+                kr = d == 3 ? (dhi[3]:dhi[3]) : frz
+                @inbounds for b in 0:(n_blocks - 1), col in 1:3, row in 1:3
+                    comp = 9 * b + 3 * (col - 1) + row
+                    coef = (is_ref && row == d) ? 0.0 : 2.0
+                    for k in kr, j in jr, i in ir
+                        i_g = d == 1 ? (dhi[1] + 1) : i
+                        j_g = d == 2 ? (dhi[2] + 1) : j
+                        k_g = d == 3 ? (dhi[3] + 1) : k
+                        arr[i, j, k, comp] *= coef
+                        arr[i_g, j_g, k_g, comp] = 0.0
                     end
                 end
             end

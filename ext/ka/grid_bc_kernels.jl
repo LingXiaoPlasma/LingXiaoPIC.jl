@@ -1393,12 +1393,15 @@ end
             @inbounds if btype_lo != LP.BC_PERIODIC && coord_d <= dlo_d
                 if pass == 1
                     if btype_lo == LP.BC_CONDUCTING
-                        i_in = d == 1 ? (dlo_d + 1) : i; j_in = d == 2 ? (dlo_d + 1) : j; k_in = d == 3 ? (dlo_d + 1) : k
                         if coord_d == dlo_d
                             arr[i, j, k, d] = zero(FT)
                         else
+                            i_mir = d == 1 ? clamp(2 * dlo_d - i, Int(arr.lo[1]), Int(arr.lo[1]) + dims[1] - 1) : i
+                            j_mir = d == 2 ? clamp(2 * dlo_d - j, Int(arr.lo[2]), Int(arr.lo[2]) + dims[2] - 1) : j
+                            k_mir = d == 3 ? clamp(2 * dlo_d - k, Int(arr.lo[3]), Int(arr.lo[3]) + dims[3] - 1) : k
                             for c in 1:3
-                                arr[i, j, k, c] = (c == d) ? zero(FT) : arr[i_in, j_in, k_in, c]
+                                sgn = (c == d) ? -one(FT) : one(FT)
+                                arr[i, j, k, c] = sgn * arr[i_mir, j_mir, k_mir, c]
                             end
                         end
                     elseif btype_lo == LP.BC_FIXED
@@ -1445,12 +1448,15 @@ end
             elseif btype_hi != LP.BC_PERIODIC && coord_d >= dhi_d
                 if pass == 1
                     if btype_hi == LP.BC_CONDUCTING
-                        i_in = d == 1 ? (dhi_d - 1) : i; j_in = d == 2 ? (dhi_d - 1) : j; k_in = d == 3 ? (dhi_d - 1) : k
                         if coord_d == dhi_d
                             arr[i, j, k, d] = zero(FT)
                         else
+                            i_mir = d == 1 ? clamp(2 * dhi_d - i, Int(arr.lo[1]), Int(arr.lo[1]) + dims[1] - 1) : i
+                            j_mir = d == 2 ? clamp(2 * dhi_d - j, Int(arr.lo[2]), Int(arr.lo[2]) + dims[2] - 1) : j
+                            k_mir = d == 3 ? clamp(2 * dhi_d - k, Int(arr.lo[3]), Int(arr.lo[3]) + dims[3] - 1) : k
                             for c in 1:3
-                                arr[i, j, k, c] = (c == d) ? zero(FT) : arr[i_in, j_in, k_in, c]
+                                sgn = (c == d) ? -one(FT) : one(FT)
+                                arr[i, j, k, c] = sgn * arr[i_mir, j_mir, k_mir, c]
                             end
                         end
                     elseif btype_hi == LP.BC_FIXED
@@ -1679,12 +1685,19 @@ end
             @inbounds if btype_lo != LP.BC_PERIODIC && coord_d <= dlo_d
                 if pass == 1
                     if btype_lo == LP.BC_CONDUCTING
-                        i_edge = d == 1 ? dlo_d : i; j_edge = d == 2 ? dlo_d : j; k_edge = d == 3 ? dlo_d : k
-                        for c in 1:3
-                            if c != d
-                                arr[i, j, k, c] = zero(FT)
-                            elseif coord_d < dlo_d
-                                arr[i, j, k, c] = arr[i_edge, j_edge, k_edge, c]
+                        if coord_d == dlo_d
+                            for c in 1:3
+                                if c != d
+                                    arr[i, j, k, c] = zero(FT)
+                                end
+                            end
+                        else
+                            i_mir = d == 1 ? clamp(2 * dlo_d - i, Int(arr.lo[1]), Int(arr.lo[1]) + dims[1] - 1) : i
+                            j_mir = d == 2 ? clamp(2 * dlo_d - j, Int(arr.lo[2]), Int(arr.lo[2]) + dims[2] - 1) : j
+                            k_mir = d == 3 ? clamp(2 * dlo_d - k, Int(arr.lo[3]), Int(arr.lo[3]) + dims[3] - 1) : k
+                            for c in 1:3
+                                sgn = (c != d) ? -one(FT) : one(FT)
+                                arr[i, j, k, c] = sgn * arr[i_mir, j_mir, k_mir, c]
                             end
                         end
                     elseif LP._is_dirichlet_bc(btype_lo)
@@ -1715,12 +1728,19 @@ end
             elseif btype_hi != LP.BC_PERIODIC && coord_d >= dhi_d
                 if pass == 1
                     if btype_hi == LP.BC_CONDUCTING
-                        i_edge = d == 1 ? dhi_d : i; j_edge = d == 2 ? dhi_d : j; k_edge = d == 3 ? dhi_d : k
-                        for c in 1:3
-                            if c != d
-                                arr[i, j, k, c] = zero(FT)
-                            elseif coord_d > dhi_d
-                                arr[i, j, k, c] = arr[i_edge, j_edge, k_edge, c]
+                        if coord_d == dhi_d
+                            for c in 1:3
+                                if c != d
+                                    arr[i, j, k, c] = zero(FT)
+                                end
+                            end
+                        else
+                            i_mir = d == 1 ? clamp(2 * dhi_d - i, Int(arr.lo[1]), Int(arr.lo[1]) + dims[1] - 1) : i
+                            j_mir = d == 2 ? clamp(2 * dhi_d - j, Int(arr.lo[2]), Int(arr.lo[2]) + dims[2] - 1) : j
+                            k_mir = d == 3 ? clamp(2 * dhi_d - k, Int(arr.lo[3]), Int(arr.lo[3]) + dims[3] - 1) : k
+                            for c in 1:3
+                                sgn = (c != d) ? -one(FT) : one(FT)
+                                arr[i, j, k, c] = sgn * arr[i_mir, j_mir, k_mir, c]
                             end
                         end
                     elseif LP._is_dirichlet_bc(btype_hi)
@@ -2054,28 +2074,41 @@ end
 @kernel function _fold_wall_face_kernel!(
         d_mf, @Const(nc::Int), @Const(d::Int), @Const(face_idx::Int),
         @Const(g_idx::Int), @Const(in_idx::Int), @Const(is_lo::Bool),
-        @Const(mx::Int), @Const(my::Int), @Const(mz::Int), @Const(nf::Int),
+        @Const(is_ref::Bool), @Const(is_vector::Bool), @Const(zero_normal::Bool),
+        @Const(fx::Int), @Const(fy::Int), @Const(fz::Int), @Const(nf::Int),
     )
     lin = @index(Global, Linear)
-    if lin <= mx * my * mz * nf
-        tx0, ty0, tz0, fab_idx = _decode_4d(lin, mx, my, mz)
+    if lin <= fx * fy * fz * nf
+        tx0, ty0, tz0, fab_idx = _decode_4d(lin, fx, fy, fz)
         em = @inbounds d_mf[fab_idx]
-        vx = Int(em.valid_dims[1]); vy = Int(em.valid_dims[2]); vz = Int(em.valid_dims[3])
-        if tx0 < vx && ty0 < vy && tz0 < vz
+        arr = em.arr
+        dims = size(arr.data)
+        if tx0 < dims[1] && ty0 < dims[2] && tz0 < dims[3]
             vlo_d = Int(em.valid_lo[d])
             vhi_d = vlo_d + Int(em.valid_dims[d]) - 1
             if (is_lo && vlo_d == face_idx) || (!is_lo && vhi_d == face_idx)
-                i = Int(em.valid_lo[1]) + tx0
-                j = Int(em.valid_lo[2]) + ty0
-                k = Int(em.valid_lo[3]) + tz0
+                i = Int(arr.lo[1]) + tx0
+                j = Int(arr.lo[2]) + ty0
+                k = Int(arr.lo[3]) + tz0
                 coord_d = d == 1 ? i : (d == 2 ? j : k)
                 if coord_d == face_idx
                     ig = d == 1 ? g_idx : i; jg = d == 2 ? g_idx : j; kg = d == 3 ? g_idx : k
                     ii = d == 1 ? in_idx : i; ji = d == 2 ? in_idx : j; ki = d == 3 ? in_idx : k
-                    arr = em.arr
+                    FT = eltype(arr)
+                    z0 = zero(FT)
+                    two_t = FT(2)
                     @inbounds for n in 1:nc
-                        arr[ii, ji, ki, n] += arr[ig, jg, kg, n]
-                        arr[ig, jg, kg, n] = 0.0
+                        is_odd = is_ref && zero_normal && LP._is_odd_wall_comp(n, d, nc, is_vector)
+                        if is_odd
+                            arr[i, j, k, n] = z0
+                        else
+                            arr[i, j, k, n] *= two_t
+                        end
+                        if is_ref
+                            gval = arr[ig, jg, kg, n]
+                            arr[ii, ji, ki, n] += is_odd ? -gval : gval
+                        end
+                        arr[ig, jg, kg, n] = z0
                     end
                 end
             end
@@ -2084,30 +2117,107 @@ end
 end
 
 function LP._gpu_fold_wall_ghost_nodes!(
-        grid::LP.PICGrid, lev::Int, node_mf, pbc::LP.ParticleBCConfig,
+        grid::LP.PICGrid, lev::Int, node_mf, pbc::LP.ParticleBCConfig, is_vector::Bool,
+        zero_normal::Bool = true,
     )::Nothing
-    all(grid.config.is_periodic) && return nothing
+    (all(grid.config.is_periodic) || Int(AMReX.n_grow(node_mf)) == 0) && return nothing
     rx_dom, ry_dom, rz_dom = grid.domain_bounds[lev + 1]
     dlo = (first(rx_dom), first(ry_dom), first(rz_dom))
     dhi = (last(rx_dom) + 1, last(ry_dom) + 1, last(rz_dom) + 1)
     max_d = grid.is_fake_2d ? 2 : 3
     nc = Int(AMReX.n_comp(node_mf))
     _with_ext_stream(; sync_on_exit = true) do
-        d_mf = _get_desc(node_mf)
+        d_mf, fdims = _get_desc_and_fabdims(node_mf)
         backend = KA.get_backend(d_mf.entries)
-        mx = Int(d_mf.max_valid_dims[1]); my = Int(d_mf.max_valid_dims[2]); mz = Int(d_mf.max_valid_dims[3])
+        fx = Int(fdims[1]); fy = Int(fdims[2]); fz = Int(fdims[3])
         for d in 1:max_d
             grid.config.is_periodic[d] && continue
-            if pbc.lo[d] == LP.PBC_REFLECT
+            btype_lo = pbc.lo[d]
+            if LP._is_uncoupled_wall_pbc(btype_lo)
                 _launch_3d!(
-                    _fold_wall_face_kernel!, backend, mx, my, mz, d_mf.n_fabs,
-                    d_mf, nc, d, dlo[d], dlo[d] - 1, dlo[d] + 1, true, mx, my, mz, d_mf.n_fabs,
+                    _fold_wall_face_kernel!, backend, fx, fy, fz, d_mf.n_fabs,
+                    d_mf, nc, d, dlo[d], dlo[d] - 1, dlo[d] + 1, true,
+                    (btype_lo == LP.PBC_REFLECT), is_vector, zero_normal, fx, fy, fz, d_mf.n_fabs,
                 )
             end
-            if pbc.hi[d] == LP.PBC_REFLECT
+            btype_hi = pbc.hi[d]
+            if LP._is_uncoupled_wall_pbc(btype_hi)
                 _launch_3d!(
-                    _fold_wall_face_kernel!, backend, mx, my, mz, d_mf.n_fabs,
-                    d_mf, nc, d, dhi[d], dhi[d] + 1, dhi[d] - 1, false, mx, my, mz, d_mf.n_fabs,
+                    _fold_wall_face_kernel!, backend, fx, fy, fz, d_mf.n_fabs,
+                    d_mf, nc, d, dhi[d], dhi[d] + 1, dhi[d] - 1, false,
+                    (btype_hi == LP.PBC_REFLECT), is_vector, zero_normal, fx, fy, fz, d_mf.n_fabs,
+                )
+            end
+        end
+    end
+    return nothing
+end
+
+@kernel function _apply_mass_matrix_mirror_kernel!(
+        d_mf, @Const(n_blocks::Int), @Const(d::Int), @Const(face_idx::Int),
+        @Const(g_idx::Int), @Const(is_lo::Bool), @Const(is_ref::Bool),
+        @Const(fx::Int), @Const(fy::Int), @Const(fz::Int), @Const(nf::Int),
+    )
+    lin = @index(Global, Linear)
+    if lin <= fx * fy * fz * nf
+        tx0, ty0, tz0, fab_idx = _decode_4d(lin, fx, fy, fz)
+        em = @inbounds d_mf[fab_idx]
+        arr = em.arr
+        dims = size(arr.data)
+        if tx0 < dims[1] && ty0 < dims[2] && tz0 < dims[3]
+            vlo_d = Int(em.valid_lo[d])
+            vhi_d = vlo_d + Int(em.valid_dims[d]) - 1
+            if (is_lo && vlo_d == face_idx) || (!is_lo && vhi_d == face_idx)
+                i = Int(arr.lo[1]) + tx0
+                j = Int(arr.lo[2]) + ty0
+                k = Int(arr.lo[3]) + tz0
+                coord_d = d == 1 ? i : (d == 2 ? j : k)
+                if coord_d == face_idx
+                    ig = d == 1 ? g_idx : i; jg = d == 2 ? g_idx : j; kg = d == 3 ? g_idx : k
+                    FT = eltype(arr)
+                    z0 = zero(FT)
+                    two_t = FT(2)
+                    @inbounds for b in 0:(n_blocks - 1), col in 1:3, row in 1:3
+                        comp = 9 * b + 3 * (col - 1) + row
+                        coef = (is_ref && row == d) ? z0 : two_t
+                        arr[i, j, k, comp] *= coef
+                        arr[ig, jg, kg, comp] = z0
+                    end
+                end
+            end
+        end
+    end
+end
+
+function LP._gpu_apply_mass_matrix_mirror!(
+        grid::LP.PICGrid, lev::Int, mm_mf, pbc::LP.ParticleBCConfig, zero_normal::Bool,
+    )::Nothing
+    (all(grid.config.is_periodic) || Int(AMReX.n_grow(mm_mf)) == 0) && return nothing
+    rx_dom, ry_dom, rz_dom = grid.domain_bounds[lev + 1]
+    dlo = (first(rx_dom), first(ry_dom), first(rz_dom))
+    dhi = (last(rx_dom) + 1, last(ry_dom) + 1, last(rz_dom) + 1)
+    max_d = grid.is_fake_2d ? 2 : 3
+    n_blocks = Int(AMReX.n_comp(mm_mf)) ÷ 9
+    _with_ext_stream(; sync_on_exit = true) do
+        d_mf, fdims = _get_desc_and_fabdims(mm_mf)
+        backend = KA.get_backend(d_mf.entries)
+        fx = Int(fdims[1]); fy = Int(fdims[2]); fz = Int(fdims[3])
+        for d in 1:max_d
+            grid.config.is_periodic[d] && continue
+            btype_lo = pbc.lo[d]
+            if LP._is_uncoupled_wall_pbc(btype_lo)
+                _launch_3d!(
+                    _apply_mass_matrix_mirror_kernel!, backend, fx, fy, fz, d_mf.n_fabs,
+                    d_mf, n_blocks, d, dlo[d], dlo[d] - 1, true,
+                    (zero_normal && btype_lo == LP.PBC_REFLECT), fx, fy, fz, d_mf.n_fabs,
+                )
+            end
+            btype_hi = pbc.hi[d]
+            if LP._is_uncoupled_wall_pbc(btype_hi)
+                _launch_3d!(
+                    _apply_mass_matrix_mirror_kernel!, backend, fx, fy, fz, d_mf.n_fabs,
+                    d_mf, n_blocks, d, dhi[d], dhi[d] + 1, false,
+                    (zero_normal && btype_hi == LP.PBC_REFLECT), fx, fy, fz, d_mf.n_fabs,
                 )
             end
         end

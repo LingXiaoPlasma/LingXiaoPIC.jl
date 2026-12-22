@@ -102,6 +102,22 @@ function _encode_plot_var(v::String, nspec::Int, itot::Int, mom_slot_map::Dict{I
     return (code, Int32(slot))
 end
 
+@inline function _gpu_avg_n2c(arr, i::Int, j::Int, k::Int, c::Int, is_fake_2d::Bool)::Float64
+    if is_fake_2d
+        return 0.25 * (
+            Float64(arr[i, j, 0, c]) + Float64(arr[i + 1, j, 0, c]) +
+                Float64(arr[i, j + 1, 0, c]) + Float64(arr[i + 1, j + 1, 0, c])
+        )
+    else
+        return 0.125 * (
+            Float64(arr[i, j, k, c]) + Float64(arr[i + 1, j, k, c]) +
+                Float64(arr[i, j + 1, k, c]) + Float64(arr[i + 1, j + 1, k, c]) +
+                Float64(arr[i, j, k + 1, c]) + Float64(arr[i + 1, j, k + 1, c]) +
+                Float64(arr[i, j + 1, k + 1, c]) + Float64(arr[i + 1, j + 1, k + 1, c])
+        )
+    end
+end
+
 @kernel function _pack_plot_multifab_kernel!(
         d_out, @Const(d_B), @Const(d_E),
         @Const(d_J), @Const(has_J::Bool),
@@ -113,6 +129,7 @@ end
         @Const(d_cbn), @Const(has_cbn::Bool),
         @Const(d_mom_arrs), @Const(n_mom::Int),
         @Const(d_op_kind), @Const(d_op_slot), @Const(nvar::Int),
+        @Const(nodal::Bool), @Const(is_fake_2d::Bool),
         @Const(mx::Int), @Const(my::Int), @Const(mz::Int), @Const(nf::Int),
     )
     lin = @index(Global, Linear)
@@ -143,17 +160,20 @@ end
                 elseif kind == Int32(6)
                     out_arr[i, j, k, iv] = B_arr[i, j, k, 3]
                 elseif kind == Int32(7)
-                    out_arr[i, j, k, iv] = E_arr[i, j, k, 1]
+                    out_arr[i, j, k, iv] = nodal ? Float64(E_arr[i, j, k, 1]) : _gpu_avg_n2c(E_arr, i, j, k, 1, is_fake_2d)
                 elseif kind == Int32(8)
-                    out_arr[i, j, k, iv] = E_arr[i, j, k, 2]
+                    out_arr[i, j, k, iv] = nodal ? Float64(E_arr[i, j, k, 2]) : _gpu_avg_n2c(E_arr, i, j, k, 2, is_fake_2d)
                 elseif kind == Int32(9)
-                    out_arr[i, j, k, iv] = E_arr[i, j, k, 3]
+                    out_arr[i, j, k, iv] = nodal ? Float64(E_arr[i, j, k, 3]) : _gpu_avg_n2c(E_arr, i, j, k, 3, is_fake_2d)
                 elseif kind == Int32(10) && has_J
-                    out_arr[i, j, k, iv] = d_J[fab_idx].arr[i, j, k, 1]
+                    J_arr = d_J[fab_idx].arr
+                    out_arr[i, j, k, iv] = nodal ? Float64(J_arr[i, j, k, 1]) : _gpu_avg_n2c(J_arr, i, j, k, 1, is_fake_2d)
                 elseif kind == Int32(11) && has_J
-                    out_arr[i, j, k, iv] = d_J[fab_idx].arr[i, j, k, 2]
+                    J_arr = d_J[fab_idx].arr
+                    out_arr[i, j, k, iv] = nodal ? Float64(J_arr[i, j, k, 2]) : _gpu_avg_n2c(J_arr, i, j, k, 2, is_fake_2d)
                 elseif kind == Int32(12) && has_J
-                    out_arr[i, j, k, iv] = d_J[fab_idx].arr[i, j, k, 3]
+                    J_arr = d_J[fab_idx].arr
+                    out_arr[i, j, k, iv] = nodal ? Float64(J_arr[i, j, k, 3]) : _gpu_avg_n2c(J_arr, i, j, k, 3, is_fake_2d)
                 elseif kind == Int32(13) && has_Pe
                     out_arr[i, j, k, iv] = d_Pe[fab_idx].arr[i, j, k, 1]
                 elseif kind == Int32(14) && has_divB
@@ -177,36 +197,42 @@ end
                     slot = Int(d_op_slot[iv])
                     m_arr = d_mom_arrs[(slot - 1) * nf + fab_idx]
                     if kind == Int32(16)
-                        out_arr[i, j, k, iv] = m_arr[i, j, k, LP.iRho_]
+                        out_arr[i, j, k, iv] = nodal ? Float64(m_arr[i, j, k, LP.iRho_]) : _gpu_avg_n2c(m_arr, i, j, k, LP.iRho_, is_fake_2d)
                     elseif kind == Int32(17)
-                        rho = m_arr[i, j, k, LP.iRho_]
-                        out_arr[i, j, k, iv] = abs(rho) > 1.0e-30 ? m_arr[i, j, k, LP.iUx_] / rho : 0.0
+                        rho = nodal ? Float64(m_arr[i, j, k, LP.iRho_]) : _gpu_avg_n2c(m_arr, i, j, k, LP.iRho_, is_fake_2d)
+                        mu = nodal ? Float64(m_arr[i, j, k, LP.iUx_]) : _gpu_avg_n2c(m_arr, i, j, k, LP.iUx_, is_fake_2d)
+                        out_arr[i, j, k, iv] = abs(rho) > 1.0e-30 ? mu / rho : 0.0
                     elseif kind == Int32(18)
-                        rho = m_arr[i, j, k, LP.iRho_]
-                        out_arr[i, j, k, iv] = abs(rho) > 1.0e-30 ? m_arr[i, j, k, LP.iUy_] / rho : 0.0
+                        rho = nodal ? Float64(m_arr[i, j, k, LP.iRho_]) : _gpu_avg_n2c(m_arr, i, j, k, LP.iRho_, is_fake_2d)
+                        mv = nodal ? Float64(m_arr[i, j, k, LP.iUy_]) : _gpu_avg_n2c(m_arr, i, j, k, LP.iUy_, is_fake_2d)
+                        out_arr[i, j, k, iv] = abs(rho) > 1.0e-30 ? mv / rho : 0.0
                     elseif kind == Int32(19)
-                        rho = m_arr[i, j, k, LP.iRho_]
-                        out_arr[i, j, k, iv] = abs(rho) > 1.0e-30 ? m_arr[i, j, k, LP.iUz_] / rho : 0.0
+                        rho = nodal ? Float64(m_arr[i, j, k, LP.iRho_]) : _gpu_avg_n2c(m_arr, i, j, k, LP.iRho_, is_fake_2d)
+                        mw = nodal ? Float64(m_arr[i, j, k, LP.iUz_]) : _gpu_avg_n2c(m_arr, i, j, k, LP.iUz_, is_fake_2d)
+                        out_arr[i, j, k, iv] = abs(rho) > 1.0e-30 ? mw / rho : 0.0
                     elseif kind == Int32(20)
-                        out_arr[i, j, k, iv] = (m_arr[i, j, k, LP.iPxx_] + m_arr[i, j, k, LP.iPyy_] + m_arr[i, j, k, LP.iPzz_]) / 3.0
+                        pxx = nodal ? Float64(m_arr[i, j, k, LP.iPxx_]) : _gpu_avg_n2c(m_arr, i, j, k, LP.iPxx_, is_fake_2d)
+                        pyy = nodal ? Float64(m_arr[i, j, k, LP.iPyy_]) : _gpu_avg_n2c(m_arr, i, j, k, LP.iPyy_, is_fake_2d)
+                        pzz = nodal ? Float64(m_arr[i, j, k, LP.iPzz_]) : _gpu_avg_n2c(m_arr, i, j, k, LP.iPzz_, is_fake_2d)
+                        out_arr[i, j, k, iv] = (pxx + pyy + pzz) / 3.0
                     elseif kind == Int32(21)
-                        out_arr[i, j, k, iv] = m_arr[i, j, k, LP.iPxx_]
+                        out_arr[i, j, k, iv] = nodal ? Float64(m_arr[i, j, k, LP.iPxx_]) : _gpu_avg_n2c(m_arr, i, j, k, LP.iPxx_, is_fake_2d)
                     elseif kind == Int32(22)
-                        out_arr[i, j, k, iv] = m_arr[i, j, k, LP.iPyy_]
+                        out_arr[i, j, k, iv] = nodal ? Float64(m_arr[i, j, k, LP.iPyy_]) : _gpu_avg_n2c(m_arr, i, j, k, LP.iPyy_, is_fake_2d)
                     elseif kind == Int32(23)
-                        out_arr[i, j, k, iv] = m_arr[i, j, k, LP.iPzz_]
+                        out_arr[i, j, k, iv] = nodal ? Float64(m_arr[i, j, k, LP.iPzz_]) : _gpu_avg_n2c(m_arr, i, j, k, LP.iPzz_, is_fake_2d)
                     elseif kind == Int32(24)
-                        out_arr[i, j, k, iv] = m_arr[i, j, k, LP.iPxy_]
+                        out_arr[i, j, k, iv] = nodal ? Float64(m_arr[i, j, k, LP.iPxy_]) : _gpu_avg_n2c(m_arr, i, j, k, LP.iPxy_, is_fake_2d)
                     elseif kind == Int32(25)
-                        out_arr[i, j, k, iv] = m_arr[i, j, k, LP.iPxz_]
+                        out_arr[i, j, k, iv] = nodal ? Float64(m_arr[i, j, k, LP.iPxz_]) : _gpu_avg_n2c(m_arr, i, j, k, LP.iPxz_, is_fake_2d)
                     elseif kind == Int32(26)
-                        out_arr[i, j, k, iv] = m_arr[i, j, k, LP.iPyz_]
+                        out_arr[i, j, k, iv] = nodal ? Float64(m_arr[i, j, k, LP.iPyz_]) : _gpu_avg_n2c(m_arr, i, j, k, LP.iPyz_, is_fake_2d)
                     elseif kind == Int32(27)
-                        out_arr[i, j, k, iv] = m_arr[i, j, k, LP.iPpar_]
+                        out_arr[i, j, k, iv] = nodal ? Float64(m_arr[i, j, k, LP.iPpar_]) : _gpu_avg_n2c(m_arr, i, j, k, LP.iPpar_, is_fake_2d)
                     elseif kind == Int32(28)
-                        out_arr[i, j, k, iv] = m_arr[i, j, k, LP.iPperp_]
+                        out_arr[i, j, k, iv] = nodal ? Float64(m_arr[i, j, k, LP.iPperp_]) : _gpu_avg_n2c(m_arr, i, j, k, LP.iPperp_, is_fake_2d)
                     elseif kind == Int32(29)
-                        out_arr[i, j, k, iv] = m_arr[i, j, k, LP.iNum_]
+                        out_arr[i, j, k, iv] = nodal ? Float64(m_arr[i, j, k, LP.iNum_]) : _gpu_avg_n2c(m_arr, i, j, k, LP.iNum_, is_fake_2d)
                     end
                 end
             end
@@ -225,8 +251,9 @@ end
 
 function LP._gpu_pack_plot_multifab!(
         mf_out::AMReX.JlMultiFab, sim::LP.AbstractSimulation, lev::Int,
-        cB::AMReX.JlMultiFab, cE::AMReX.JlMultiFab, cJ, cDivB, cDivE, cPe, cB0,
-        cMom_keys::Vector{Any}, cMom_vals::Vector{Any}, varnames::Vector{String},
+        B_src::AMReX.JlMultiFab, E_src::AMReX.JlMultiFab, J_src, divB_src, divE_src, Pe_src, B0_src,
+        mom_keys::Vector{Any}, mom_vals::Vector{Any}, varnames::Vector{String};
+        nodal::Bool = false, is_fake_2d::Bool = sim.grid.is_fake_2d,
     )::Nothing
     grid = sim.grid
     backend = _grid_backend(grid)
@@ -239,8 +266,8 @@ function LP._gpu_pack_plot_multifab!(
     itot = nspec + 1
 
     mom_slot_map = Dict{Int, Int}()
-    for idx in eachindex(cMom_keys)
-        mom_slot_map[Int(cMom_keys[idx])] = idx
+    for idx in eachindex(mom_keys)
+        mom_slot_map[Int(mom_keys[idx])] = idx
     end
 
     h_kind = Vector{Int32}(undef, nvar)
@@ -253,32 +280,34 @@ function LP._gpu_pack_plot_multifab!(
     copyto!(d_kind, 1, h_kind, 1, nvar)
     copyto!(d_slot, 1, h_slot, 1, nvar)
 
-    desc_B = _get_desc(cB)
-    desc_E = _get_desc(cE)
-    desc_J = cJ === nothing ? desc_B : _get_desc(cJ)
-    desc_divB = cDivB === nothing ? desc_B : _get_desc(cDivB)
-    desc_divE = cDivE === nothing ? desc_B : _get_desc(cDivE)
-    desc_Pe = cPe === nothing ? desc_B : _get_desc(cPe)
-    desc_B0 = cB0 === nothing ? desc_B : _get_desc(cB0)
+    desc_B = _get_desc(B_src)
+    desc_E = _get_desc(E_src)
+    desc_J = J_src === nothing ? desc_B : _get_desc(J_src)
+    desc_divB = divB_src === nothing ? desc_B : _get_desc(divB_src)
+    desc_divE = divE_src === nothing ? desc_B : _get_desc(divE_src)
+    desc_Pe = Pe_src === nothing ? desc_B : _get_desc(Pe_src)
+    desc_B0 = B0_src === nothing ? desc_B : _get_desc(B0_src)
     need_cs = any(v -> v in ("body", "bodySurf", "bodyInt"), varnames)
-    need_cbn = grid.config.use_body && !isempty(grid.cell_body_normal) &&
+    bnorm_vec = nodal ? grid.node_body_normal : grid.cell_body_normal
+    need_cbn = grid.config.use_body && !isempty(bnorm_vec) &&
         any(v -> v in ("bodyNx", "bodyNy", "bodyNz"), varnames)
-    desc_cs = _get_desc(grid.cell_status[lev + 1])
-    desc_cbn = need_cbn ? _get_desc(grid.cell_body_normal[lev + 1]) : desc_B
+    status_mf = nodal ? grid.node_status[lev + 1] : grid.cell_status[lev + 1]
+    desc_cs = _get_desc(status_mf)
+    desc_cbn = need_cbn ? _get_desc(bnorm_vec[lev + 1]) : desc_B
 
-    n_mom = length(cMom_vals)
+    n_mom = length(mom_vals)
     ArrT = fieldtype(eltype(desc_B.entries), :arr)
     d_mom_arrs = if n_mom > 0
         h_arrs = Vector{ArrT}(undef, n_mom * nf)
         for s_idx in 1:n_mom
-            _fill_mf_device_arrs!(h_arrs, cMom_vals[s_idx], (s_idx - 1) * nf)
+            _fill_mf_device_arrs!(h_arrs, mom_vals[s_idx], (s_idx - 1) * nf)
         end
         da = KA.allocate(backend, ArrT, n_mom * nf)
         copyto!(da, 1, h_arrs, 1, n_mom * nf)
         da
     else
         h_arrs = Vector{ArrT}(undef, nf)
-        _fill_mf_device_arrs!(h_arrs, cB, 0)
+        _fill_mf_device_arrs!(h_arrs, B_src, 0)
         da = KA.allocate(backend, ArrT, 1)
         copyto!(da, 1, h_arrs, 1, 1)
         da
@@ -290,15 +319,16 @@ function LP._gpu_pack_plot_multifab!(
             _pack_plot_multifab_kernel!, backend,
             mx, my, mz, Int(nf),
             desc_out, desc_B, desc_E,
-            desc_J, cJ !== nothing,
-            desc_divB, cDivB !== nothing,
-            desc_divE, cDivE !== nothing,
-            desc_Pe, cPe !== nothing,
-            desc_B0, cB0 !== nothing,
+            desc_J, J_src !== nothing,
+            desc_divB, divB_src !== nothing,
+            desc_divE, divE_src !== nothing,
+            desc_Pe, Pe_src !== nothing,
+            desc_B0, B0_src !== nothing,
             desc_cs, need_cs,
             desc_cbn, need_cbn,
             d_mom_arrs, n_mom,
             d_kind, d_slot, nvar,
+            nodal, is_fake_2d,
             mx, my, mz, Int(nf),
         )
     end

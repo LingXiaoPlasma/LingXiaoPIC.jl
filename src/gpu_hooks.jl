@@ -132,9 +132,15 @@ end
 end
 
 @noinline function _gpu_fold_wall_ghost_nodes!(
-        ::Any, ::Int, ::Any, ::ParticleBCConfig,
+        ::Any, ::Int, ::Any, ::ParticleBCConfig, ::Bool, ::Bool = true,
     )::Nothing
     return _ka_ext_missing("_gpu_fold_wall_ghost_nodes!")
+end
+
+@noinline function _gpu_apply_mass_matrix_mirror!(
+        ::Any, ::Int, ::Any, ::ParticleBCConfig, ::Bool,
+    )::Nothing
+    return _ka_ext_missing("_gpu_apply_mass_matrix_mirror!")
 end
 
 @noinline function _gpu_apply_absorbing_layer!(
@@ -372,6 +378,14 @@ end
     return _ka_ext_missing("_gpu_divE_cleaning!")
 end
 
+@noinline function _gpu_deposit_divE_center_mm!(::Any, ::Any, ::Bool)::Nothing
+    return _ka_ext_missing("_gpu_deposit_divE_center_mm!")
+end
+
+@noinline function _gpu_shift_particles_divE_center_mm!(::Any, ::Any, ::Any, ::Any, ::Symbol, ::Float64)::Nothing
+    return _ka_ext_missing("_gpu_shift_particles_divE_center_mm!")
+end
+
 @noinline function _gpu_step_implicit_pic_cc!(::Any, ::Float64)::Nothing
     return _ka_ext_missing("_gpu_step_implicit_pic_cc!")
 end
@@ -390,6 +404,12 @@ end
         ::Any, ::Any, ::Any, ::Int, ::FieldBCConfig,
     )::Nothing
     return _ka_ext_missing("_gpu_copy_dirichlet_E_nodes!")
+end
+
+@noinline function _gpu_copy_conducting_wall_Et!(
+        ::Any, ::Any, ::Any, ::Int, ::FieldBCConfig,
+    )::Nothing
+    return _ka_ext_missing("_gpu_copy_conducting_wall_Et!")
 end
 
 @noinline function _gpu_apply_coulomb_collisions!(

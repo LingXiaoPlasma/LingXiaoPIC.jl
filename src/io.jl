@@ -25,10 +25,13 @@ end
 
 """
     PlotSpec(; prefix="plt", format=:amrex, vars=["{fluid}"], real4=true,
-               include_particles=false, lev=0, plot_min=nothing, plot_max=nothing,
-               headline="LingXiaoPIC.jl output")
+               include_particles=false, nodal=false, lev=0, plot_min=nothing,
+               plot_max=nothing, headline="LingXiaoPIC.jl output")
 
 Specification for a simulation output stream (`format ∈ (:amrex, :amrex_hdf5, :idl_out)`).
+When `nodal = false` (default), all variables are saved on the uniform cell-centered grid
+`(Nx, Ny, Nz)`. When `nodal = true`, all variables are saved on the uniform nodal grid
+`(Nx + 1, Ny + 1, Nz + 1)` (with `Nz = 1` in fake-2D).
 """
 Base.@kwdef struct PlotSpec
     prefix::String = "plt"
@@ -36,6 +39,7 @@ Base.@kwdef struct PlotSpec
     vars::Vector{String} = ["{fluid}"]
     real4::Bool = true
     include_particles::Bool = false
+    nodal::Bool = false
     lev::Int = 0
     plot_min::Union{Nothing, NTuple{3, Float64}} = nothing
     plot_max::Union{Nothing, NTuple{3, Float64}} = nothing
@@ -102,7 +106,23 @@ function _sim_node_J(sim::AbstractSimulation)
     end
 end
 
-function _pack_plot_multifabs(sim::AbstractSimulation, varnames::Vector{String})
+@inline function _avg_n2c(arr, i::Int, j::Int, k::Int, c::Int, is_fake_2d::Bool)::Float64
+    if is_fake_2d
+        return 0.25 * (
+            Float64(arr[i, j, 0, c]) + Float64(arr[i + 1, j, 0, c]) +
+                Float64(arr[i, j + 1, 0, c]) + Float64(arr[i + 1, j + 1, 0, c])
+        )
+    else
+        return 0.125 * (
+            Float64(arr[i, j, k, c]) + Float64(arr[i + 1, j, k, c]) +
+                Float64(arr[i, j + 1, k, c]) + Float64(arr[i + 1, j + 1, k, c]) +
+                Float64(arr[i, j, k + 1, c]) + Float64(arr[i + 1, j, k + 1, c]) +
+                Float64(arr[i, j + 1, k + 1, c]) + Float64(arr[i + 1, j + 1, k + 1, c])
+        )
+    end
+end
+
+function _pack_plot_multifabs(sim::AbstractSimulation, varnames::Vector{String}; nodal::Bool = false)
     grid = sim.grid
     nlev = n_levels(grid)
     nvar = length(varnames)
@@ -121,76 +141,104 @@ function _pack_plot_multifabs(sim::AbstractSimulation, varnames::Vector{String})
 
     node_J = _sim_node_J(sim)
     out_mfs = Vector{AMReX.JlMultiFabAllocated}(undef, nlev)
+    need_J = any(v -> v in ("Jx", "Jy", "Jz"), varnames)
+    need_Pe = (sim isa HybridSimulation) && any(v -> v == "Pe", varnames)
+    need_divB = any(v -> v == "divB", varnames)
+    need_divE = any(v -> v == "divE", varnames)
+    need_body_status = any(v -> v in ("body", "bodySurf", "bodyInt"), varnames)
+    bnorm_vec = nodal ? grid.node_body_normal : grid.cell_body_normal
+    need_body_norm = grid.config.use_body && !isempty(bnorm_vec) &&
+        any(v -> v in ("bodyNx", "bodyNy", "bodyNz"), varnames)
 
     _with_gpu_stream(grid; sync_on_exit = true) do
         for lev in 0:(nlev - 1)
-            mf = allocate_cell_mf(grid, lev, nvar, 0; init_val = 0.0)
-            cB = sim.center_B[lev + 1]
-            nE = sim.node_E[lev + 1]
-            nJ = node_J[lev + 1]
+            L = lev + 1
+            mf = nodal ? allocate_node_mf(grid, lev, nvar, 0; init_val = 0.0) :
+                allocate_cell_mf(grid, lev, nvar, 0; init_val = 0.0)
+            B_src = nodal ? sim.node_B[L] : sim.center_B[L]
+            B0_src = sim.b0 !== nothing ? (nodal ? sim.b0.node_B0[L] : sim.b0.center_B0[L]) : nothing
+            E_src = sim.node_E[L]
+            J_src = need_J ? node_J[L] : nothing
             inv_dx = inv_cell_size(grid, lev)
 
-            # Temporary cell-centered buffers for nodal fields
-            cE = allocate_cell_mf(grid, lev, 3, 0)
-            average_node_to_center!(nE, cE; is_fake_2d = is_fake_2d)
-
-            need_J = any(v -> v in ("Jx", "Jy", "Jz"), varnames)
-            cJ = need_J ? allocate_cell_mf(grid, lev, 3, 0) : nothing
-            if need_J
-                average_node_to_center!(nJ, cJ; is_fake_2d = is_fake_2d)
+            Pe_src = if need_Pe
+                if nodal
+                    pe_tmp = allocate_cell_mf(grid, lev, 1, 1; init_val = 0.0)
+                    AMReX.copy!(pe_tmp, sim.center_Pe[L], 0, 0, 1, 0)
+                    apply_pe_zero_gradient_bc!(grid, lev, pe_tmp)
+                    nPe = allocate_node_mf(grid, lev, 1, 0)
+                    average_center_to_node!(pe_tmp, nPe; is_fake_2d = is_fake_2d)
+                    nPe
+                else
+                    sim.center_Pe[L]
+                end
+            else
+                nothing
             end
 
-            need_divB = any(v -> v == "divB", varnames)
-            cDivB = need_divB ? allocate_cell_mf(grid, lev, 1, 0) : nothing
-            if need_divB
-                div_center_to_center!(cB, cDivB, inv_dx; is_fake_2d = is_fake_2d)
+            divB_src = if need_divB
+                if nodal
+                    nDivB = allocate_node_mf(grid, lev, 1, 0)
+                    div_center_to_node!(sim.center_B[L], nDivB, inv_dx; is_fake_2d = is_fake_2d)
+                    nDivB
+                else
+                    cDivB = allocate_cell_mf(grid, lev, 1, 0)
+                    div_center_to_center!(sim.center_B[L], cDivB, inv_dx; is_fake_2d = is_fake_2d)
+                    cDivB
+                end
+            else
+                nothing
             end
 
-            need_divE = any(v -> v == "divE", varnames)
-            cDivE = need_divE ? allocate_cell_mf(grid, lev, 1, 0) : nothing
-            if need_divE
-                div_node_to_center!(nE, cDivE, inv_dx; is_fake_2d = is_fake_2d)
+            divE_src = if need_divE
+                if nodal
+                    cDivE = allocate_cell_mf(grid, lev, 1, 1; init_val = 0.0)
+                    div_node_to_center!(E_src, cDivE, inv_dx; is_fake_2d = is_fake_2d)
+                    apply_pe_zero_gradient_bc!(grid, lev, cDivE)
+                    nDivE = allocate_node_mf(grid, lev, 1, 0)
+                    average_center_to_node!(cDivE, nDivE; is_fake_2d = is_fake_2d)
+                    nDivE
+                else
+                    cDivE = allocate_cell_mf(grid, lev, 1, 0)
+                    div_node_to_center!(E_src, cDivE, inv_dx; is_fake_2d = is_fake_2d)
+                    cDivE
+                end
+            else
+                nothing
             end
 
-            # Pre-average any requested species/total moment MultiFabs to cell centers
-            cMom_cache = Dict{Int, AMReX.JlMultiFabAllocated}()
+            # Reference native nodal moments directly (fused n->c averaging when nodal=false; zero temp MFs)
+            mom_cache = Dict{Int, AMReX.JlMultiFabAllocated}()
             for v in varnames
-                base, sp1 = _parse_species_var(v)
-                if sp1 >= 1 && sp1 <= nspec && !haskey(cMom_cache, sp1)
-                    cm = allocate_cell_mf(grid, lev, nMoments, 0)
-                    average_node_to_center!(sim.node_plasma[sp1][lev + 1], cm; is_fake_2d = is_fake_2d)
-                    cMom_cache[sp1] = cm
-                elseif v in ("rho", "ux", "uy", "uz", "p") && !haskey(cMom_cache, itot)
-                    cm = allocate_cell_mf(grid, lev, nMoments, 0)
-                    average_node_to_center!(sim.node_plasma[itot][lev + 1], cm; is_fake_2d = is_fake_2d)
-                    cMom_cache[itot] = cm
+                _, sp1 = _parse_species_var(v)
+                if sp1 >= 1 && sp1 <= nspec && !haskey(mom_cache, sp1)
+                    mom_cache[sp1] = sim.node_plasma[sp1][L]
+                elseif v in ("rho", "ux", "uy", "uz", "p") && !haskey(mom_cache, itot)
+                    mom_cache[itot] = sim.node_plasma[itot][L]
                 end
             end
 
-            need_body_status = any(v -> v in ("body", "bodySurf", "bodyInt"), varnames)
-            need_body_norm = grid.config.use_body && !isempty(grid.cell_body_normal) &&
-                any(v -> v in ("bodyNx", "bodyNy", "bodyNz"), varnames)
-
             if grid.is_gpu
-                cMom_keys = Any[k for k in keys(cMom_cache)]
-                cMom_vals = Any[cMom_cache[k] for k in cMom_keys]
+                mom_keys = Any[k for k in keys(mom_cache)]
+                mom_vals = Any[mom_cache[k] for k in mom_keys]
                 _gpu_pack_plot_multifab!(
-                    mf, sim, lev, cB, cE, cJ, cDivB, cDivE,
-                    sim isa HybridSimulation ? sim.center_Pe[lev + 1] : nothing,
-                    sim.b0 !== nothing ? sim.b0.center_B0[lev + 1] : nothing,
-                    cMom_keys, cMom_vals, varnames,
+                    mf, sim, lev, B_src, E_src, J_src, divB_src, divE_src,
+                    Pe_src, B0_src, mom_keys, mom_vals, varnames;
+                    nodal = nodal, is_fake_2d = is_fake_2d,
                 )
             else
+                status_mf = nodal ? grid.node_status[L] : grid.cell_status[L]
+                bnorm_mf = need_body_norm ? bnorm_vec[L] : nothing
                 AMReX.each_fab(mf) do mfi, vbx, arr_out
-                    arr_B = AMReX.array4(cB, mfi)
-                    arr_E = AMReX.array4(cE, mfi)
-                    arr_J = need_J ? AMReX.array4(cJ, mfi) : nothing
-                    arr_divB = need_divB ? AMReX.array4(cDivB, mfi) : nothing
-                    arr_divE = need_divE ? AMReX.array4(cDivE, mfi) : nothing
-                    arr_Pe = (sim isa HybridSimulation) ? AMReX.array4(sim.center_Pe[lev + 1], mfi) : nothing
-                    arr_B0 = (sim.b0 !== nothing) ? AMReX.array4(sim.b0.center_B0[lev + 1], mfi) : nothing
-                    arr_cs = need_body_status ? AMReX.iarray4(grid.cell_status[lev + 1], mfi) : nothing
-                    arr_cbn = need_body_norm ? AMReX.array4(grid.cell_body_normal[lev + 1], mfi) : nothing
+                    arr_B = AMReX.array4(B_src, mfi)
+                    arr_E = AMReX.array4(E_src, mfi)
+                    arr_J = need_J ? AMReX.array4(J_src, mfi) : nothing
+                    arr_divB = need_divB ? AMReX.array4(divB_src, mfi) : nothing
+                    arr_divE = need_divE ? AMReX.array4(divE_src, mfi) : nothing
+                    arr_Pe = need_Pe ? AMReX.array4(Pe_src, mfi) : nothing
+                    arr_B0 = B0_src !== nothing ? AMReX.array4(B0_src, mfi) : nothing
+                    arr_cs = need_body_status ? AMReX.iarray4(status_mf, mfi) : nothing
+                    arr_cbn = need_body_norm ? AMReX.array4(bnorm_mf, mfi) : nothing
                     rx, ry, rz = AMReX.bounds(vbx)
 
                     for (iv, v) in enumerate(varnames)
@@ -219,28 +267,64 @@ function _pack_plot_multifabs(sim::AbstractSimulation, varnames::Vector{String})
                                 arr_out[i, j, k, iv] = arr_B[i, j, k, 3]
                             end
                         elseif v == "Ex"
-                            @inbounds for k in rz, j in ry, i in rx
-                                arr_out[i, j, k, iv] = arr_E[i, j, k, 1]
+                            if nodal
+                                @inbounds for k in rz, j in ry, i in rx
+                                    arr_out[i, j, k, iv] = arr_E[i, j, k, 1]
+                                end
+                            else
+                                @inbounds for k in rz, j in ry, i in rx
+                                    arr_out[i, j, k, iv] = _avg_n2c(arr_E, i, j, k, 1, is_fake_2d)
+                                end
                             end
                         elseif v == "Ey"
-                            @inbounds for k in rz, j in ry, i in rx
-                                arr_out[i, j, k, iv] = arr_E[i, j, k, 2]
+                            if nodal
+                                @inbounds for k in rz, j in ry, i in rx
+                                    arr_out[i, j, k, iv] = arr_E[i, j, k, 2]
+                                end
+                            else
+                                @inbounds for k in rz, j in ry, i in rx
+                                    arr_out[i, j, k, iv] = _avg_n2c(arr_E, i, j, k, 2, is_fake_2d)
+                                end
                             end
                         elseif v == "Ez"
-                            @inbounds for k in rz, j in ry, i in rx
-                                arr_out[i, j, k, iv] = arr_E[i, j, k, 3]
+                            if nodal
+                                @inbounds for k in rz, j in ry, i in rx
+                                    arr_out[i, j, k, iv] = arr_E[i, j, k, 3]
+                                end
+                            else
+                                @inbounds for k in rz, j in ry, i in rx
+                                    arr_out[i, j, k, iv] = _avg_n2c(arr_E, i, j, k, 3, is_fake_2d)
+                                end
                             end
                         elseif v == "Jx" && arr_J !== nothing
-                            @inbounds for k in rz, j in ry, i in rx
-                                arr_out[i, j, k, iv] = arr_J[i, j, k, 1]
+                            if nodal
+                                @inbounds for k in rz, j in ry, i in rx
+                                    arr_out[i, j, k, iv] = arr_J[i, j, k, 1]
+                                end
+                            else
+                                @inbounds for k in rz, j in ry, i in rx
+                                    arr_out[i, j, k, iv] = _avg_n2c(arr_J, i, j, k, 1, is_fake_2d)
+                                end
                             end
                         elseif v == "Jy" && arr_J !== nothing
-                            @inbounds for k in rz, j in ry, i in rx
-                                arr_out[i, j, k, iv] = arr_J[i, j, k, 2]
+                            if nodal
+                                @inbounds for k in rz, j in ry, i in rx
+                                    arr_out[i, j, k, iv] = arr_J[i, j, k, 2]
+                                end
+                            else
+                                @inbounds for k in rz, j in ry, i in rx
+                                    arr_out[i, j, k, iv] = _avg_n2c(arr_J, i, j, k, 2, is_fake_2d)
+                                end
                             end
                         elseif v == "Jz" && arr_J !== nothing
-                            @inbounds for k in rz, j in ry, i in rx
-                                arr_out[i, j, k, iv] = arr_J[i, j, k, 3]
+                            if nodal
+                                @inbounds for k in rz, j in ry, i in rx
+                                    arr_out[i, j, k, iv] = arr_J[i, j, k, 3]
+                                end
+                            else
+                                @inbounds for k in rz, j in ry, i in rx
+                                    arr_out[i, j, k, iv] = _avg_n2c(arr_J, i, j, k, 3, is_fake_2d)
+                                end
                             end
                         elseif v == "Pe" && arr_Pe !== nothing
                             @inbounds for k in rz, j in ry, i in rx
@@ -280,19 +364,27 @@ function _pack_plot_multifabs(sim::AbstractSimulation, varnames::Vector{String})
                                 arr_out[i, j, k, iv] = arr_cbn[i, j, k, 3]
                             end
                         elseif v in ("rho", "ux", "uy", "uz", "p")
-                            arr_m = AMReX.array4(cMom_cache[itot], mfi)
-                            _fill_moment_var!(arr_out, arr_m, iv, v, rx, ry, rz)
+                            arr_m = AMReX.array4(mom_cache[itot], mfi)
+                            if nodal
+                                _fill_moment_var!(arr_out, arr_m, iv, v, rx, ry, rz)
+                            else
+                                _fill_moment_var_n2c!(arr_out, arr_m, iv, v, rx, ry, rz, is_fake_2d)
+                            end
                         else
                             base, sp1 = _parse_species_var(v)
-                            if sp1 >= 1 && sp1 <= nspec && haskey(cMom_cache, sp1)
-                                arr_m = AMReX.array4(cMom_cache[sp1], mfi)
-                                _fill_moment_var!(arr_out, arr_m, iv, base, rx, ry, rz)
+                            if sp1 >= 1 && sp1 <= nspec && haskey(mom_cache, sp1)
+                                arr_m = AMReX.array4(mom_cache[sp1], mfi)
+                                if nodal
+                                    _fill_moment_var!(arr_out, arr_m, iv, base, rx, ry, rz)
+                                else
+                                    _fill_moment_var_n2c!(arr_out, arr_m, iv, base, rx, ry, rz, is_fake_2d)
+                                end
                             end
                         end
                     end
                 end
             end
-            out_mfs[lev + 1] = mf
+            out_mfs[L] = mf
         end
     end
     return out_mfs
@@ -362,27 +454,100 @@ function _fill_moment_var!(arr_out, arr_m, iv::Int, base::String, rx, ry, rz)
     return nothing
 end
 
+function _fill_moment_var_n2c!(arr_out, arr_m, iv::Int, base::String, rx, ry, rz, is_fake_2d::Bool)
+    if base == "rho"
+        @inbounds for k in rz, j in ry, i in rx
+            arr_out[i, j, k, iv] = _avg_n2c(arr_m, i, j, k, iRho_, is_fake_2d)
+        end
+    elseif base == "ux"
+        @inbounds for k in rz, j in ry, i in rx
+            rho = _avg_n2c(arr_m, i, j, k, iRho_, is_fake_2d)
+            arr_out[i, j, k, iv] = abs(rho) > 1.0e-30 ? _avg_n2c(arr_m, i, j, k, iUx_, is_fake_2d) / rho : 0.0
+        end
+    elseif base == "uy"
+        @inbounds for k in rz, j in ry, i in rx
+            rho = _avg_n2c(arr_m, i, j, k, iRho_, is_fake_2d)
+            arr_out[i, j, k, iv] = abs(rho) > 1.0e-30 ? _avg_n2c(arr_m, i, j, k, iUy_, is_fake_2d) / rho : 0.0
+        end
+    elseif base == "uz"
+        @inbounds for k in rz, j in ry, i in rx
+            rho = _avg_n2c(arr_m, i, j, k, iRho_, is_fake_2d)
+            arr_out[i, j, k, iv] = abs(rho) > 1.0e-30 ? _avg_n2c(arr_m, i, j, k, iUz_, is_fake_2d) / rho : 0.0
+        end
+    elseif base == "p"
+        @inbounds for k in rz, j in ry, i in rx
+            arr_out[i, j, k, iv] = (
+                _avg_n2c(arr_m, i, j, k, iPxx_, is_fake_2d) +
+                    _avg_n2c(arr_m, i, j, k, iPyy_, is_fake_2d) +
+                    _avg_n2c(arr_m, i, j, k, iPzz_, is_fake_2d)
+            ) / 3.0
+        end
+    elseif base == "pXX"
+        @inbounds for k in rz, j in ry, i in rx
+            arr_out[i, j, k, iv] = _avg_n2c(arr_m, i, j, k, iPxx_, is_fake_2d)
+        end
+    elseif base == "pYY"
+        @inbounds for k in rz, j in ry, i in rx
+            arr_out[i, j, k, iv] = _avg_n2c(arr_m, i, j, k, iPyy_, is_fake_2d)
+        end
+    elseif base == "pZZ"
+        @inbounds for k in rz, j in ry, i in rx
+            arr_out[i, j, k, iv] = _avg_n2c(arr_m, i, j, k, iPzz_, is_fake_2d)
+        end
+    elseif base == "pXY"
+        @inbounds for k in rz, j in ry, i in rx
+            arr_out[i, j, k, iv] = _avg_n2c(arr_m, i, j, k, iPxy_, is_fake_2d)
+        end
+    elseif base == "pXZ"
+        @inbounds for k in rz, j in ry, i in rx
+            arr_out[i, j, k, iv] = _avg_n2c(arr_m, i, j, k, iPxz_, is_fake_2d)
+        end
+    elseif base == "pYZ"
+        @inbounds for k in rz, j in ry, i in rx
+            arr_out[i, j, k, iv] = _avg_n2c(arr_m, i, j, k, iPyz_, is_fake_2d)
+        end
+    elseif base == "pPar"
+        @inbounds for k in rz, j in ry, i in rx
+            arr_out[i, j, k, iv] = _avg_n2c(arr_m, i, j, k, iPpar_, is_fake_2d)
+        end
+    elseif base == "pPerp"
+        @inbounds for k in rz, j in ry, i in rx
+            arr_out[i, j, k, iv] = _avg_n2c(arr_m, i, j, k, iPperp_, is_fake_2d)
+        end
+    elseif base == "num"
+        @inbounds for k in rz, j in ry, i in rx
+            arr_out[i, j, k, iv] = _avg_n2c(arr_m, i, j, k, iNum_, is_fake_2d)
+        end
+    end
+    return nothing
+end
+
 # ---------------------------------------------------------------------------
 # Native AMReX & HDF5 Plotfiles
 # ---------------------------------------------------------------------------
 
 """
     write_sim_plotfile!(sim::AbstractSimulation, dir::AbstractString;
-                        vars=["{fluid}"], hdf5=false, include_particles=false) -> String
+                        vars=["{fluid}"], hdf5=false, include_particles=false,
+                        nodal=false) -> String
 
 Write a multi-level native AMReX plotfile (or HDF5 plotfile when `hdf5=true`) for `sim`
-into directory `dir`. When `include_particles=true`, also writes each species `ParticleContainer`.
+into directory `dir`. All variables share one uniform grid: cell-centered by default
+(`nodal=false`), or nodal when `nodal=true` (recommended for debugging or targeted
+high-`k` wave diagnostics). When `include_particles=true`, also writes each species
+`ParticleContainer`.
 """
 function write_sim_plotfile!(
         sim::AbstractSimulation, dir::AbstractString;
         vars::AbstractVector{<:AbstractString} = ["{fluid}"],
         hdf5::Bool = false,
-        include_particles::Bool = false
+        include_particles::Bool = false,
+        nodal::Bool = false,
     )::String
     grid = sim.grid
     nlev = n_levels(grid)
     varnames = expand_plot_vars(vars, sim)
-    out_mfs = _pack_plot_multifabs(sim, varnames)
+    out_mfs = _pack_plot_multifabs(sim, varnames; nodal = nodal)
     geoms = [geometry(grid, l) for l in 0:(nlev - 1)]
     rrs = [Int(AMReX.ref_ratio_tuple(grid.amr, l)[1]) for l in 0:max(-1, nlev - 2)]
 
@@ -417,12 +582,15 @@ end
 
 """
     write_idl_out!(sim::AbstractSimulation, filepath::AbstractString;
-                   vars=["{fluid}"], real4=true, lev=0,
+                   vars=["{fluid}"], real4=true, lev=0, nodal=false,
                    plot_min=nothing, plot_max=nothing,
                    headline="LingXiaoPIC.jl output") -> String
 
 Write a single-file SWMF/BATSRUS `.out` IDL Fortran-unformatted binary file (compatible with
 `Batsrus.jl`'s `load(filepath)` and `flekspy`) for AMR level `lev`.
+All output variables share one uniform grid: cell-centered by default (`nodal=false`),
+or co-located nodal (`nodal=true`, matching FLEKS `.out` coordinates without the half-cell
+shift on cell-centered diagnostics).
 Supports `real4=true` (`Float32`) and `real4=false` (`Float64`), 1D/2D/3D domains, and
 optional `(plot_min, plot_max)` sub-box slicing.
 """
@@ -431,27 +599,29 @@ function write_idl_out!(
         vars::AbstractVector{<:AbstractString} = ["{fluid}"],
         real4::Bool = true,
         lev::Int = 0,
+        nodal::Bool = false,
         plot_min::Union{Nothing, NTuple{3, Float64}} = nothing,
         plot_max::Union{Nothing, NTuple{3, Float64}} = nothing,
         headline::AbstractString = "LingXiaoPIC.jl output"
     )::String
     grid = sim.grid
     varnames = expand_plot_vars(vars, sim)
-    out_mfs = _pack_plot_multifabs(sim, varnames)
+    out_mfs = _pack_plot_multifabs(sim, varnames; nodal = nodal)
     mf = out_mfs[lev + 1]
     geom = geometry(grid, lev)
     rx_dom, ry_dom, rz_dom = AMReX.bounds(AMReX.domain(geom))
     plo = prob_lo(grid, lev)
     dx = cell_size(grid, lev)
 
-    nx_sub = length(rx_dom)
-    ny_sub = length(ry_dom)
-    nz_sub = length(rz_dom)
+    nx_sub = length(rx_dom) + (nodal ? 1 : 0)
+    ny_sub = length(ry_dom) + (nodal ? 1 : 0)
+    nz_sub = grid.is_fake_2d ? 1 : (length(rz_dom) + (nodal ? 1 : 0))
     if plot_min !== nothing && plot_max !== nothing
+        off = nodal ? 0.0 : 0.5
         i0, j0, k0 = first(rx_dom), first(ry_dom), first(rz_dom)
-        xs = [plo[1] + (i0 + ix - 0.5) * dx[1] for ix in 0:(nx_sub - 1)]
-        ys = [plo[2] + (j0 + iy - 0.5) * dx[2] for iy in 0:(ny_sub - 1)]
-        zs = [plo[3] + (k0 + iz - 0.5) * dx[3] for iz in 0:(nz_sub - 1)]
+        xs = [plo[1] + (i0 + ix + off) * dx[1] for ix in 0:(nx_sub - 1)]
+        ys = [plo[2] + (j0 + iy + off) * dx[2] for iy in 0:(ny_sub - 1)]
+        zs = [plo[3] + (k0 + iz + off) * dx[3] for iz in 0:(nz_sub - 1)]
         ix_sel = findall(x -> plot_min[1] <= x <= plot_max[1], xs)
         iy_sel = findall(y -> plot_min[2] <= y <= plot_max[2], ys)
         iz_sel = findall(z -> plot_min[3] <= z <= plot_max[3], zs)
@@ -833,19 +1003,21 @@ function process_outputs!(ctrl::SimulationController, sim::AbstractSimulation; f
             if spec.format == :amrex
                 write_sim_plotfile!(
                     sim, "$(spec.prefix)_$(tag)";
-                    vars = spec.vars, hdf5 = false, include_particles = spec.include_particles
+                    vars = spec.vars, hdf5 = false, include_particles = spec.include_particles,
+                    nodal = spec.nodal,
                 )
             elseif spec.format == :amrex_hdf5
                 write_sim_plotfile!(
                     sim, "$(spec.prefix)_$(tag)";
-                    vars = spec.vars, hdf5 = true, include_particles = spec.include_particles
+                    vars = spec.vars, hdf5 = true, include_particles = spec.include_particles,
+                    nodal = spec.nodal,
                 )
             elseif spec.format == :idl_out
                 write_idl_out!(
                     sim, "$(spec.prefix)_n$(tag).out";
-                    vars = spec.vars, real4 = spec.real4, lev = spec.lev,
+                    vars = spec.vars, real4 = spec.real4, lev = spec.lev, nodal = spec.nodal,
                     plot_min = spec.plot_min, plot_max = spec.plot_max,
-                    headline = spec.headline
+                    headline = spec.headline,
                 )
             else
                 throw(ArgumentError("Unknown PlotSpec format: $(spec.format)"))

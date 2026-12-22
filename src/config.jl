@@ -521,6 +521,8 @@ Base.@kwdef struct ImplicitSolverConfig
     n_divE_iter::Int = 10
     divE_tol::Float64 = 1.0e-6
     divE_max_iter::Int = 100
+    divE_method::Symbol = :nodal_chi
+    divE_rho_theta::Float64 = 0.51
     use_hyperbolic_divB_cleaning::Bool = false
     hyp_decay::Float64 = 0.1
     use_upwind_B::Bool = false
@@ -551,6 +553,7 @@ Base.@kwdef struct ImplicitSolverConfig
             anderson_m::Integer, subcycle_cfl::Real, subcycle_wc_dt::Real,
             use_jfnk::Bool, jfnk_eps::Real,
             correct_divE::Bool, n_divE_iter::Integer, divE_tol::Real, divE_max_iter::Integer,
+            divE_method::Symbol, divE_rho_theta::Real,
             use_hyperbolic_divB_cleaning::Bool, hyp_decay::Real,
             use_upwind_B::Bool, use_curl_upwind_B::Bool, fixed_upwind_vel::Real,
             solve_em::Bool,
@@ -580,6 +583,13 @@ Base.@kwdef struct ImplicitSolverConfig
         (divE_solver === :gmres || divE_solver === :mlmg) || throw(
             ArgumentError("ImplicitSolverConfig requires divE_solver === :gmres or :mlmg (got :$divE_solver).")
         )
+        (divE_method === :nodal_chi || divE_method === :center_mm) || throw(
+            ArgumentError("ImplicitSolverConfig requires divE_method === :nodal_chi or :center_mm (got :$divE_method).")
+        )
+        drt = Float64(divE_rho_theta)
+        (0.0 < drt <= 1.0) || throw(
+            ArgumentError("ImplicitSolverConfig requires 0.0 < divE_rho_theta <= 1.0 (got $drt).")
+        )
         (divE_shift_mode === :sign || divE_shift_mode === :mass_weighted) || throw(
             ArgumentError("ImplicitSolverConfig requires divE_shift_mode === :sign or :mass_weighted (got :$divE_shift_mode).")
         )
@@ -596,6 +606,7 @@ Base.@kwdef struct ImplicitSolverConfig
             Int(anderson_m), Float64(subcycle_cfl), Float64(subcycle_wc_dt),
             use_jfnk, Float64(jfnk_eps),
             correct_divE, Int(n_divE_iter), Float64(divE_tol), Int(divE_max_iter),
+            divE_method, drt,
             use_hyperbolic_divB_cleaning, Float64(hyp_decay),
             use_upwind_B, use_curl_upwind_B, Float64(fixed_upwind_vel),
             solve_em,

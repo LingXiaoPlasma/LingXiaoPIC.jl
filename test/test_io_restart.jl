@@ -108,6 +108,58 @@ using LingXiaoTest
                 @test nx_out == 16 && ny_out == 4
             end
 
+            # 2b. Fused cell-centered pack matches explicit average_node_to_center!
+            vars_chk = ["Bx", "By", "Bz", "Ex", "Ey", "Ez", "Jx", "Jy", "Jz", "Pe", "divB", "divE", "rhoS0", "uxS0", "uyS0", "uzS0", "pS0", "pYZS0"]
+            mf_c = LingXiaoPIC._pack_plot_multifabs(sim1, vars_chk; nodal = false)[1]
+            cE_ref = allocate_cell_mf(g1, 0, 3, 0)
+            average_node_to_center!(sim1.node_E[1], cE_ref; is_fake_2d = true)
+            cJ_ref = allocate_cell_mf(g1, 0, 3, 0)
+            average_node_to_center!(sim1.node_J[1], cJ_ref; is_fake_2d = true)
+            cM_ref = allocate_cell_mf(g1, 0, nMoments, 0)
+            average_node_to_center!(sim1.node_plasma[1][1], cM_ref; is_fake_2d = true)
+            (_, _), bx_c = extract_level_grid_data(g1, mf_c; comp = 1)
+            @test size(bx_c) == (16, 4)
+            for (comp_i, mf_ref, c_ref) in [(4, cE_ref, 1), (5, cE_ref, 2), (6, cE_ref, 3), (7, cJ_ref, 1), (8, cJ_ref, 2), (9, cJ_ref, 3)]
+                (_, _), got = extract_level_grid_data(g1, mf_c; comp = comp_i)
+                (_, _), exp_v = extract_level_grid_data(g1, mf_ref; comp = c_ref)
+                @test got ≈ exp_v atol = 1.0e-14
+            end
+            (_, _), got_rho = extract_level_grid_data(g1, mf_c; comp = 13)
+            (_, _), exp_rho = extract_level_grid_data(g1, cM_ref; comp = iRho_)
+            @test got_rho ≈ exp_rho atol = 1.0e-14
+            (_, _), got_ux = extract_level_grid_data(g1, mf_c; comp = 14)
+            (_, _), exp_mx = extract_level_grid_data(g1, cM_ref; comp = iUx_)
+            @test got_ux ≈ (exp_mx ./ exp_rho) atol = 1.0e-14
+            (_, _), got_p = extract_level_grid_data(g1, mf_c; comp = 17)
+            (_, _), exp_pxx = extract_level_grid_data(g1, cM_ref; comp = iPxx_)
+            (_, _), exp_pyy = extract_level_grid_data(g1, cM_ref; comp = iPyy_)
+            (_, _), exp_pzz = extract_level_grid_data(g1, cM_ref; comp = iPzz_)
+            @test got_p ≈ ((exp_pxx .+ exp_pyy .+ exp_pzz) ./ 3.0) atol = 1.0e-14
+            (_, _), got_pyz = extract_level_grid_data(g1, mf_c; comp = 18)
+            (_, _), exp_pyz = extract_level_grid_data(g1, cM_ref; comp = iPyz_)
+            @test got_pyz ≈ exp_pyz atol = 1.0e-14
+
+            # 2c. Opt-in uniform nodal output (all vars share (17, 5) nodal grid, exact LoEdge coords)
+            out_node = joinpath(tmpdir, "hyb_node.out")
+            plt_node = joinpath(tmpdir, "plt_node_000003")
+            vars_node = ["Bx", "By", "Bz", "Ex", "Ey", "Ez", "rhoS0", "Pe", "divB", "divE"]
+            write_idl_out!(sim1, out_node; vars = vars_node, real4 = true, nodal = true)
+            write_sim_plotfile!(sim1, plt_node; vars = vars_node, nodal = true)
+            @test isfile(joinpath(plt_node, "Header"))
+            bd_n = LingXiaoTest.verify_batsrus_out(out_node; expected_ndim = 2, expected_it = 3, expected_dims = (17, 5))
+            @test Array(bd_n.x[:, 1, 1]) ≈ collect(0.0:0.25:4.0) atol = 1.0e-5
+            @test Array(bd_n.x[1, :, 2]) ≈ collect(0.0:0.25:1.0) atol = 1.0e-5
+            @test size(bd_n.w) == (17, 5, length(vars_node))
+            (_, _), nbz = extract_level_grid_data(g1, sim1.node_B[1]; comp = 3)
+            (_, _), nez = extract_level_grid_data(g1, sim1.node_E[1]; comp = 3)
+            (_, _), nrho = extract_level_grid_data(g1, sim1.node_plasma[1][1]; comp = iRho_)
+            @test Array(bd_n.w[:, :, 3]) ≈ nbz atol = 1.0e-5
+            @test Array(bd_n.w[:, :, 6]) ≈ nez atol = 1.0e-5
+            @test Array(bd_n.w[:, :, 7]) ≈ nrho atol = 1.0e-5
+            @test maximum(abs, bd_n.w[:, :, 9]) < 1.0e-6
+            @test PlotSpec(prefix = "p", nodal = true).nodal
+            @test !PlotSpec(prefix = "p").nodal
+
             # 3. Diagnostic LogWriter
             log_path = joinpath(tmpdir, "diag.log")
             lw = LogWriter(log_path; schedule = EventSchedule(; dn = 1))

@@ -8,9 +8,9 @@ using LingXiaoPIC: LingXiaoPIC
         tol::Float64, max_iter::Int, sol_out,
     )::Tuple{Int, Float64}
     if x0_dist === nothing
-        Krylov.bicgstab!(ws, A_op, b_dist; M = P_op, ldiv = false, atol = tol, rtol = tol, itmax = max_iter)
+        Krylov.bicgstab!(ws, A_op, b_dist; M = P_op, ldiv = false, atol = 0.0, rtol = tol, itmax = max_iter)
     else
-        Krylov.bicgstab!(ws, A_op, b_dist, x0_dist; M = P_op, ldiv = false, atol = tol, rtol = tol, itmax = max_iter)
+        Krylov.bicgstab!(ws, A_op, b_dist, x0_dist; M = P_op, ldiv = false, atol = 0.0, rtol = tol, itmax = max_iter)
     end
     sol_out !== nothing && copyto!(sol_out, ws.x.data)
     stats = ws.stats
@@ -22,9 +22,9 @@ end
         tol::Float64, max_iter::Int, sol_out,
     )::Tuple{Int, Float64}
     if x0_dist === nothing
-        Krylov.gmres!(ws, A_op, b_dist; M = P_op, ldiv = false, atol = tol, rtol = tol, itmax = max_iter)
+        Krylov.gmres!(ws, A_op, b_dist; M = P_op, ldiv = false, atol = 0.0, rtol = tol, itmax = max_iter)
     else
-        Krylov.gmres!(ws, A_op, b_dist, x0_dist; M = P_op, ldiv = false, atol = tol, rtol = tol, itmax = max_iter)
+        Krylov.gmres!(ws, A_op, b_dist, x0_dist; M = P_op, ldiv = false, atol = 0.0, rtol = tol, itmax = max_iter)
     end
     sol_out !== nothing && copyto!(sol_out, ws.x.data)
     stats = ws.stats
@@ -35,7 +35,7 @@ end
         ws::Krylov.MinresWorkspace, A_div, b_dist, P_div,
         tol::Float64, max_iter::Int,
     )
-    Krylov.minres!(ws, A_div, b_dist; M = P_div, ldiv = false, atol = tol, rtol = tol, itmax = max_iter)
+    Krylov.minres!(ws, A_div, b_dist; M = P_div, ldiv = false, atol = 0.0, rtol = tol, itmax = max_iter)
     return ws.x
 end
 
@@ -44,9 +44,9 @@ end
         tol::Float64, max_iter::Int, restart::Bool,
     )
     if restart
-        Krylov.gmres!(ws, A_div, b_dist; M = P_div, ldiv = false, restart = true, atol = tol, rtol = tol, itmax = max_iter)
+        Krylov.gmres!(ws, A_div, b_dist; M = P_div, ldiv = false, restart = true, atol = 0.0, rtol = tol, itmax = max_iter)
     else
-        Krylov.gmres!(ws, A_div, b_dist; M = P_div, ldiv = false, atol = tol, rtol = tol, itmax = max_iter)
+        Krylov.gmres!(ws, A_div, b_dist; M = P_div, ldiv = false, atol = 0.0, rtol = tol, itmax = max_iter)
     end
     return ws.x
 end
