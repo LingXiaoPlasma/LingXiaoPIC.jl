@@ -36,7 +36,7 @@ LingXiaoPICKrylovExt = "Krylov"
 LingXiaoPICUnitfulExt = "Unitful"
 
 [compat]
-AMReX = "0.1"
+AMReX = "0.1.1"
 Adapt = "4"
 Atomix = "1"
 BorisPushersCore = "0.1"

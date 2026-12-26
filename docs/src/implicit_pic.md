@@ -99,3 +99,9 @@ Representative head-to-head benchmarks (warm-started, periodic 2D magnetized two
 - **Hyperbolic $\nabla\cdot\mathbf{B}$ Cleaning**: Setting `use_hyperbolic_divB_cleaning = true` (`hyp_decay`) invokes [`solve_hyp_divB!`](@ref) after the magnetic field advance.
 - **Frozen Fields & Adaptive CFL**: Setting `solve_em = false` pushes particles in frozen $(\mathbf{E}, \mathbf{B})$ fields; [`calc_implicit_dt`](@ref) estimates the kinetic CFL step size across all species and levels.
 
+### Multi-Level AMR & Stabilization Extensions
+
+- **Single-Solve Composite AMR $\nabla\cdot\mathbf{E}$ Cleaning**: Uses `divE_method = :center_mm` (default when `composite_amr = true` with `!charge_conserving && !smooth_E && divE_solver !== :mlmg`; `:nodal_chi` otherwise) with exact adjoint extension and folding operators [`dive_extend!`](@ref) and [`dive_fold!`](@ref). Verify adjointness, symmetry, and positive semidefiniteness on a simulation hierarchy with [`verify_single_solve_divE_operators`](@ref).
+- **Composite AMR Implicit Maxwell Solver**: Setting `composite_amr = true` couples all AMR levels in a single global Krylov solve (`gmres_restart`, default `28`) using [`composite_prolong!`](@ref), [`composite_fold!`](@ref), [`sync_emf_at_interface!`](@ref), and covered-cell magnetic relaxation [`relax_covered_B_to_fine!`](@ref).
+- **Comoving-Frame & Upwind-E Stabilization**: Supports comoving-frame solves (`solve_in_comoving`, `n_smooth_u_bg`), upwind electric-field stabilization (`use_upwind_E`, `limiter_theta_E`, `use_lagged_limiter`, `c_max_E`), MUSCL-limited curl-upwind $\mathbf{B}$ (`limiter_theta_B`), and current smoothing (`smooth_J`, `n_smooth_J`, `coef_smooth_J`).
+

@@ -521,9 +521,10 @@ Base.@kwdef struct ImplicitSolverConfig
     n_divE_iter::Int = 10
     divE_tol::Float64 = 1.0e-6
     divE_max_iter::Int = 100
+    composite_amr::Bool = false
     divE_solver::Symbol = :gmres
     smooth_E::Bool = false
-    divE_method::Symbol = (divE_solver === :mlmg || smooth_E) ? :nodal_chi : :center_mm
+    divE_method::Symbol = (composite_amr && !charge_conserving && !smooth_E && divE_solver !== :mlmg) ? :center_mm : :nodal_chi
     divE_rho_theta::Float64 = 0.51
     use_hyperbolic_divB_cleaning::Bool = false
     hyp_decay::Float64 = 0.1
@@ -545,7 +546,6 @@ Base.@kwdef struct ImplicitSolverConfig
     dt_growth_max::Float64 = 0.0
     ratio_div_c2c::Float64 = 0.0
     max_mode1_subcycles::Int = 1
-    composite_amr::Bool = false
     solve_in_comoving::Bool = false
     n_smooth_u_bg::Int = 5
     use_upwind_E::Bool = false
@@ -565,6 +565,7 @@ Base.@kwdef struct ImplicitSolverConfig
             anderson_m::Integer, subcycle_cfl::Real, subcycle_wc_dt::Real,
             use_jfnk::Bool, jfnk_eps::Real,
             correct_divE::Bool, n_divE_iter::Integer, divE_tol::Real, divE_max_iter::Integer,
+            composite_amr::Bool,
             divE_solver::Symbol, smooth_E::Bool,
             divE_method::Symbol, divE_rho_theta::Real,
             use_hyperbolic_divB_cleaning::Bool, hyp_decay::Real,
@@ -576,7 +577,6 @@ Base.@kwdef struct ImplicitSolverConfig
             divE_shift_mode::Symbol, divE_max_shift::Real,
             vacuum_density::Real, umax_cap::Real, dt_growth_max::Real,
             ratio_div_c2c::Real, max_mode1_subcycles::Integer,
-            composite_amr::Bool,
             solve_in_comoving::Bool, n_smooth_u_bg::Integer,
             use_upwind_E::Bool, limiter_theta_E::Real, use_lagged_limiter::Bool, c_max_E::Real,
             limiter_theta_B::Real,
@@ -630,6 +630,7 @@ Base.@kwdef struct ImplicitSolverConfig
             Int(anderson_m), Float64(subcycle_cfl), Float64(subcycle_wc_dt),
             use_jfnk, Float64(jfnk_eps),
             correct_divE, Int(n_divE_iter), Float64(divE_tol), Int(divE_max_iter),
+            composite_amr,
             divE_solver, smooth_E,
             divE_method, drt,
             use_hyperbolic_divB_cleaning, Float64(hyp_decay),
@@ -641,7 +642,6 @@ Base.@kwdef struct ImplicitSolverConfig
             divE_shift_mode, dmax,
             Float64(vacuum_density), Float64(umax_cap), Float64(dt_growth_max),
             rdc, ms,
-            composite_amr,
             solve_in_comoving, nsub,
             use_upwind_E, Float64(limiter_theta_E), use_lagged_limiter, Float64(c_max_E),
             Float64(limiter_theta_B),
