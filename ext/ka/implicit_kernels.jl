@@ -663,11 +663,12 @@ end
         B_arr::AMReX.OffsetDeviceArray4{FT},
         E_arr::AMReX.OffsetDeviceArray4{FT},
         m_arr::AMReX.OffsetDeviceArray4{FT},
+        u_arr::AMReX.OffsetDeviceArray4{FT},
         @Const(soa), @Const(np::Int),
         @Const(plo::NTuple{3, FT}), @Const(inv_dx::NTuple{3, FT}), @Const(inv_vol::FT),
         @Const(qdto2mc::FT), @Const(q_factor::FT),
         @Const(is_fake_2d::Bool), @Const(relativistic::Bool), @Const(pusher::LP.PusherType),
-        @Const(use_E_pred::Bool),
+        @Const(use_E_pred::Bool), @Const(use_comov::Bool),
     ) where {FT <: AbstractFloat}
     p = @index(Global, Linear)
     @inbounds if p <= np
@@ -686,6 +687,11 @@ end
                 x_bar, y_bar, z_bar, plo, inv_dx, is_fake_2d,
             )
             bx, by, bz = LP.interpolate_node_vector_cic(B_arr, i0, j0, k0, weights, is_fake_2d)
+            if use_comov
+                u0x, u0y, u0z = LP.interpolate_node_vector_cic(u_arr, i0, j0, k0, weights, is_fake_2d)
+            else
+                u0x = z0; u0y = z0; u0z = z0
+            end
 
             if relativistic
                 g0 = sqrt(one_t + up * up + vp * vp + wp * wp)
@@ -700,14 +706,14 @@ end
                     inv_gbar = one_t / g0
                 end
                 qdto2mc_eff = qdto2mc * inv_gbar
-                vx = up * inv_gbar
-                vy = vp * inv_gbar
-                vz = wp * inv_gbar
+                vx = (up - u0x) * inv_gbar
+                vy = (vp - u0y) * inv_gbar
+                vz = (wp - u0z) * inv_gbar
             else
                 qdto2mc_eff = qdto2mc
-                vx = up
-                vy = vp
-                vz = wp
+                vx = up - u0x
+                vy = vp - u0y
+                vz = wp - u0z
             end
 
             R = LP.rotation_tensor(qdto2mc_eff * bx, qdto2mc_eff * by, qdto2mc_eff * bz)
@@ -868,6 +874,8 @@ function LP._gpu_calc_mass_matrix!(sim::LP.ImplicitPICSimulation, dt::Float64, E
                 E_mf = use_E_pred ? E_pred[lev + 1] : sim.node_E[lev + 1]
                 J_mf = sim.node_J_hat[lev + 1]
                 M_mf = sim.node_mm[lev + 1]
+                use_comov = sim.solver_cfg.solve_in_comoving && sim.u_bg !== nothing && lev < length(sim.u_bg)
+                u_bg_mf = use_comov ? sim.u_bg[lev + 1] : B_mf
 
                 AMReX.each_fab(J_mf; tiling = false) do mfi, _, _
                     gidx = Int(AMReX.grid_index(mfi))
@@ -879,11 +887,12 @@ function LP._gpu_calc_mass_matrix!(sim::LP.ImplicitPICSimulation, dt::Float64, E
                     B_arr = AMReX.device_array4(B_mf, mfi)
                     E_arr = AMReX.device_array4(E_mf, mfi)
                     m_arr = AMReX.device_array4(M_mf, mfi)
+                    u_arr = AMReX.device_array4(u_bg_mf, mfi)
                     soa = AMReX.device_soa_views(sp.pc, lev, gidx, tidx, Val(4), Val(0))
                     _calc_mass_matrix_tile_kernel!(backend, 256)(
-                        j_arr, B_arr, E_arr, m_arr, soa, np,
+                        j_arr, B_arr, E_arr, m_arr, u_arr, soa, np,
                         _FT.(plo), _FT.(inv_dx), _FT(inv_vol), _FT(qdto2mc), _FT(q_factor),
-                        is_fake_2d, relativistic, pusher, use_E_pred; ndrange = np,
+                        is_fake_2d, relativistic, pusher, use_E_pred, use_comov; ndrange = np,
                     )
                 end
             end
@@ -1038,6 +1047,15 @@ function LP._gpu_assemble_implicit_rhs!(sim::LP.ImplicitPICSimulation, dt::Float
                 _launch_3d!(
                     _assemble_implicit_rhs_kernel!, backend, mx, my, mz, d_rhs.n_fabs,
                     d_rhs, d_E, d_cb, d_J, _FT(th_dt), mx, my, mz, d_rhs.n_fabs,
+                )
+            end
+
+            if sim.solver_cfg.solve_in_comoving && sim.e_bg !== nothing && lev < length(sim.e_bg)
+                d_ebg = _get_desc(sim.e_bg[lev + 1])
+                d_m = _get_desc(sim.node_mm[lev + 1])
+                _launch_3d!(
+                    _add_comoving_mm_ebg_kernel!, backend, mx, my, mz, d_rhs.n_fabs,
+                    d_rhs, d_ebg, d_m, _FT(LP.fourPI * th_dt), is_fake_2d, mx, my, mz, d_rhs.n_fabs,
                 )
             end
 
@@ -1315,9 +1333,17 @@ function LP._gpu_apply_maxwell_matvec!(
             M_mf = sim.node_mm[lev + 1]
 
             if !raw_input
+                if cfg.use_upwind_E
+                    LP._gpu_add_upwind_E_matvec!(sim, E_in, E_out, lev, dt)
+                end
+
                 if has_dir || has_cond
                     AMReX.copy!(sim.node_B_half[lev + 1], E_in, 0, 0, 3, 0)
                 end
+                if cfg.use_upwind_E
+                    LP._gpu_add_upwind_E_matvec!(sim, E_in, E_out, lev, dt)
+                end
+
                 if has_dir
                     LP._apply_sim_node_E_bc!(
                         sim, lev, E_in;
@@ -1355,6 +1381,10 @@ function LP._gpu_apply_maxwell_matvec!(
                 E_sm = sim.node_smooth_E[lev + 1]
                 AMReX.copy!(E_sm, E_in, 0, 0, 3, Int(AMReX.n_grow(E_in)))
                 LP.apply_ec_smooth!(E_sm, sim.smooth_scratch3[lev + 1], grid, lev, cfg.n_smooth_E, cfg.coef_smooth_E)
+                if cfg.use_upwind_E
+                    LP._gpu_add_upwind_E_matvec!(sim, E_in, E_out, lev, dt)
+                end
+
                 if has_dir
                     LP._apply_sim_node_E_bc!(
                         sim, lev, E_sm;
@@ -1402,6 +1432,10 @@ function LP._gpu_apply_maxwell_matvec!(
                 end
             end
 
+            if cfg.use_upwind_E
+                LP._gpu_add_upwind_E_matvec!(sim, E_in, E_out, lev, dt)
+            end
+
             if has_dir
                 LP._apply_sim_node_E_bc!(
                     sim, lev, E_out;
@@ -1440,6 +1474,9 @@ end
         @Const(theta::Float64), @Const(dt::Float64), @Const(bc::LP.BodyCollarConfig),
         @Const(has_cond_lev::Bool), @Const(cond_lo::NTuple{3, Bool}), @Const(cond_hi::NTuple{3, Bool}),
         @Const(dlo_w::NTuple{3, Int}), @Const(dhi_w::NTuple{3, Int}),
+        @Const(use_upw_E::Bool), @Const(has_cs::Bool), d_cs, @Const(has_ub::Bool), d_ub,
+        @Const(has_le::Bool), d_le, @Const(upw_coe::Float64), @Const(upw_cmax::Float64),
+        @Const(upw_floor::Float64), @Const(upw_lim_th::Float64),
     )
     m = @index(Global, Linear)
     @inbounds if m <= cnt
@@ -1465,9 +1502,16 @@ end
                 0.0, 0.0, 1.0,
             )
         elseif is_diag
-            d1 = 1.0 + c_curl2_loc * d_cc_x + c_mm_loc * m_arr[i, j, k, base0 + 1]
-            d2 = 1.0 + c_curl2_loc * d_cc_y + c_mm_loc * m_arr[i, j, k, base0 + 5]
-            d3 = 1.0 + c_curl2_loc * d_cc_z + c_mm_loc * m_arr[i, j, k, base0 + 9]
+            u1 = 0.0; u2 = 0.0; u3 = 0.0
+            if use_upw_E
+                u1, u2, u3 = _gpu_upwind_E_diag_at(
+                    i, j, k, has_cs, d_cs[fab].arr, has_ub, d_ub[fab].arr, has_le, d_le[fab].arr,
+                    upw_coe, upw_cmax, upw_floor, upw_lim_th, is_fake_2d,
+                )
+            end
+            d1 = 1.0 + c_curl2_loc * d_cc_x + c_mm_loc * m_arr[i, j, k, base0 + 1] + u1
+            d2 = 1.0 + c_curl2_loc * d_cc_y + c_mm_loc * m_arr[i, j, k, base0 + 5] + u2
+            d3 = 1.0 + c_curl2_loc * d_cc_z + c_mm_loc * m_arr[i, j, k, base0 + 9] + u3
             if has_cond_lev
                 on_x = (cond_lo[1] && i == dlo_w[1]) || (cond_hi[1] && i == dhi_w[1])
                 on_y = (cond_lo[2] && j == dlo_w[2]) || (cond_hi[2] && j == dhi_w[2])
@@ -1482,15 +1526,22 @@ end
                 0.0, 0.0, 1.0 / d3,
             )
         else
-            a11 = 1.0 + c_curl2_loc * d_cc_x + c_mm_loc * m_arr[i, j, k, base0 + 1]
+            u1 = 0.0; u2 = 0.0; u3 = 0.0
+            if use_upw_E
+                u1, u2, u3 = _gpu_upwind_E_diag_at(
+                    i, j, k, has_cs, d_cs[fab].arr, has_ub, d_ub[fab].arr, has_le, d_le[fab].arr,
+                    upw_coe, upw_cmax, upw_floor, upw_lim_th, is_fake_2d,
+                )
+            end
+            a11 = 1.0 + c_curl2_loc * d_cc_x + c_mm_loc * m_arr[i, j, k, base0 + 1] + u1
             a21 = c_mm_loc * m_arr[i, j, k, base0 + 2]
             a31 = c_mm_loc * m_arr[i, j, k, base0 + 3]
             a12 = c_mm_loc * m_arr[i, j, k, base0 + 4]
-            a22 = 1.0 + c_curl2_loc * d_cc_y + c_mm_loc * m_arr[i, j, k, base0 + 5]
+            a22 = 1.0 + c_curl2_loc * d_cc_y + c_mm_loc * m_arr[i, j, k, base0 + 5] + u2
             a32 = c_mm_loc * m_arr[i, j, k, base0 + 6]
             a13 = c_mm_loc * m_arr[i, j, k, base0 + 7]
             a23 = c_mm_loc * m_arr[i, j, k, base0 + 8]
-            a33 = 1.0 + c_curl2_loc * d_cc_z + c_mm_loc * m_arr[i, j, k, base0 + 9]
+            a33 = 1.0 + c_curl2_loc * d_cc_z + c_mm_loc * m_arr[i, j, k, base0 + 9] + u3
             if has_cond_lev
                 on_x = (cond_lo[1] && i == dlo_w[1]) || (cond_hi[1] && i == dhi_w[1])
                 on_y = (cond_lo[2] && j == dlo_w[2]) || (cond_hi[2] && j == dhi_w[2])
@@ -2038,6 +2089,12 @@ function _build_gpu_diag_invB!(
     dlo_w = (first(rx_dom), first(ry_dom), first(rz_dom))
     dhi_w = (last(rx_dom) + 1, last(ry_dom) + 1, last(rz_dom) + 1)
 
+    cfg = sim.solver_cfg
+    use_upw_E = cfg.use_upwind_E
+    upw_cmax = cfg.c_max_E
+    upw_floor = (cfg.use_upwind_B && cfg.fixed_upwind_vel > 0.0) ? cfg.fixed_upwind_vel : 0.0
+    upw_lim_th = cfg.limiter_theta_E
+
     for lev in 0:(LP.n_levels(grid) - 1)
         lm = node_map.levels[lev + 1]
         lm.count == 0 && continue
@@ -2054,13 +2111,22 @@ function _build_gpu_diag_invB!(
         d_cc_z = c_wt * (idx2 + idy2) + d_cb_0
         d_m = _get_desc(sim.node_mm[lev + 1])
         d_ns = _get_desc(grid.node_status[lev + 1])
+        upw_coe = use_upw_E ? (0.5 * th_dt / dx[1]) : 0.0
+        has_cs = use_upw_E && upw_cmax <= 0.0 && sim.u_upwind_E !== nothing && lev < length(sim.u_upwind_E)
+        has_ub = use_upw_E && !has_cs && upw_cmax <= 0.0 && sim.u_bg !== nothing && lev < length(sim.u_bg)
+        has_le = use_upw_E && cfg.use_lagged_limiter
+        d_cs = has_cs ? _get_desc(sim.u_upwind_E[lev + 1]) : d_m
+        d_ub = has_ub ? _get_desc(sim.u_bg[lev + 1]) : d_m
+        d_le = has_le ? _get_desc(sim.node_E[lev + 1]) : d_m
         _build_diag_invB_kernel!(backend, 256)(
             cache.invB, d_m.entries, d_ns.entries,
             lm.d_fab, lm.d_i, lm.d_j, lm.d_k,
             lm.offset, lm.count, base0, c_curl2, c_mm,
             d_cc_x, d_cc_y, d_cc_z, is_diag, use_body, bmode,
             has_taper_th, plo, dx, z_mid, bcenter, is_fake_2d,
-            theta, dt, bc_val, (lev == 0) && has_cond_dom, cond_lo_w, cond_hi_w, dlo_w, dhi_w;
+            theta, dt, bc_val, (lev == 0) && has_cond_dom, cond_lo_w, cond_hi_w, dlo_w, dhi_w,
+            use_upw_E, has_cs, d_cs.entries, has_ub, d_ub.entries, has_le, d_le.entries,
+            upw_coe, upw_cmax, upw_floor, upw_lim_th;
             ndrange = lm.count,
         )
     end
@@ -2160,6 +2226,7 @@ function LP._gpu_solve_implicit_E!(
         use_bicgstab = cfg.krylov_type == LP.SOLVER_BICGSTAB
         niter, rnorm = LP._krylov_maxwell_solve!(
             cache, A_op, b_dist, x0_dist, P_op, use_bicgstab, tol_eff, cfg.max_iter, nothing,
+            cfg.gmres_restart,
         )
         sol = use_bicgstab ? cache.bicgstab_ws.x : cache.gmres_ws.x
         sim.last_krylov_iters = niter

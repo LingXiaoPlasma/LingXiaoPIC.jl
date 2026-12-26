@@ -888,7 +888,7 @@ function LP._gpu_set_source!(rs::LP.ReactionSet, sim, dt::Float64)::Nothing
     backend = _grid_backend(grid)
     species = LP._species_of(sim)
     nS = length(species)
-    nC = rs.exo === nothing ? 0 : LP.n_components(rs.exo)
+    nC = rs.exo === nothing ? 0 : LP._exo_n_components(rs.exo)
     eS = rs.electron_species
     sc_h = rs.scratch
     desc_init = _get_desc(rs.node_source[1][1])

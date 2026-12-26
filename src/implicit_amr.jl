@@ -160,7 +160,7 @@ function _fill_u_bg_domain_bny!(sim::ImplicitPICSimulation, lev::Int, u_mf::AMRe
                 x = plo[1] + i * dx[1]
                 y = plo[2] + j * dx[2]
                 z = is_fake_2d ? plo[3] : (plo[3] + k * dx[3])
-                ux, uy, uz = eval_disc_u_bulk(disc, x, y, z, sim.time)
+                ux, uy, uz = eval_disc_u_bulk(disc, (x, y, z), sim.time)
                 arr[i, j, k, 1] = ux
                 arr[i, j, k, 2] = uy
                 arr[i, j, k, 3] = uz
@@ -270,7 +270,7 @@ end
 
 function update_u_bg_e_bg!(sim::ImplicitPICSimulation)
     grid = sim.grid
-    grid.is_gpu && return nothing
+    grid.is_gpu && return _gpu_update_u_bg_e_bg!(sim)
     nlev = n_levels(grid)
     cfg = sim.solver_cfg
     is_fake_2d = grid.is_fake_2d
@@ -389,9 +389,10 @@ function prepare_node_chi_p!(sim::ImplicitPICSimulation, dt::Float64)
     grid = sim.grid
     cfg = sim.solver_cfg
     nlev = n_levels(grid)
-    if grid.is_gpu || nlev <= 1 || !(cfg.use_curl_upwind_B || cfg.composite_amr)
+    if nlev <= 1 || !(cfg.use_curl_upwind_B || cfg.composite_amr)
         return nothing
     end
+    grid.is_gpu && return _gpu_prepare_node_chi_p!(sim, dt)
     is_fake_2d = grid.is_fake_2d
     ng_node = Int(AMReX.n_grow(sim.node_E[1]))
     chi_mfs = _ensure_node_mf_vec(sim.node_chi_p, grid, 1, ng_node)
@@ -435,9 +436,10 @@ function prepare_upwind_E_speed!(sim::ImplicitPICSimulation, dt::Float64)
     grid = sim.grid
     cfg = sim.solver_cfg
     nlev = n_levels(grid)
-    if grid.is_gpu || !(cfg.use_upwind_E && cfg.c_max_E <= 0.0 && nlev > 1 && cfg.use_curl_upwind_B)
+    if !(cfg.use_upwind_E && cfg.c_max_E <= 0.0 && nlev > 1 && cfg.use_curl_upwind_B)
         return nothing
     end
+    grid.is_gpu && return _gpu_prepare_upwind_E_speed!(sim, dt)
     sim.u_bg === nothing && update_u_bg_e_bg!(sim)
     is_fake_2d = grid.is_fake_2d
     max_d = is_fake_2d ? 2 : 3
@@ -512,9 +514,10 @@ function prepare_curl_upwind_vac_speed!(sim::ImplicitPICSimulation)
     grid = sim.grid
     cfg = sim.solver_cfg
     nlev = n_levels(grid)
-    if grid.is_gpu || !(cfg.use_curl_upwind_B && cfg.use_upwind_B && cfg.fixed_upwind_vel <= 0.0 && nlev > 1)
+    if !(cfg.use_curl_upwind_B && cfg.use_upwind_B && cfg.fixed_upwind_vel <= 0.0 && nlev > 1)
         return nothing
     end
+    grid.is_gpu && return _gpu_prepare_curl_upwind_vac_speed!(sim)
     is_fake_2d = grid.is_fake_2d
     ng_node = Int(AMReX.n_grow(sim.node_E[1]))
     avac_mfs = _ensure_node_mf_vec(sim.a_vac_upwind_B, grid, 1, ng_node)
@@ -619,6 +622,7 @@ function add_upwind_E_matvec!(
         dt::Float64,
     )
     grid = sim.grid
+    grid.is_gpu && return _gpu_add_upwind_E_matvec!(sim, vec_mf, out_mf, lev, dt)
     cfg = sim.solver_cfg
     is_fake_2d = grid.is_fake_2d
     max_d = is_fake_2d ? 2 : 3
@@ -686,6 +690,7 @@ function add_curl_upwind_E!(
     grid = sim.grid
     cfg = sim.solver_cfg
     (cfg.use_upwind_B && cfg.use_curl_upwind_B) || return nothing
+    grid.is_gpu && return _gpu_add_curl_upwind_E_muscl!(sim, node_emf_lev, lev, dt)
     is_fake_2d = grid.is_fake_2d
     max_d = is_fake_2d ? 2 : 3
     inv_dx = inv_cell_size(grid, lev)
@@ -784,6 +789,7 @@ function add_ghost_curl_upwind_E!(
     grid = sim.grid
     cfg = sim.solver_cfg
     (lev > 0 && cfg.use_upwind_B && cfg.use_curl_upwind_B) || return nothing
+    grid.is_gpu && return _gpu_add_ghost_curl_upwind_E!(sim, node_emf_lev, lev, dt)
     is_fake_2d = grid.is_fake_2d
     max_d = is_fake_2d ? 2 : 3
     g_z = is_fake_2d ? 0 : 1
@@ -900,7 +906,7 @@ end
 
 function composite_setup!(sim::ImplicitPICSimulation)::_CompositeAMRState
     grid = sim.grid
-    grid.is_gpu && throw(ArgumentError("Composite AMR implicit Maxwell solver (composite_amr=true) is currently CPU-only."))
+    grid.is_gpu && return _gpu_composite_setup!(sim)::_CompositeAMRState
     nlev = n_levels(grid)
     existing = sim.comp_state
     if existing isa _CompositeAMRState && existing.nlev_built == nlev
@@ -1176,6 +1182,7 @@ function _composite_fill_ghost!(
         bc_mode::Symbol, t_eval::Float64,
     )
     grid = sim.grid
+    grid.is_gpu && return _gpu_composite_fill_ghost!(mfs, sim, st, bc_mode, t_eval)
     nlev = n_levels(grid)
     is_fake_2d = grid.is_fake_2d
     do_bc = st.is_bounded && bc_mode !== :none
@@ -1629,6 +1636,7 @@ end
 
 function solve_implicit_E_composite!(sim::ImplicitPICSimulation, dt::Float64)
     grid = sim.grid
+    grid.is_gpu && return _gpu_solve_implicit_E_composite!(sim, dt)
     cfg = sim.solver_cfg
     nlev = n_levels(grid)
     t_theta = sim.time + cfg.theta * dt

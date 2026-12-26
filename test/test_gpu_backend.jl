@@ -10,6 +10,10 @@ using Exosphere: Exosphere
 using FastInterpolations
 using LingXiaoBase: Bit
 using LingXiaoPIC
+using IonosphereElectrodynamics: IonosphereElectrodynamics
+if !@isdefined(EnergyLogEntry)
+    include(joinpath(@__DIR__, "test_helpers.jl"))
+end
 
 if AMReX.is_gpu_build() && !haskey(ENV, "LINGXIAO_PIC_GPU_PARITY_OUT")
     const _KA_MOD = Base.require(Base.PkgId(Base.UUID("63c18a36-062a-441e-b654-da1e3ab1ce7c"), "KernelAbstractions"))
@@ -870,7 +874,7 @@ function _run_stage43_parity_suite()
     bc_iono = FieldBCConfig(lo = (BC_OUTFLOW, BC_OUTFLOW, BC_OUTFLOW), hi = (BC_INFLOW, BC_OUTFLOW, BC_OUTFLOW), body_mode = BODY_IONOSPHERE)
     pbc_iono = ParticleBCConfig(lo = (PBC_OUTFLOW, PBC_OUTFLOW, PBC_OUTFLOW), hi = (PBC_INFLOW, PBC_OUTFLOW, PBC_OUTFLOW), absorb_at_body = true)
     sp_iono = SpeciesConfig(name = "i", charge = 1.0, mass = 1.0, ppc = (1, 1, 1), density = 1.0, u_th = (0.05, 0.05, 0.05))
-    _iono_mod = parentmodule(LingXiaoPIC.IonosphereSolver)
+    _iono_mod = IonosphereElectrodynamics
     isolver = _iono_mod.IonosphereSolver(
         _iono_mod.IonosphereConfig(;
             n_theta_hem = 13, n_phi = 24,
@@ -2140,6 +2144,223 @@ end
                 end
             end
             @test bad_crse == 0
+        end
+
+        @testset "GPU Milestone 2: Composite AMR Maxwell, Comoving, Upwind & Mars-like Step" begin
+            _stage_host_mf(mf; nghost = -1) =
+                AMReX.copy_mf_to_host!(AMReX.pinned_multifab(mf; nghost = nghost), mf; nghost = nghost, sync = true)
+            _stage_host_imf(imf; nghost = -1) =
+                AMReX.copy_mf_to_host!(AMReX.pinned_imultifab(imf; nghost = nghost), imf; nghost = nghost, sync = true)
+
+            function _gpu_max_div_B_level(grid::PICGrid, center_B, lev::Int)::Float64
+                inv_dx = inv_cell_size(grid, lev)
+                is_f2d = grid.is_fake_2d
+                div_mf = LingXiaoPIC.allocate_node_mf(grid, lev, 1, 0; init_val = 0.0)
+                div_center_to_node!(center_B[lev + 1], div_mf, inv_dx; is_fake_2d = is_f2d)
+                AMReX.sync_julia_stream!()
+                h_div = _stage_host_mf(div_mf; nghost = 0)
+                h_ns = _stage_host_imf(grid.node_status[lev + 1]; nghost = 0)
+                h_cs = _stage_host_imf(grid.cell_status[lev + 1]; nghost = 1)
+                dk_lo = is_f2d ? 0 : -1
+                is_per = grid.config.is_periodic
+                drx, dry, drz = grid.domain_bounds[lev + 1]
+                dlo = (first(drx), first(dry), first(drz))
+                dhi = (last(drx) + 1, last(dry) + 1, last(drz) + 1)
+                m_ref = Ref(0.0)
+                AMReX.each_fab(h_div; tiling = false) do mfi, vbx, da
+                    nsa = AMReX.iarray4(h_ns, mfi)
+                    csa = AMReX.iarray4(h_cs, mfi)
+                    rx0, ry0, rz0 = AMReX.bounds(vbx)
+                    loc = 0.0
+                    @inbounds for k in rz0, j in ry0, i in rx0
+                        st = nsa[i, j, k, 1]
+                        Bit.is_owner(st) || continue
+                        if !is_per[1] && (i == dlo[1] || i == dhi[1])
+                            continue
+                        end
+                        if !is_per[2] && (j == dlo[2] || j == dhi[2])
+                            continue
+                        end
+                        if !is_f2d && !is_per[3] && (k == dlo[3] || k == dhi[3])
+                            continue
+                        end
+                        ok = true
+                        for dk in dk_lo:0, dj in -1:0, di in -1:0
+                            cst = csa[i + di, j + dj, k + dk, 1]
+                            if Bit.is_refined(cst) || Bit.is_lev_boundary(cst) || Bit.is_body(cst)
+                                ok = false
+                                break
+                            end
+                        end
+                        if ok
+                            v = abs(da[i, j, k, 1])
+                            v > loc && (loc = v)
+                        end
+                    end
+                    loc > m_ref[] && (m_ref[] = loc)
+                end
+                return m_ref[]
+            end
+
+            # 1. 2-level periodic Composite AMR Maxwell (theta=0.5) energy & div(B) conservation
+            g_c = PICGrid(
+                GridConfig(
+                    n_cells = (16, 16, 1), prob_lo = (0.0, 0.0, 0.0), prob_hi = (4.0, 4.0, 1.0),
+                    is_periodic = (true, true, true), max_grid_size = 8, max_level = 1,
+                    ref_ratio = 2,
+                );
+                refine_shapes = AbstractGeoShape[BoxShape((1.0, 1.0, 0.0), (3.0, 3.0, 1.0))],
+            )
+            sp_ec = SpeciesConfig(name = "e", charge = -1.0, mass = 1.0, ppc = (2, 2, 1), density = 1.0, u_th = (0.005, 0.005, 0.005), quiet_start = true)
+            sp_ic = SpeciesConfig(name = "i", charge = 1.0, mass = 25.0, ppc = (2, 2, 1), density = 25.0, u_th = (0.001, 0.001, 0.001), quiet_start = true)
+            scfg_c = ImplicitSolverConfig(
+                theta = 0.5, composite_amr = true, krylov_type = SOLVER_GMRES,
+                precond_type = PRECOND_BLOCK_JACOBI, tol = 1.0e-10, gmres_restart = 28,
+            )
+            sim_c = ImplicitPICSimulation(g_c, [sp_ec, sp_ic]; solver_cfg = scfg_c)
+            init_particles_maxwellian!(sim_c.species[1], g_c; rng = MersenneTwister(9301))
+            init_particles_maxwellian!(sim_c.species[2], g_c; rng = MersenneTwister(9302))
+            init_implicit_fields!(sim_c; B_fn = (x, y, z) -> (0.0, 0.0, 1.0), E_fn = (x, y, z) -> (0.0, 0.0, 0.0))
+
+            log_c = EnergyLogEntry[record_implicit_diag(sim_c, 0.0)]
+            dt_c = 0.005
+            for step in 1:6
+                step_implicit_pic!(sim_c, dt_c)
+                push!(log_c, record_implicit_diag(sim_c, step * dt_c))
+            end
+            vf_c = validate_frozen_field(log_c; rtol_eb = 1.0e-3, max_ee_over_eb = 1.0e-3, rtol_etot = 1.0e-2)
+            @test vf_c.passed
+            @test isfinite(sim_c.last_krylov_rnorm)
+            @test _gpu_max_div_B_level(g_c, sim_c.center_B, 0) < 1.0e-11
+            @test _gpu_max_div_B_level(g_c, sim_c.center_B, 1) < 1.0e-11
+
+            # 2. Composite matvec linearity A(2x) == 2 A(x)
+            ext_ka_m2 = Base.get_extension(LingXiaoPIC, :LingXiaoPICKAExt)
+            st_c = LingXiaoPIC.composite_setup!(sim_c)
+            gpu_c = ext_ka_m2._COMPOSITE_GPU_CACHE[st_c]
+            backend_m2 = ext_ka_m2._grid_backend(g_c)
+            ndof_c = 3 * st_c.n_unknown
+            x_h = sin.(collect(1:ndof_c) .* 0.13)
+            x_d = _CUDA_MOD.CuVector{Float64}(x_h)
+            x2_d = 2.0 .* x_d
+            y1_d = _CUDA_MOD.zeros(Float64, ndof_c)
+            y2_d = _CUDA_MOD.zeros(Float64, ndof_c)
+            A_op = ext_ka_m2._GpuCompositeMaxwellOp(sim_c, st_c, gpu_c, backend_m2, dt_c, sim_c.time + 0.5 * dt_c, ndof_c)
+            MDV_c = AMReX.GenericMPIDistVector{Float64, typeof(x_d)}
+            ext_ka_m2.mul!(MDV_c(y1_d), A_op, MDV_c(x_d))
+            ext_ka_m2.mul!(MDV_c(y2_d), A_op, MDV_c(x2_d))
+            AMReX.sync_julia_stream!()
+            y1_h = Array(y1_d)
+            y2_h = Array(y2_d)
+            @test ext_ka_m2.norm(y2_h .- 2.0 .* y1_h) / max(ext_ka_m2.norm(y1_h), 1.0) < 1.0e-12
+
+            # 3. GPU Mars-like 3D non-periodic AMR step (comoving + upwind-E + MUSCL curl-upwind B + divE + smooth_J)
+            g_m = PICGrid(
+                GridConfig(
+                    n_cells = (16, 16, 16), prob_lo = (-2.0, -2.0, -2.0), prob_hi = (2.0, 2.0, 2.0),
+                    is_periodic = (false, false, false), max_grid_size = 8, max_level = 1,
+                    ref_ratio = 2,
+                    use_body = true, body_center = (0.0, 0.0, 0.0), body_radius = 0.45,
+                    body_field_bc = BODY_LINETIED,
+                );
+                refine_shapes = AbstractGeoShape[BoxShape((-1.0, -1.0, -1.0), (1.0, 1.0, 1.0))],
+            )
+            u_sw = (-0.1, 0.0, 0.0)
+            b_sw = (0.0, 0.05, 0.0)
+            e_sw = (-u_sw[2] * b_sw[3] + u_sw[3] * b_sw[2], -u_sw[3] * b_sw[1] + u_sw[1] * b_sw[3], -u_sw[1] * b_sw[2] + u_sw[2] * b_sw[1])
+            sp_em = SpeciesConfig(name = "e", charge = -1.0, mass = 0.0625, ppc = (1, 1, 1), density = 0.0625, u_bulk = u_sw, u_th = (0.05, 0.05, 0.05))
+            sp_im = SpeciesConfig(name = "i", charge = 1.0, mass = 1.0, ppc = (1, 1, 1), density = 1.0, u_bulk = u_sw, u_th = (0.0125, 0.0125, 0.0125))
+            fbc_m = FieldBCConfig(
+                lo = (BC_OUTFLOW, BC_OUTFLOW, BC_OUTFLOW),
+                hi = (BC_INFLOW, BC_OUTFLOW, BC_OUTFLOW),
+                fixed_B_hi = (b_sw, (0.0, 0.0, 0.0), (0.0, 0.0, 0.0)),
+                fixed_E_hi = (e_sw, (0.0, 0.0, 0.0), (0.0, 0.0, 0.0)),
+                body_mode = BODY_LINETIED,
+            )
+            pbc_m = ParticleBCConfig(
+                lo = (PBC_ABSORB, PBC_ABSORB, PBC_ABSORB),
+                hi = (PBC_INFLOW, PBC_ABSORB, PBC_ABSORB),
+                body_mode = BODY_PBC_ABSORB,
+            )
+            icfg_m = InflowBCConfig(
+                hi = (
+                    [
+                        InflowSpeciesState(density = 0.0625, u_bulk = u_sw, u_th = (0.05, 0.05, 0.05)),
+                        InflowSpeciesState(density = 1.0, u_bulk = u_sw, u_th = (0.0125, 0.0125, 0.0125)),
+                    ],
+                    nothing,
+                    nothing,
+                ),
+            )
+            scfg_m = ImplicitSolverConfig(
+                theta = 0.55, composite_amr = true, solve_in_comoving = true,
+                use_upwind_E = true, c_max_E = -1.0, use_lagged_limiter = true,
+                use_upwind_B = true, use_curl_upwind_B = true, fixed_upwind_vel = 0.0,
+                limiter_theta_B = 1.0, smooth_J = true, n_smooth_J = 1,
+                correct_divE = true, divE_method = :center_mm, n_divE_iter = 2,
+                tol = 1.0e-6, max_iter = 100, gmres_restart = 25,
+            )
+            sim_m = ImplicitPICSimulation(g_m, [sp_em, sp_im]; solver_cfg = scfg_m, field_bc = fbc_m, part_bc = pbc_m, inflow_cfg = icfg_m)
+            init_particles_maxwellian!(sim_m.species[1], g_m; rng = MersenneTwister(9401))
+            init_particles_maxwellian!(sim_m.species[2], g_m; rng = MersenneTwister(9402))
+            init_implicit_fields!(sim_m; B_fn = (x, y, z) -> b_sw, E_fn = (x, y, z) -> e_sw)
+
+            for _ in 1:3
+                step_implicit_pic!(sim_m, 0.05)
+            end
+            # Verify GPU comoving / upwind helper outputs are populated and finite
+            @test sim_m.u_bg !== nothing && length(sim_m.u_bg) == 2
+            @test sim_m.e_bg !== nothing && length(sim_m.e_bg) == 2
+            @test sim_m.node_chi_p !== nothing && length(sim_m.node_chi_p) == 2
+            @test sim_m.u_upwind_E !== nothing && length(sim_m.u_upwind_E) == 2
+            @test sim_m.a_vac_upwind_B !== nothing && length(sim_m.a_vac_upwind_B) == 2
+            for l in 0:1
+                @test AMReX.min_val(sim_m.node_chi_p[l + 1], Int32(0), Int32(0)) >= 0.0
+                @test AMReX.min_val(sim_m.u_upwind_E[l + 1], Int32(0), Int32(0)) > 0.0
+                @test AMReX.min_val(sim_m.a_vac_upwind_B[l + 1], Int32(0), Int32(0)) > 0.0
+                @test isfinite(AMReX.norm0(sim_m.node_E[l + 1], Int32(0), Int32(0)))
+            end
+            # Check exact e_bg == -u_bg x B on strictly unrefined interior nodes of level 0
+            LingXiaoPIC.update_u_bg_e_bg!(sim_m)
+            h_ub0 = _stage_host_mf(sim_m.u_bg[1]; nghost = 0)
+            h_eb0 = _stage_host_mf(sim_m.e_bg[1]; nghost = 0)
+            h_b0_m = _stage_host_mf(sim_m.node_B[1]; nghost = 0)
+            h_ns0_m = _stage_host_imf(g_m.node_status[1]; nghost = 0)
+            max_eb_err = 0.0
+            AMReX.each_fab(h_eb0; tiling = false) do mfi, vbx, ea
+                ua = AMReX.array4(h_ub0, mfi)
+                ba = AMReX.array4(h_b0_m, mfi)
+                nsa = AMReX.iarray4(h_ns0_m, mfi)
+                rx0, ry0, rz0 = AMReX.bounds(vbx)
+                for k in rz0, j in ry0, i in rx0
+                    st = nsa[i, j, k, 1]
+                    (Bit.is_refined(st) || Bit.is_domain_boundary(st)) && continue
+                    max_eb_err = max(
+                        max_eb_err,
+                        abs(ea[i, j, k, 1] - (-ua[i, j, k, 2] * ba[i, j, k, 3] + ua[i, j, k, 3] * ba[i, j, k, 2])),
+                        abs(ea[i, j, k, 2] - (-ua[i, j, k, 3] * ba[i, j, k, 1] + ua[i, j, k, 1] * ba[i, j, k, 3])),
+                        abs(ea[i, j, k, 3] - (-ua[i, j, k, 1] * ba[i, j, k, 2] + ua[i, j, k, 2] * ba[i, j, k, 1])),
+                    )
+                end
+            end
+            @test max_eb_err < 1.0e-12
+            @test isfinite(sim_m.last_krylov_rnorm)
+            @test _gpu_max_div_B_level(g_m, sim_m.center_B, 0) < 1.0e-10
+            @test _gpu_max_div_B_level(g_m, sim_m.center_B, 1) < 1.0e-10
+            bmax_l0 = max(
+                abs(AMReX.max_val(sim_m.center_B[1], Int32(0), Int32(0))),
+                abs(AMReX.max_val(sim_m.center_B[1], Int32(1), Int32(0))),
+                abs(AMReX.max_val(sim_m.center_B[1], Int32(2), Int32(0))),
+            )
+            bmax_l1 = max(
+                abs(AMReX.max_val(sim_m.center_B[2], Int32(0), Int32(0))),
+                abs(AMReX.max_val(sim_m.center_B[2], Int32(1), Int32(0))),
+                abs(AMReX.max_val(sim_m.center_B[2], Int32(2), Int32(0))),
+            )
+            @test isfinite(bmax_l0) && bmax_l0 < 1.0
+            @test isfinite(bmax_l1) && bmax_l1 < 1.0
+            @test AMReX.total_number_of_particles(sim_m.species[1].pc) > 0
+            @test AMReX.total_number_of_particles(sim_m.species[2].pc) > 0
         end
     end
 end

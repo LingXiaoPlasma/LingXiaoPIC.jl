@@ -589,3 +589,47 @@ end
 @noinline function _gpu_verify_single_solve_divE_operators(::Any, ::Bool)
     return _ka_ext_missing("_gpu_verify_single_solve_divE_operators")
 end
+
+@noinline function _gpu_update_u_bg_e_bg!(::Any)::Nothing
+    return _ka_ext_missing("_gpu_update_u_bg_e_bg!")
+end
+
+@noinline function _gpu_prepare_node_chi_p!(::Any, ::Float64)::Nothing
+    return _ka_ext_missing("_gpu_prepare_node_chi_p!")
+end
+
+@noinline function _gpu_prepare_upwind_E_speed!(::Any, ::Float64)::Nothing
+    return _ka_ext_missing("_gpu_prepare_upwind_E_speed!")
+end
+
+@noinline function _gpu_prepare_curl_upwind_vac_speed!(::Any)::Nothing
+    return _ka_ext_missing("_gpu_prepare_curl_upwind_vac_speed!")
+end
+
+@noinline function _gpu_add_upwind_E_matvec!(::Any, ::Any, ::Any, ::Int, ::Float64)::Nothing
+    return _ka_ext_missing("_gpu_add_upwind_E_matvec!")
+end
+
+@noinline function _gpu_add_curl_upwind_E_muscl!(::Any, ::Any, ::Int, ::Float64)::Nothing
+    return _ka_ext_missing("_gpu_add_curl_upwind_E_muscl!")
+end
+
+@noinline function _gpu_add_ghost_curl_upwind_E!(::Any, ::Any, ::Int, ::Float64)::Nothing
+    return _ka_ext_missing("_gpu_add_ghost_curl_upwind_E!")
+end
+
+@noinline function _gpu_zero_body_interior_mf!(::Any, ::Any, ::Bool)::Nothing
+    return _ka_ext_missing("_gpu_zero_body_interior_mf!")
+end
+
+@noinline function _gpu_composite_setup!(::Any)
+    return _ka_ext_missing("_gpu_composite_setup!")
+end
+
+@noinline function _gpu_composite_fill_ghost!(::Any, ::Any, ::Any, ::Symbol, ::Float64)::Nothing
+    return _ka_ext_missing("_gpu_composite_fill_ghost!")
+end
+
+@noinline function _gpu_solve_implicit_E_composite!(::Any, ::Float64)::Nothing
+    return _ka_ext_missing("_gpu_solve_implicit_E_composite!")
+end

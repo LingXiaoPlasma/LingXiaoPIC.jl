@@ -983,6 +983,36 @@ end
     end
 end
 
+@inline function _eval_disc_u_bulk_params(
+        d::_DiscFieldParams, pos::NTuple{3, Float64}, t::Float64,
+    )::NTuple{3, Float64}
+    a = _alpha_at_params(d, pos, t)
+    a <= 0.0 && return d.u_bulk1
+    a >= 1.0 && return d.u_bulk2
+    if d.type == DISC_RD
+        b = _eval_disc_B_params(d, pos, t)
+        fac = d.walen_sign * d.inv_sqrt_4pi_rho1
+        dva1 = fac * (b[1] - d.b1[1])
+        dva2 = fac * (b[2] - d.b1[2])
+        dva3 = fac * (b[3] - d.b1[3])
+        res1 = (d.u_bulk2[1] - d.u_bulk1[1]) - fac * (d.b2[1] - d.b1[1])
+        res2 = (d.u_bulk2[2] - d.u_bulk1[2]) - fac * (d.b2[2] - d.b1[2])
+        res3 = (d.u_bulk2[3] - d.u_bulk1[3]) - fac * (d.b2[3] - d.b1[3])
+        return (
+            d.u_bulk1[1] + dva1 + a * res1,
+            d.u_bulk1[2] + dva2 + a * res2,
+            d.u_bulk1[3] + dva3 + a * res3,
+        )
+    else
+        om = 1.0 - a
+        return (
+            om * d.u_bulk1[1] + a * d.u_bulk2[1],
+            om * d.u_bulk1[2] + a * d.u_bulk2[2],
+            om * d.u_bulk1[3] + a * d.u_bulk2[3],
+        )
+    end
+end
+
 @inline function _eval_disc_E_params(
         d::_DiscFieldParams, pos::NTuple{3, Float64}, t::Float64,
     )::NTuple{3, Float64}

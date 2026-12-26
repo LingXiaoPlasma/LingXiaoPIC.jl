@@ -1631,15 +1631,8 @@ function apply_maxwell_matvec!(
         M_mf = sim.node_mm[lev + 1]
 
         if !raw_input
-            if cfg.use_upwind_E
-                add_upwind_E_matvec!(sim, E_in, E_out, lev, dt)
-            end
-
             if has_dir || has_cond
                 AMReX.copy!(sim.node_B_half[lev + 1], E_in, 0, 0, 3, 0)
-            end
-            if cfg.use_upwind_E
-                add_upwind_E_matvec!(sim, E_in, E_out, lev, dt)
             end
 
             if has_dir
@@ -1666,9 +1659,6 @@ function apply_maxwell_matvec!(
             E_sm = sim.node_smooth_E[lev + 1]
             AMReX.copy!(E_sm, E_in, 0, 0, 3, Int(AMReX.n_grow(E_in)))
             apply_ec_smooth!(E_sm, sim.smooth_scratch3[lev + 1], grid, lev, cfg.n_smooth_E, cfg.coef_smooth_E)
-            if cfg.use_upwind_E
-                add_upwind_E_matvec!(sim, E_in, E_out, lev, dt)
-            end
 
             if has_dir
                 _apply_sim_node_E_bc!(
@@ -2552,7 +2542,6 @@ function solve_implicit_E!(
     cfg = sim.solver_cfg
     nlev = n_levels(grid)
     if cfg.composite_amr && nlev > 1
-        grid.is_gpu && throw(ArgumentError("Composite AMR implicit Maxwell solver (composite_amr=true) is currently CPU-only."))
         active_only && throw(ArgumentError("active_only region Dirichlet lifting is not supported with composite_amr=true."))
         return solve_implicit_E_composite!(sim, dt)
     end
@@ -3110,7 +3099,7 @@ function update_fields_from_E_theta!(sim::ImplicitPICSimulation, dt::Float64)
     has_taper_th = bc_raw !== nothing && _has_tapered_theta(bc_raw)
     bc_val::BodyCollarConfig = has_taper_th ? bc_raw : BodyCollarConfig()
 
-    use_amr_divfree = !grid.is_gpu && (cfg.use_curl_upwind_B || (cfg.composite_amr && nlev > 1))
+    use_amr_divfree = cfg.use_curl_upwind_B || (cfg.composite_amr && nlev > 1)
     bmode = sim.field_bc.body_mode != BODY_NONE ? sim.field_bc.body_mode : grid.config.body_field_bc
     freeze_body_B = grid.config.use_body && (bmode == BODY_LINETIED || bmode == BODY_CONDUCTING || bmode == BODY_IONOSPHERE)
 
@@ -3130,6 +3119,7 @@ function update_fields_from_E_theta!(sim::ImplicitPICSimulation, dt::Float64)
                 if cfg.use_upwind_B && cfg.use_curl_upwind_B
                     add_curl_upwind_E!(sim, node_emf[lev + 1], lev, dt)
                 end
+                grid.is_gpu && AMReX.sync_julia_stream!()
                 AMReX.override_sync!(node_emf[lev + 1], grid.node_status[lev + 1], Bit.is_owner, geom; ncomp = 3)
                 AMReX.fill_boundary!(node_emf[lev + 1], geom)
                 apply_fake2d_k_clamp!(node_emf[lev + 1], grid.is_fake_2d)
@@ -3156,18 +3146,22 @@ function update_fields_from_E_theta!(sim::ImplicitPICSimulation, dt::Float64)
                 curl_node_to_center!(node_emf[lev + 1], cCurlE, inv_dx; is_fake_2d = grid.is_fake_2d)
                 if freeze_body_B
                     cs_mf = grid.cell_status[lev + 1]
-                    g_z = grid.is_fake_2d ? 0 : 1
-                    AMReX.each_fab(cCurlE) do mfi, vbx, arr
-                        st_arr = AMReX.iarray4(cs_mf, mfi)
-                        rx0, ry0, rz0 = AMReX.bounds(vbx)
-                        gx = (first(rx0) - 1):(last(rx0) + 1)
-                        gy = (first(ry0) - 1):(last(ry0) + 1)
-                        gz = (first(rz0) - g_z):(last(rz0) + g_z)
-                        @inbounds for k in gz, j in gy, i in gx
-                            if Bit.is_body_interior(st_arr[i, j, k, 1])
-                                arr[i, j, k, 1] = 0.0
-                                arr[i, j, k, 2] = 0.0
-                                arr[i, j, k, 3] = 0.0
+                    if grid.is_gpu
+                        _gpu_zero_body_interior_mf!(cCurlE, cs_mf, grid.is_fake_2d)
+                    else
+                        g_z = grid.is_fake_2d ? 0 : 1
+                        AMReX.each_fab(cCurlE) do mfi, vbx, arr
+                            st_arr = AMReX.iarray4(cs_mf, mfi)
+                            rx0, ry0, rz0 = AMReX.bounds(vbx)
+                            gx = (first(rx0) - 1):(last(rx0) + 1)
+                            gy = (first(ry0) - 1):(last(ry0) + 1)
+                            gz = (first(rz0) - g_z):(last(rz0) + g_z)
+                            @inbounds for k in gz, j in gy, i in gx
+                                if Bit.is_body_interior(st_arr[i, j, k, 1])
+                                    arr[i, j, k, 1] = 0.0
+                                    arr[i, j, k, 2] = 0.0
+                                    arr[i, j, k, 3] = 0.0
+                                end
                             end
                         end
                     end
@@ -3205,10 +3199,14 @@ function update_fields_from_E_theta!(sim::ImplicitPICSimulation, dt::Float64)
                 _apply_sim_node_B_bc!(sim, lev, sim.node_B[lev + 1]; time = t_end, clamp_lev_boundary = (lev == 0))
 
                 if has_taper_th
-                    _update_E_tapered_theta_cpu!(
-                        nE, nEth, prob_lo(grid, lev), cell_size(grid, lev),
-                        grid.config.body_center, grid.is_fake_2d, theta, bc_val,
-                    )
+                    if grid.is_gpu
+                        _gpu_update_E_tapered_theta!(nE, nEth, grid, lev, theta, bc_val)
+                    else
+                        _update_E_tapered_theta_cpu!(
+                            nE, nEth, prob_lo(grid, lev), cell_size(grid, lev),
+                            grid.config.body_center, grid.is_fake_2d, theta, bc_val,
+                        )
+                    end
                 else
                     AMReX.lincomb!(nE, inv_th, nEth, 0, c_old, nE, 0, 0, 3, Int(AMReX.n_grow(nE)))
                 end
@@ -6355,7 +6353,7 @@ function step_implicit_pic!(
         end
 
         # 0. Co-moving background velocity u_bg and convection E field e_bg
-        if !grid.is_gpu && (cfg.solve_in_comoving || cfg.use_upwind_B || (cfg.use_upwind_E && cfg.c_max_E <= 0.0))
+        if cfg.solve_in_comoving || cfg.use_upwind_B || (cfg.use_upwind_E && cfg.c_max_E <= 0.0)
             if sim.step == 0
                 sum_implicit_species_moments!(sim)
             end
@@ -6369,10 +6367,8 @@ function step_implicit_pic!(
             calc_mass_matrix!(sim, dt)
         end
 
-        if !grid.is_gpu
-            prepare_node_chi_p!(sim, dt)
-            prepare_upwind_E_speed!(sim, dt)
-        end
+        prepare_node_chi_p!(sim, dt)
+        prepare_upwind_E_speed!(sim, dt)
 
         # 2. Implicit Maxwell solve for E^{1/2}
         @timeit sim.timer "solve_implicit_E!" begin
