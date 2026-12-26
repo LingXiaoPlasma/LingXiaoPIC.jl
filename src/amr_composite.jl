@@ -123,6 +123,7 @@ function dive_extend!(
         grid::PICGrid,
         cache::_DivEShellCache,
     )
+    grid.is_gpu && return _gpu_dive_extend!(mfs, grid, cache)
     nlev = n_levels(grid)
     is_fake_2d = grid.is_fake_2d
     dk_max = is_fake_2d ? 0 : 1
@@ -201,6 +202,7 @@ function dive_fold!(
         grid::PICGrid,
         cache::_DivEShellCache,
     )
+    grid.is_gpu && return _gpu_dive_fold!(mfs, grid, cache)
     nlev = n_levels(grid)
     is_fake_2d = grid.is_fake_2d
     dk_max = is_fake_2d ? 0 : 1
@@ -361,6 +363,7 @@ function fill_fine_lev_edge_from_coarse!(
         ncomp::Int,
         cache::_NodalShellCache,
     )
+    grid.is_gpu && return _gpu_fill_fine_lev_edge_from_coarse!(crse, fine, grid, flev, ncomp, cache)
     clev = flev - 1
     rx, ry, rz = Int.(AMReX.ref_ratio_tuple(grid.amr, clev))
     is_fake_2d = grid.is_fake_2d
@@ -417,6 +420,7 @@ function fill_fine_lev_bny_from_coarse!(
         ncomp::Int,
         cache::_NodalShellCache,
     )
+    grid.is_gpu && return _gpu_fill_fine_lev_bny_from_coarse!(crse, fine, grid, flev, ncomp, cache)
     clev = flev - 1
     rx, ry, rz = Int.(AMReX.ref_ratio_tuple(grid.amr, clev))
     is_fake_2d = grid.is_fake_2d
@@ -500,6 +504,7 @@ function composite_fold!(
         cache::_NodalShellCache;
         do_wall_image::Bool = true,
     )
+    grid.is_gpu && return _gpu_composite_fold!(mfs, ncomp, grid, cache, do_wall_image)
     nlev = n_levels(grid)
     is_fake_2d = grid.is_fake_2d
     is_per = grid.config.is_periodic
@@ -583,6 +588,7 @@ function sum_two_lev_interface_node!(
         clev::Int,
         cache::_NodalShellCache,
     )
+    grid.is_gpu && return _gpu_sum_two_lev_interface_node!(crse_mf, fine_mf, grid, clev, cache)
     flev = clev + 1
     rx, ry, rz = Int32.(AMReX.ref_ratio_tuple(grid.amr, clev))
     cgeom = geometry(grid, clev)
@@ -642,6 +648,7 @@ function sync_emf_at_interface!(
         cache::_NodalShellCache;
         apply_bc_cb = nothing,
     )
+    grid.is_gpu && return _gpu_sync_emf_at_interface!(node_emf, grid, cache, apply_bc_cb)
     nlev = n_levels(grid)
     nlev <= 1 && return nothing
     is_fake_2d = grid.is_fake_2d
@@ -713,6 +720,7 @@ function fill_interface_and_ghost_emf_from_coarse!(
         fgeom = geometry(grid, flev)
         fill_fine_lev_edge_from_coarse!(node_emf[flev], node_emf[flev + 1], grid, flev, 3, cache)
         fill_fine_lev_bny_from_coarse!(node_emf[flev], node_emf[flev + 1], grid, flev, 3, cache)
+        grid.is_gpu && AMReX.sync_julia_stream!()
         AMReX.override_sync!(node_emf[flev + 1], grid.node_status[flev + 1], Bit.is_owner, fgeom; ncomp = 3)
         apply_fake2d_k_clamp!(node_emf[flev + 1], is_fake_2d)
         if apply_bc_cb !== nothing
@@ -787,6 +795,9 @@ function relax_covered_B_to_fine!(
         relax_weight::Float64 = 1.0,
         vac_relax_weight::Float64 = -1.0,
         node_chi_p::Union{Nothing, AbstractVector{<:AMReX.JlMultiFab}} = nothing,
+    )
+    grid.is_gpu && return _gpu_relax_covered_B_to_fine!(
+        center_B, grid, clev, state, relax_weight, vac_relax_weight, node_chi_p,
     )
     relax_weight <= 0.0 && return nothing
     flev = clev + 1

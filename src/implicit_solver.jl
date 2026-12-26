@@ -4794,9 +4794,6 @@ function _divE_cleaning_center_mm!(sim::ImplicitPICSimulation, dt::Float64, acti
     grid = sim.grid
     cfg = sim.solver_cfg
     nlev = n_levels(grid)
-    if grid.is_gpu && nlev > 1
-        throw(ArgumentError("Multi-level single-solve center_mm div(E) cleaning is currently CPU-only."))
-    end
     is_fake_2d = grid.is_fake_2d
     cmm = _ensure_divE_cmm!(sim)
     bmode = sim.field_bc.body_mode != BODY_NONE ? sim.field_bc.body_mode : grid.config.body_field_bc
@@ -4904,6 +4901,7 @@ Returns a named tuple `(; adjoint_rel, sym_rel, uAu, vAv)`.
 """
 function verify_single_solve_divE_operators(sim::ImplicitPICSimulation; active_only::Bool = false)
     grid = sim.grid
+    grid.is_gpu && return _gpu_verify_single_solve_divE_operators(sim, active_only)
     nlev = n_levels(grid)
     is_fake_2d = grid.is_fake_2d
     g_z = is_fake_2d ? 0 : 1

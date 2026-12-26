@@ -2,6 +2,7 @@ using Test
 using Random
 using Serialization
 using AMReX
+using Krylov
 using Exosphere: Exosphere
 using FastInterpolations
 using LingXiaoBase
@@ -1633,8 +1634,8 @@ end
         m_i = 1.0; m_e = 1.0 / mi_me
         nx_f, ny_f = 8, 32; Lx_f, Ly_f = 4.0, 10.0; dx_f = Lx_f / nx_f
         B0 = 1.0; Bg = 0.3; lam = 1.0
-        vthi = sqrt(0.5 * 0.50 * B0^2 * P_sc / (n_sc * m_i))
-        vthe = sqrt(0.5 * 0.10 * B0^2 * P_sc / (n_sc * m_e))
+        vthi = sqrt(0.5 * 0.5 * B0^2 * P_sc / (n_sc * m_i))
+        vthe = sqrt(0.5 * 0.1 * B0^2 * P_sc / (n_sc * m_e))
         g_ff = PICGrid(
             GridConfig(
                 n_cells = (nx_f, ny_f, 1),
@@ -1825,6 +1826,320 @@ end
                 @test sim_gmm.step == 1
                 @test isfinite(calc_E_energy(g_gmm, sim_gmm.node_E))
             end
+        end
+
+        @testset "GPU Milestone 1: AMR Composite Comm, Single-Solve div(E) & Multi-Level Inflow" begin
+            g_amr = PICGrid(
+                GridConfig(
+                    n_cells = (16, 16, 1),
+                    prob_lo = (-4.0, -4.0, 0.0),
+                    prob_hi = (4.0, 4.0, 1.0),
+                    is_periodic = (true, true, true),
+                    max_grid_size = 8,
+                    max_level = 1,
+                    ref_ratio = 2,
+                );
+                refine_shapes = AbstractGeoShape[BoxShape((-2.0, -2.0, 0.0), (2.0, 2.0, 1.0))],
+            )
+            @test g_amr.is_gpu
+            @test n_levels(g_amr) == 2
+
+            # Helper: stage a MultiFab (including ghosts) to host for scalar-free verification
+            _stage_host_mf(mf; nghost = -1) =
+                AMReX.copy_mf_to_host!(AMReX.pinned_multifab(mf; nghost = nghost), mf; nghost = nghost, sync = true)
+            _stage_host_imf(imf; nghost = -1) =
+                AMReX.copy_mf_to_host!(AMReX.pinned_imultifab(imf; nghost = nghost), imf; nghost = nghost, sync = true)
+            _upload_mf!(dst, src; nghost = -1) =
+                AMReX.copy_mf_to_device!(dst, src; nghost = nghost, sync = true)
+
+            # 1. GPU dive_extend! / dive_fold! exact adjointness <y, T x> == <T^T y, x>
+            hval(lev, i, j, k, seed) = sin(12.9898 * (i + 1) + 78.233 * (j + 1) + 37.719 * (k + 1) + 93.173 * (lev + 1) + 51.317 * seed)
+            sc_dive = LingXiaoPIC._DivEShellCache(2)
+            x_mf = [LingXiaoPIC.allocate_cell_mf(g_amr, l, 1, 1; init_val = 0.0) for l in 0:1]
+            y_mf = [LingXiaoPIC.allocate_cell_mf(g_amr, l, 1, 1; init_val = 0.0) for l in 0:1]
+            tx_mf = [LingXiaoPIC.allocate_cell_mf(g_amr, l, 1, 1; init_val = 0.0) for l in 0:1]
+            tty_mf = [LingXiaoPIC.allocate_cell_mf(g_amr, l, 1, 1; init_val = 0.0) for l in 0:1]
+            for l in 0:1
+                hx = _stage_host_mf(x_mf[l + 1]; nghost = 1)
+                hy = _stage_host_mf(y_mf[l + 1]; nghost = 1)
+                hcs = _stage_host_imf(g_amr.cell_status[l + 1]; nghost = 1)
+                AMReX.each_fab(hx; tiling = false) do mfi, vbx, xa
+                    ya = AMReX.array4(hy, mfi)
+                    sa = AMReX.iarray4(hcs, mfi)
+                    rx, ry, rz = AMReX.bounds(vbx)
+                    ilo, ihi = first(rx), last(rx); jlo, jhi = first(ry), last(ry); klo, khi = first(rz), last(rz)
+                    for k in klo:khi, j in (jlo - 1):(jhi + 1), i in (ilo - 1):(ihi + 1)
+                        in_v = (ilo <= i <= ihi) && (jlo <= j <= jhi)
+                        st = sa[i, j, k, 1]
+                        if in_v && Bit.is_owner(st) && !Bit.is_refined(st)
+                            xa[i, j, k, 1] = hval(l, i, j, k, 1)
+                        end
+                        if in_v || (Bit.is_lev_boundary(st) && !Bit.is_domain_boundary(st))
+                            ya[i, j, k, 1] = hval(l, i, j, k, 2)
+                        end
+                    end
+                end
+                _upload_mf!(x_mf[l + 1], hx; nghost = 1)
+                _upload_mf!(y_mf[l + 1], hy; nghost = 1)
+                AMReX.copy!(tx_mf[l + 1], x_mf[l + 1], 0, 0, 1, 1)
+                AMReX.copy!(tty_mf[l + 1], y_mf[l + 1], 0, 0, 1, 1)
+            end
+            dive_extend!(tx_mf, g_amr, sc_dive)
+            dive_fold!(tty_mf, g_amr, sc_dive)
+            AMReX.sync_julia_stream!()
+            d_yTx = 0.0; d_TTyx = 0.0
+            for l in 0:1
+                hx = _stage_host_mf(x_mf[l + 1]; nghost = 1)
+                hy = _stage_host_mf(y_mf[l + 1]; nghost = 1)
+                htx = _stage_host_mf(tx_mf[l + 1]; nghost = 1)
+                htty = _stage_host_mf(tty_mf[l + 1]; nghost = 1)
+                hcs = _stage_host_imf(g_amr.cell_status[l + 1]; nghost = 1)
+                AMReX.each_fab(hy; tiling = false) do mfi, vbx, ya
+                    txa = AMReX.array4(htx, mfi)
+                    ttya = AMReX.array4(htty, mfi)
+                    xa = AMReX.array4(hx, mfi)
+                    sa = AMReX.iarray4(hcs, mfi)
+                    rx, ry, rz = AMReX.bounds(vbx)
+                    ilo, ihi = first(rx), last(rx); jlo, jhi = first(ry), last(ry); klo, khi = first(rz), last(rz)
+                    for k in klo:khi, j in (jlo - 1):(jhi + 1), i in (ilo - 1):(ihi + 1)
+                        in_v = (ilo <= i <= ihi) && (jlo <= j <= jhi)
+                        st = sa[i, j, k, 1]
+                        if in_v || (Bit.is_lev_boundary(st) && !Bit.is_domain_boundary(st))
+                            d_yTx += ya[i, j, k, 1] * txa[i, j, k, 1]
+                        end
+                        if in_v && Bit.is_owner(st) && !Bit.is_refined(st)
+                            d_TTyx += ttya[i, j, k, 1] * xa[i, j, k, 1]
+                        end
+                    end
+                end
+            end
+            @test abs(d_yTx - d_TTyx) / max(abs(d_yTx), abs(d_TTyx), 1.0e-30) < 1.0e-12
+
+            # 2. GPU verify_single_solve_divE_operators & 2-level center_mm divE_cleaning!
+            sp_amr = [
+                SpeciesConfig(name = "e", charge = -1.0, mass = 1.0, ppc = (3, 3, 1), density = 1.0, u_th = (0.05, 0.05, 0.05)),
+                SpeciesConfig(name = "i", charge = 1.0, mass = 16.0, ppc = (3, 3, 1), density = 16.0, u_th = (0.01, 0.01, 0.01)),
+            ]
+            sim_amr = ImplicitPICSimulation(
+                g_amr, sp_amr;
+                solver_cfg = ImplicitSolverConfig(
+                    theta = 0.5, correct_divE = true, divE_method = :center_mm,
+                    divE_rho_theta = 1.0, n_divE_iter = 6, divE_tol = 1.0e-8,
+                ),
+            )
+            init_particles_maxwellian!(sim_amr.species[1], g_amr; rng = MersenneTwister(9101), random_pos = true)
+            init_particles_maxwellian!(sim_amr.species[2], g_amr; rng = MersenneTwister(9102), random_pos = true)
+            init_implicit_fields!(
+                sim_amr;
+                B_fn = (x, y, z) -> (0.0, 0.0, 1.0),
+                E_fn = (x, y, z) -> (0.05 * sin(2π * x / 8.0), 0.05 * sin(2π * y / 8.0), 0.0),
+            )
+            vops = verify_single_solve_divE_operators(sim_amr)
+            @test vops.adjoint_rel < 1.0e-12
+            @test vops.sym_rel < 1.0e-12
+            @test vops.uAu >= 0.0
+            @test vops.vAv >= 0.0
+
+            cmm_amr = LingXiaoPIC._ensure_divE_cmm!(sim_amr)
+            for l in 0:1
+                div_node_to_center!(sim_amr.node_E[l + 1], sim_amr.center_div_E[l + 1], inv_cell_size(g_amr, l); is_fake_2d = true)
+            end
+            LingXiaoPIC._gpu_deposit_divE_center_mm!(sim_amr, cmm_amr, false)
+            _leaf_res(sim, cmm) = begin
+                s2 = 0.0; cnt = 0
+                for l in 0:1
+                    hde = _stage_host_mf(sim.center_div_E[l + 1]; nghost = 0)
+                    hrh = _stage_host_mf(cmm.center_charge_n[l + 1]; nghost = 0)
+                    hcs = _stage_host_imf(sim.grid.cell_status[l + 1]; nghost = 0)
+                    AMReX.each_fab(hde; tiling = false) do mfi, vbx, de
+                        rh = AMReX.array4(hrh, mfi)
+                        st = AMReX.iarray4(hcs, mfi)
+                        rx, ry, rz = AMReX.bounds(vbx)
+                        for k in rz, j in ry, i in rx
+                            if Bit.is_owner(st[i, j, k, 1]) && !Bit.is_refined(st[i, j, k, 1])
+                                d = de[i, j, k, 1] - 4π * rh[i, j, k, 1]
+                                s2 += d * d
+                                cnt += 1
+                            end
+                        end
+                    end
+                end
+                sqrt(s2 / max(1, cnt))
+            end
+            r_amr_before = _leaf_res(sim_amr, cmm_amr)
+            eb_a0 = calc_B_energy(g_amr, sim_amr.center_B)
+            ee_a0 = calc_E_energy(g_amr, sim_amr.node_E)
+            divE_cleaning!(sim_amr, 0.02)
+            @test calc_B_energy(g_amr, sim_amr.center_B) == eb_a0
+            @test calc_E_energy(g_amr, sim_amr.node_E) == ee_a0
+            LingXiaoPIC._gpu_deposit_divE_center_mm!(sim_amr, cmm_amr, false)
+            r_amr_after = _leaf_res(sim_amr, cmm_amr)
+            @test r_amr_before > 1.0e-3
+            @test r_amr_before / max(r_amr_after, 1.0e-15) > 10.0
+
+            # 3. GPU composite_prolong! / composite_fold! adjointness, sync_emf_at_interface!, relax_covered_B_to_fine!
+            nsc = LingXiaoPIC._NodalShellCache(2)
+            nm_u = [LingXiaoPIC.allocate_node_mf(g_amr, l, 3, 1; init_val = 0.0) for l in 0:1]
+            nm_v = [LingXiaoPIC.allocate_node_mf(g_amr, l, 3, 1; init_val = 0.0) for l in 0:1]
+            nm_pu = [LingXiaoPIC.allocate_node_mf(g_amr, l, 3, 1; init_val = 0.0) for l in 0:1]
+            nm_ptv = [LingXiaoPIC.allocate_node_mf(g_amr, l, 3, 1; init_val = 0.0) for l in 0:1]
+            for l in 0:1
+                hu = _stage_host_mf(nm_u[l + 1]; nghost = 1)
+                hv = _stage_host_mf(nm_v[l + 1]; nghost = 1)
+                hns = _stage_host_imf(g_amr.node_status[l + 1]; nghost = 0)
+                hcs = _stage_host_imf(g_amr.cell_status[l + 1]; nghost = 1)
+                AMReX.each_fab(hu; tiling = false) do mfi, vbx, ua
+                    va = AMReX.array4(hv, mfi)
+                    ns = AMReX.iarray4(hns, mfi)
+                    cs = AMReX.iarray4(hcs, mfi)
+                    rx, ry, rz = AMReX.bounds(vbx)
+                    for k in rz, j in ry, i in rx
+                        if Bit.is_owner(ns[i, j, k, 1])
+                            is_edge = (l == 1) && LingXiaoPIC._is_coarse_fine_edge(cs, i, j, k, true)
+                            for c in 1:3
+                                if !is_edge
+                                    ua[i, j, k, c] = hval(l, i, j, k, 10 + c)
+                                end
+                                va[i, j, k, c] = hval(l, i, j, k, 20 + c)
+                            end
+                        end
+                    end
+                end
+                _upload_mf!(nm_u[l + 1], hu; nghost = 1)
+                _upload_mf!(nm_v[l + 1], hv; nghost = 1)
+                AMReX.override_sync!(nm_u[l + 1], g_amr.node_status[l + 1], Bit.is_owner, geometry(g_amr, l); ncomp = 3)
+                AMReX.copy!(nm_pu[l + 1], nm_u[l + 1], 0, 0, 3, 1)
+                AMReX.copy!(nm_ptv[l + 1], nm_v[l + 1], 0, 0, 3, 1)
+            end
+            composite_prolong!(nm_pu, 3, g_amr, nsc)
+            composite_fold!(nm_ptv, 3, g_amr, nsc; do_wall_image = false)
+            AMReX.sync_julia_stream!()
+            # <v_edge, P u_c> == <P^T v_edge, u_c>
+            lhs_cf = 0.0; rhs_cf = 0.0
+            let hpu = _stage_host_mf(nm_pu[2]; nghost = 0),
+                    hv = _stage_host_mf(nm_v[2]; nghost = 0),
+                    hns = _stage_host_imf(g_amr.node_status[2]; nghost = 0),
+                    hcs = _stage_host_imf(g_amr.cell_status[2]; nghost = 1)
+                AMReX.each_fab(hpu; tiling = false) do mfi, vbx, pua
+                    va = AMReX.array4(hv, mfi)
+                    ns = AMReX.iarray4(hns, mfi)
+                    cs = AMReX.iarray4(hcs, mfi)
+                    rx, ry, rz = AMReX.bounds(vbx)
+                    for k in rz, j in ry, i in rx
+                        if Bit.is_owner(ns[i, j, k, 1]) && LingXiaoPIC._is_coarse_fine_edge(cs, i, j, k, true)
+                            for c in 1:3
+                                lhs_cf += va[i, j, k, c] * pua[i, j, k, c]
+                            end
+                        end
+                    end
+                end
+            end
+            let hptv = _stage_host_mf(nm_ptv[1]; nghost = 0),
+                    hv0 = _stage_host_mf(nm_v[1]; nghost = 0),
+                    hu0 = _stage_host_mf(nm_u[1]; nghost = 0),
+                    hns0 = _stage_host_imf(g_amr.node_status[1]; nghost = 0)
+                AMReX.each_fab(hptv; tiling = false) do mfi, vbx, ptva
+                    va = AMReX.array4(hv0, mfi)
+                    ua = AMReX.array4(hu0, mfi)
+                    ns = AMReX.iarray4(hns0, mfi)
+                    rx, ry, rz = AMReX.bounds(vbx)
+                    for k in rz, j in ry, i in rx
+                        if Bit.is_owner(ns[i, j, k, 1])
+                            for c in 1:3
+                                rhs_cf += (ptva[i, j, k, c] - va[i, j, k, c]) * ua[i, j, k, c]
+                            end
+                        end
+                    end
+                end
+            end
+            @test abs(lhs_cf - rhs_cf) / max(abs(lhs_cf), abs(rhs_cf), 1.0e-30) < 1.0e-12
+
+            sync_emf_at_interface!(nm_pu, g_amr, nsc)
+            AMReX.sync_julia_stream!()
+            @test isfinite(AMReX.norm0(nm_pu[1], Int32(0), Int32(0)))
+            @test isfinite(AMReX.norm0(nm_pu[2], Int32(0), Int32(0)))
+
+            # relax_covered_B_to_fine! preserves coarse div(B)
+            cB_r = [LingXiaoPIC.allocate_cell_mf(g_amr, l, 3, 1; init_val = 0.0) for l in 0:1]
+            for l in 0:1
+                hb = _stage_host_mf(cB_r[l + 1]; nghost = 0)
+                plo = prob_lo(g_amr, l); dx = cell_size(g_amr, l)
+                AMReX.each_fab(hb; tiling = false) do _, vbx, ba
+                    rx, ry, rz = AMReX.bounds(vbx)
+                    for k in rz, j in ry, i in rx
+                        x = plo[1] + (i + 0.5) * dx[1]
+                        y = plo[2] + (j + 0.5) * dx[2]
+                        amp = l == 0 ? 1.0 : 1.5
+                        ba[i, j, k, 1] = amp * sin(2π * y / 8.0)
+                        ba[i, j, k, 2] = amp * cos(2π * x / 8.0)
+                        ba[i, j, k, 3] = 0.2 * amp
+                    end
+                end
+                _upload_mf!(cB_r[l + 1], hb; nghost = 0)
+                AMReX.fill_boundary!(cB_r[l + 1], geometry(g_amr, l))
+            end
+            divB0 = LingXiaoPIC.allocate_node_mf(g_amr, 0, 1, 0; init_val = 0.0)
+            divB1 = LingXiaoPIC.allocate_node_mf(g_amr, 0, 1, 0; init_val = 0.0)
+            inv_dx0 = inv_cell_size(g_amr, 0)
+            div_center_to_node!(cB_r[1], divB0, inv_dx0; is_fake_2d = true)
+            rst = LingXiaoPIC._CoveredBRelaxState(g_amr)
+            relax_covered_B_to_fine!(cB_r, g_amr, 0, rst; relax_weight = 0.5)
+            AMReX.fill_boundary!(cB_r[1], geometry(g_amr, 0))
+            div_center_to_node!(cB_r[1], divB1, inv_dx0; is_fake_2d = true)
+            AMReX.saxpy!(divB1, -1.0, divB0, 0, 0, 1, 0)
+            AMReX.sync_julia_stream!()
+            @test AMReX.norm0(divB1, Int32(0), Int32(0)) < 1.0e-12
+
+            # 4. GPU multi-level inject_inflow_particles! skips refined coarse cells
+            g_in = PICGrid(
+                GridConfig(
+                    n_cells = (16, 16, 1),
+                    prob_lo = (-4.0, -4.0, 0.0),
+                    prob_hi = (4.0, 4.0, 1.0),
+                    is_periodic = (false, true, true),
+                    max_grid_size = 8,
+                    max_level = 1,
+                    ref_ratio = 2,
+                );
+                refine_shapes = AbstractGeoShape[BoxShape((-4.0, -2.0, 0.0), (0.0, 2.0, 1.0))],
+            )
+            pbc_in = ParticleBCConfig(lo = (PBC_INFLOW, PBC_PERIODIC, PBC_PERIODIC), hi = (PBC_OUTFLOW, PBC_PERIODIC, PBC_PERIODIC))
+            icfg_in = InflowBCConfig(
+                lo = ([InflowSpeciesState(density = 1.0, u_bulk = (2.0, 0.0, 0.0), u_th = (0.1, 0.1, 0.1))], nothing, nothing),
+                hi = (nothing, nothing, nothing),
+            )
+            sp_in = PicParticles(
+                g_in,
+                SpeciesConfig(name = "sw", charge = 1.0, mass = 1.0, ppc = (4, 4, 1), density = 1.0, u_bulk = (2.0, 0.0, 0.0), u_th = (0.1, 0.1, 0.1)),
+                1,
+            )
+            n_inj = inject_inflow_particles!(sp_in, g_in, pbc_in, icfg_in, 0.1; rng = MersenneTwister(9201))
+            @test n_inj > 0
+            # Verify no level-0 particle was injected into refined coarse cells (y in [-2, 2])
+            h_cs0 = _stage_host_imf(g_in.cell_status[1]; nghost = 0)
+            plo0 = prob_lo(g_in, 0); inv_dx0_in = inv_cell_size(g_in, 0)
+            bad_crse = 0
+            ext_ka_m1 = Base.get_extension(LingXiaoPIC, :LingXiaoPICKAExt)
+            backend_m1 = ext_ka_m1._grid_backend(g_in)
+            AMReX.each_fab(h_cs0; tiling = false) do mfi, vbx, cs_arr
+                gidx = Int(AMReX.grid_index(mfi)); tidx = Int(AMReX.local_tile_index(mfi))
+                np = Int(AMReX.tile_num_particles(sp_in.pc, Int32(0), Int32(gidx), Int32(tidx)))
+                np == 0 && return
+                id_h = Vector{UInt64}(undef, np)
+                px_h = Vector{Float64}(undef, np); py_h = Vector{Float64}(undef, np); pz_h = Vector{Float64}(undef, np)
+                qp_h = Vector{Float64}(undef, np); up_h = Vector{Float64}(undef, np); vp_h = Vector{Float64}(undef, np); wp_h = Vector{Float64}(undef, np)
+                ext_ka_m1._with_ext_stream(; sync_on_exit = true) do
+                    ext_ka_m1._download_tile_soa!(id_h, px_h, py_h, pz_h, qp_h, up_h, vp_h, wp_h, sp_in.pc, backend_m1, 0, gidx, tidx, np)
+                end
+                rx, ry, _ = AMReX.bounds(vbx)
+                for p in 1:np
+                    AMReX.is_valid_idcpu(id_h[p]) || continue
+                    ii = clamp(floor(Int, (px_h[p] - plo0[1]) * inv_dx0_in[1]), first(rx), last(rx))
+                    jj = clamp(floor(Int, (py_h[p] - plo0[2]) * inv_dx0_in[2]), first(ry), last(ry))
+                    Bit.is_refined(cs_arr[ii, jj, 0, 1]) && (bad_crse += 1)
+                end
+            end
+            @test bad_crse == 0
         end
     end
 end

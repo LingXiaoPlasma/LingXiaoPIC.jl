@@ -24,8 +24,12 @@
             arr = em.arr
             @inbounds begin
                 arr[i, j, k, 1] = f[1]
-                arr[i, j, k, 2] = f[2]
-                arr[i, j, k, 3] = f[3]
+                if length(f) >= 2
+                    arr[i, j, k, 2] = f[2]
+                end
+                if length(f) >= 3
+                    arr[i, j, k, 3] = f[3]
+                end
             end
         end
     end

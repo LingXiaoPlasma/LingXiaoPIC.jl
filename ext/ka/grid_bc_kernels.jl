@@ -2698,14 +2698,7 @@ function LP._gpu_inject_inflow_particles!(
     )::Int
     dt <= 0.0 && return 0
     LP._has_inflow_pbc(pbc, grid.is_fake_2d) || return 0
-    lev = 0
-    rx_dom, ry_dom, rz_dom = grid.domain_bounds[lev + 1]
-    dlo = (first(rx_dom), first(ry_dom), first(rz_dom))
-    dhi = (last(rx_dom), last(ry_dom), last(rz_dom))
-    plo = LP.prob_lo(grid, lev)
-    phi = LP.prob_hi(grid, lev)
-    dx = LP.cell_size(grid, lev)
-    vol_cell = LP.cell_volume(grid, lev)
+    nlev = LP.n_levels(grid)
     is_fake_2d = grid.is_fake_2d
     max_d = is_fake_2d ? 2 : 3
     my_rank = Int(AMReX.mpi_rank())
@@ -2722,101 +2715,121 @@ function LP._gpu_inject_inflow_particles!(
         backend = _grid_backend(grid)
         idcpu_h = UInt64[]
         sup_h = Int32[]
-        AMReX.each_fab(grid.cell_status[lev + 1]; tiling = false) do mfi, vbx, _
-            rx, ry, rz = AMReX.bounds(vbx)
-            gidx = Int(AMReX.grid_index(mfi))
-            tidx = Int(AMReX.local_tile_index(mfi))
-            empty!(sc.new_px); empty!(sc.new_py); empty!(sc.new_pz); empty!(sc.new_qp)
-            empty!(sc.new_up); empty!(sc.new_vp); empty!(sc.new_wp)
-
-            for d in 1:max_d, side in 1:2
-                btype = side == 1 ? pbc.lo[d] : pbc.hi[d]
-                btype == LP.PBC_INFLOW || continue
-
-                has_disc_sp = disc_bc !== nothing && sp_idx <= length(disc_bc.state1)
-                st = nothing
-                if !has_disc_sp && inflow_cfg !== nothing
-                    states = side == 1 ? inflow_cfg.lo[d] : inflow_cfg.hi[d]
-                    (states === nothing || sp_idx > length(states)) && continue
-                    st = states[sp_idx]
-                end
-
-                face_idx = side == 1 ? dlo[d] : dhi[d]
-                r_d = d == 1 ? rx : (d == 2 ? ry : rz)
-                (face_idx in r_d) || continue
-                area_face = vol_cell / dx[d]
-                sgn_in = side == 1 ? 1.0 : -1.0
-                face_coord = side == 1 ? plo[d] : phi[d]
-                ir = d == 1 ? (face_idx:face_idx) : rx
-                jr = d == 2 ? (face_idx:face_idx) : ry
-                kr = d == 3 ? (face_idx:face_idx) : rz
-                for k in kr, j in jr, i in ir
-                    xc = d == 1 ? face_coord : plo[1] + (i + 0.5) * dx[1]
-                    yc = d == 2 ? face_coord : plo[2] + (j + 0.5) * dx[2]
-                    zc = is_fake_2d ? 0.0 : (d == 3 ? face_coord : plo[3] + (k + 0.5) * dx[3])
-                    pos = (xc, yc, zc)
-                    if has_disc_sp
-                        n_d, u_d, vt_d = LP.eval_disc_species(disc_bc, sp_idx, pos, time)
-                        n_loc = n_d; u_loc = u_d; vth_loc = (vt_d, vt_d, vt_d)
-                    elseif st !== nothing
-                        n_loc = st.density; u_loc = st.u_bulk; vth_loc = st.u_th
-                    else
-                        n_loc = n_default; u_loc = sp.config.u_bulk; vth_loc = sp.config.u_th
-                    end
-                    if wave_bc !== nothing
-                        dv = LP.eval_wave_velocity_kick(wave_bc, d, side, sp_idx, pos, time)
-                        u_loc = (u_loc[1] + dv[1], u_loc[2] + dv[2], u_loc[3] + dv[3])
-                    end
-                    u_in = sgn_in * u_loc[d]
-                    flux = LP.drifting_maxwellian_inward_flux(n_loc, u_in, vth_loc[d])
-                    flux <= 0.0 && continue
-                    w_macro = (n_loc * vol_cell) / ppc_tot
-                    w_macro <= 0.0 && continue
-                    expected_np = (flux * area_face * dt) / w_macro
-
-                    ckey = LP._inflow_cell_key(d, side, i, j, k, dlo, is_fake_2d)
-                    acc = get(acc_dict, ckey, NaN)
-                    if isnan(acc)
-                        acc = rand(rng)
-                    end
-                    acc += expected_np
-                    np_inject = floor(Int, acc)
-                    if np_inject <= 0
-                        acc_dict[ckey] = max(0.0, acc)
-                        continue
-                    end
-                    acc_dict[ckey] = acc - np_inject
-                    qp_val = q_sign * q_abs * w_macro
-                    for _ in 1:np_inject
-                        vn = LP.sample_drifting_maxwellian_flux(u_in, vth_loc[d], rng)
-                        dist = vn > 0.0 ? min(1.0e-3 * dx[d] + vn * rand(rng) * dt, 0.5 * (phi[d] - plo[d])) : 1.0e-3 * dx[d]
-                        px = d == 1 ? clamp(face_coord + sgn_in * dist, plo[1], prevfloat(phi[1])) : (plo[1] + (i + rand(rng)) * dx[1])
-                        py = d == 2 ? clamp(face_coord + sgn_in * dist, plo[2], prevfloat(phi[2])) : (plo[2] + (j + rand(rng)) * dx[2])
-                        pz = is_fake_2d ? 0.0 : (d == 3 ? clamp(face_coord + sgn_in * dist, plo[3], prevfloat(phi[3])) : (plo[3] + (k + rand(rng)) * dx[3]))
-                        ux = d == 1 ? (sgn_in * vn) : (u_loc[1] + vth_loc[1] * randn(rng))
-                        uy = d == 2 ? (sgn_in * vn) : (u_loc[2] + vth_loc[2] * randn(rng))
-                        uz = d == 3 ? (sgn_in * vn) : (u_loc[3] + vth_loc[3] * randn(rng))
-                        push!(sc.new_px, px); push!(sc.new_py, py); push!(sc.new_pz, pz)
-                        push!(sc.new_up, ux); push!(sc.new_vp, uy); push!(sc.new_wp, uz)
-                        push!(sc.new_qp, qp_val)
-                    end
-                end
+        for lev in 0:(nlev - 1)
+            rx_dom, ry_dom, rz_dom = grid.domain_bounds[lev + 1]
+            dlo = (first(rx_dom), first(ry_dom), first(rz_dom))
+            dhi = (last(rx_dom), last(ry_dom), last(rz_dom))
+            plo = LP.prob_lo(grid, lev)
+            phi = LP.prob_hi(grid, lev)
+            dx = LP.cell_size(grid, lev)
+            vol_cell = LP.cell_volume(grid, lev)
+            h_cs = if nlev > 1
+                hc = AMReX.pinned_imultifab(grid.cell_status[lev + 1]; nghost = 0)
+                AMReX.copy_mf_to_host!(hc, grid.cell_status[lev + 1]; nghost = 0, sync = true)
+                hc
+            else
+                nothing
             end
+            AMReX.each_fab(grid.cell_status[lev + 1]; tiling = false) do mfi, vbx, _
+                rx, ry, rz = AMReX.bounds(vbx)
+                gidx = Int(AMReX.grid_index(mfi))
+                tidx = Int(AMReX.local_tile_index(mfi))
+                cs_arr = h_cs === nothing ? nothing : AMReX.iarray4(h_cs, mfi)
+                empty!(sc.new_px); empty!(sc.new_py); empty!(sc.new_pz); empty!(sc.new_qp)
+                empty!(sc.new_up); empty!(sc.new_vp); empty!(sc.new_wp)
 
-            n_add = length(sc.new_px)
-            if n_add > 0
-                resize!(idcpu_h, n_add); resize!(sup_h, n_add)
-                sid = Int32(sp_idx)
-                for m in 1:n_add
-                    idcpu_h[m] = AMReX.pack_idcpu(sp.next_id, my_rank)
-                    sp.next_id += 1
-                    sup_h[m] = sid
+                for d in 1:max_d, side in 1:2
+                    btype = side == 1 ? pbc.lo[d] : pbc.hi[d]
+                    btype == LP.PBC_INFLOW || continue
+
+                    has_disc_sp = disc_bc !== nothing && sp_idx <= length(disc_bc.state1)
+                    st = nothing
+                    if !has_disc_sp && inflow_cfg !== nothing
+                        states = side == 1 ? inflow_cfg.lo[d] : inflow_cfg.hi[d]
+                        (states === nothing || sp_idx > length(states)) && continue
+                        st = states[sp_idx]
+                    end
+
+                    face_idx = side == 1 ? dlo[d] : dhi[d]
+                    r_d = d == 1 ? rx : (d == 2 ? ry : rz)
+                    (face_idx in r_d) || continue
+                    area_face = vol_cell / dx[d]
+                    sgn_in = side == 1 ? 1.0 : -1.0
+                    face_coord = side == 1 ? plo[d] : phi[d]
+                    ir = d == 1 ? (face_idx:face_idx) : rx
+                    jr = d == 2 ? (face_idx:face_idx) : ry
+                    kr = d == 3 ? (face_idx:face_idx) : rz
+                    for k in kr, j in jr, i in ir
+                        if cs_arr !== nothing && Bit.is_refined(cs_arr[i, j, k, 1])
+                            continue
+                        end
+                        xc = d == 1 ? face_coord : plo[1] + (i + 0.5) * dx[1]
+                        yc = d == 2 ? face_coord : plo[2] + (j + 0.5) * dx[2]
+                        zc = is_fake_2d ? 0.0 : (d == 3 ? face_coord : plo[3] + (k + 0.5) * dx[3])
+                        pos = (xc, yc, zc)
+                        if has_disc_sp
+                            n_d, u_d, vt_d = LP.eval_disc_species(disc_bc, sp_idx, pos, time)
+                            n_loc = n_d; u_loc = u_d; vth_loc = (vt_d, vt_d, vt_d)
+                        elseif st !== nothing
+                            n_loc = st.density; u_loc = st.u_bulk; vth_loc = st.u_th
+                        else
+                            n_loc = n_default; u_loc = sp.config.u_bulk; vth_loc = sp.config.u_th
+                        end
+                        if wave_bc !== nothing
+                            dv = LP.eval_wave_velocity_kick(wave_bc, d, side, sp_idx, pos, time)
+                            u_loc = (u_loc[1] + dv[1], u_loc[2] + dv[2], u_loc[3] + dv[3])
+                        end
+                        u_in = sgn_in * u_loc[d]
+                        flux = LP.drifting_maxwellian_inward_flux(n_loc, u_in, vth_loc[d])
+                        flux <= 0.0 && continue
+                        w_macro = (n_loc * vol_cell) / ppc_tot
+                        w_macro <= 0.0 && continue
+                        expected_np = (flux * area_face * dt) / w_macro
+
+                        ckey = LP._inflow_cell_key(d, side, i, j, k, dlo, is_fake_2d, lev)
+                        acc = get(acc_dict, ckey, NaN)
+                        if isnan(acc)
+                            acc = rand(rng)
+                        end
+                        acc += expected_np
+                        np_inject = floor(Int, acc)
+                        if np_inject <= 0
+                            acc_dict[ckey] = max(0.0, acc)
+                            continue
+                        end
+                        acc_dict[ckey] = acc - np_inject
+                        qp_val = q_sign * q_abs * w_macro
+                        for _ in 1:np_inject
+                            vn = LP.sample_drifting_maxwellian_flux(u_in, vth_loc[d], rng)
+                            dist = vn > 0.0 ? min(1.0e-3 * dx[d] + vn * rand(rng) * dt, 0.5 * (phi[d] - plo[d])) : 1.0e-3 * dx[d]
+                            px = d == 1 ? clamp(face_coord + sgn_in * dist, plo[1], prevfloat(phi[1])) : (plo[1] + (i + rand(rng)) * dx[1])
+                            py = d == 2 ? clamp(face_coord + sgn_in * dist, plo[2], prevfloat(phi[2])) : (plo[2] + (j + rand(rng)) * dx[2])
+                            pz = is_fake_2d ? 0.0 : (d == 3 ? clamp(face_coord + sgn_in * dist, plo[3], prevfloat(phi[3])) : (plo[3] + (k + rand(rng)) * dx[3]))
+                            ux = d == 1 ? (sgn_in * vn) : (u_loc[1] + vth_loc[1] * randn(rng))
+                            uy = d == 2 ? (sgn_in * vn) : (u_loc[2] + vth_loc[2] * randn(rng))
+                            uz = d == 3 ? (sgn_in * vn) : (u_loc[3] + vth_loc[3] * randn(rng))
+                            push!(sc.new_px, px); push!(sc.new_py, py); push!(sc.new_pz, pz)
+                            push!(sc.new_up, ux); push!(sc.new_vp, uy); push!(sc.new_wp, uz)
+                            push!(sc.new_qp, qp_val)
+                        end
+                    end
                 end
-                n_added_total += _upload_and_scatter_particles!(
-                    sp, backend, lev, gidx, tidx, idcpu_h,
-                    sc.new_px, sc.new_py, sc.new_pz, sc.new_qp,
-                    sc.new_up, sc.new_vp, sc.new_wp, sup_h,
-                )
+
+                n_add = length(sc.new_px)
+                if n_add > 0
+                    resize!(idcpu_h, n_add); resize!(sup_h, n_add)
+                    sid = Int32(sp_idx)
+                    for m in 1:n_add
+                        idcpu_h[m] = AMReX.pack_idcpu(sp.next_id, my_rank)
+                        sp.next_id += 1
+                        sup_h[m] = sid
+                    end
+                    n_added_total += _upload_and_scatter_particles!(
+                        sp, backend, lev, gidx, tidx, idcpu_h,
+                        sc.new_px, sc.new_py, sc.new_pz, sc.new_qp,
+                        sc.new_up, sc.new_vp, sc.new_wp, sup_h,
+                    )
+                end
             end
         end
         any_added = AMReX.parallel_nprocs() > 1 ?
@@ -2854,14 +2867,7 @@ function LP._gpu_inject_inflow_pairs!(
     )::Int
     dt <= 0.0 && return 0
     LP._has_inflow_pbc(pbc, grid.is_fake_2d) || return 0
-    lev = 0
-    rx_dom, ry_dom, rz_dom = grid.domain_bounds[lev + 1]
-    dlo = (first(rx_dom), first(ry_dom), first(rz_dom))
-    dhi = (last(rx_dom), last(ry_dom), last(rz_dom))
-    plo = LP.prob_lo(grid, lev)
-    phi = LP.prob_hi(grid, lev)
-    dx = LP.cell_size(grid, lev)
-    vol_cell = LP.cell_volume(grid, lev)
+    nlev = LP.n_levels(grid)
     is_fake_2d = grid.is_fake_2d
     max_d = is_fake_2d ? 2 : 3
     my_rank = Int(AMReX.mpi_rank())
@@ -2882,130 +2888,150 @@ function LP._gpu_inject_inflow_pairs!(
 
     _with_ext_stream(; sync_on_exit = true) do
         backend = _grid_backend(grid)
-        AMReX.each_fab(grid.cell_status[lev + 1]; tiling = false) do mfi, vbx, _
-            rx, ry, rz = AMReX.bounds(vbx)
-            gidx = Int(AMReX.grid_index(mfi))
-            tidx = Int(AMReX.local_tile_index(mfi))
-            empty!(sc_i.new_px); empty!(sc_i.new_py); empty!(sc_i.new_pz); empty!(sc_i.new_qp)
-            empty!(sc_i.new_up); empty!(sc_i.new_vp); empty!(sc_i.new_wp)
-            empty!(sc_e.new_px); empty!(sc_e.new_py); empty!(sc_e.new_pz); empty!(sc_e.new_qp)
-            empty!(sc_e.new_up); empty!(sc_e.new_vp); empty!(sc_e.new_wp)
+        for lev in 0:(nlev - 1)
+            rx_dom, ry_dom, rz_dom = grid.domain_bounds[lev + 1]
+            dlo = (first(rx_dom), first(ry_dom), first(rz_dom))
+            dhi = (last(rx_dom), last(ry_dom), last(rz_dom))
+            plo = LP.prob_lo(grid, lev)
+            phi = LP.prob_hi(grid, lev)
+            dx = LP.cell_size(grid, lev)
+            vol_cell = LP.cell_volume(grid, lev)
+            h_cs = if nlev > 1
+                hc = AMReX.pinned_imultifab(grid.cell_status[lev + 1]; nghost = 0)
+                AMReX.copy_mf_to_host!(hc, grid.cell_status[lev + 1]; nghost = 0, sync = true)
+                hc
+            else
+                nothing
+            end
+            AMReX.each_fab(grid.cell_status[lev + 1]; tiling = false) do mfi, vbx, _
+                rx, ry, rz = AMReX.bounds(vbx)
+                gidx = Int(AMReX.grid_index(mfi))
+                tidx = Int(AMReX.local_tile_index(mfi))
+                cs_arr = h_cs === nothing ? nothing : AMReX.iarray4(h_cs, mfi)
+                empty!(sc_i.new_px); empty!(sc_i.new_py); empty!(sc_i.new_pz); empty!(sc_i.new_qp)
+                empty!(sc_i.new_up); empty!(sc_i.new_vp); empty!(sc_i.new_wp)
+                empty!(sc_e.new_px); empty!(sc_e.new_py); empty!(sc_e.new_pz); empty!(sc_e.new_qp)
+                empty!(sc_e.new_up); empty!(sc_e.new_vp); empty!(sc_e.new_wp)
 
-            for d in 1:max_d, side in 1:2
-                btype = side == 1 ? pbc.lo[d] : pbc.hi[d]
-                btype == LP.PBC_INFLOW || continue
-                has_disc_i = disc_bc !== nothing && sp_ion.species_id <= length(disc_bc.state1)
-                if !has_disc_i && inflow_cfg !== nothing
-                    states = side == 1 ? inflow_cfg.lo[d] : inflow_cfg.hi[d]
-                    (states === nothing || sp_ion.species_id > length(states)) && continue
-                end
-                face_idx = side == 1 ? dlo[d] : dhi[d]
-                r_d = d == 1 ? rx : (d == 2 ? ry : rz)
-                (face_idx in r_d) || continue
-                area_face = vol_cell / dx[d]
-                sgn_in = side == 1 ? 1.0 : -1.0
-                face_coord = side == 1 ? plo[d] : phi[d]
-                max_dist = 0.5 * (phi[d] - plo[d])
-                ir = d == 1 ? (face_idx:face_idx) : rx
-                jr = d == 2 ? (face_idx:face_idx) : ry
-                kr = d == 3 ? (face_idx:face_idx) : rz
-                for k in kr, j in jr, i in ir
-                    xc = d == 1 ? face_coord : plo[1] + (i + 0.5) * dx[1]
-                    yc = d == 2 ? face_coord : plo[2] + (j + 0.5) * dx[2]
-                    zc = is_fake_2d ? 0.0 : (d == 3 ? face_coord : plo[3] + (k + 0.5) * dx[3])
-                    pos = (xc, yc, zc)
-                    ni_loc, ui_loc, vthi_loc = LP._resolve_inflow_state_at(
-                        sp_ion, d, side, pos, time, inflow_cfg, disc_bc, wave_bc, ni_default,
-                    )
-                    ni_loc > 0.0 || continue
-                    u_in_i = sgn_in * ui_loc[d]
-                    flux_i = LP.drifting_maxwellian_inward_flux(ni_loc, u_in_i, vthi_loc[d])
-                    (!replenish_thermal_electrons && flux_i <= 0.0) && continue
-
-                    _, ue_loc, vthe_loc = LP._resolve_inflow_state_at(
-                        sp_elec, d, side, pos, time, inflow_cfg, disc_bc, wave_bc, ne_default,
-                    )
-                    u_in_e = sgn_in * ue_loc[d]
-                    ckey = LP._inflow_cell_key(d, side, i, j, k, dlo, is_fake_2d)
-
-                    if flux_i > 0.0
-                        w_macro = (ni_loc * vol_cell) / ppc_tot
-                        if w_macro > 0.0
-                            expected_np = (flux_i * area_face * dt) / w_macro
-                            acc = get(acc_dict, ckey, NaN)
-                            if isnan(acc)
-                                acc = rand(rng)
-                            end
-                            acc += expected_np
-                            np_inject = floor(Int, acc)
-                            acc_dict[ckey] = acc - np_inject
-                            if np_inject > 0
-                                qp_i = q_sign_i * q_abs_i * w_macro
-                                qp_e = -qp_i
-                                for _ in 1:np_inject
-                                    vn_i = LP.sample_drifting_maxwellian_flux(u_in_i, vthi_loc[d], rng)
-                                    dist = vn_i > 0.0 ? min(1.0e-3 * dx[d] + vn_i * rand(rng) * dt, max_dist) : 1.0e-3 * dx[d]
-                                    px = d == 1 ? clamp(face_coord + sgn_in * dist, plo[1], prevfloat(phi[1])) : (plo[1] + (i + rand(rng)) * dx[1])
-                                    py = d == 2 ? clamp(face_coord + sgn_in * dist, plo[2], prevfloat(phi[2])) : (plo[2] + (j + rand(rng)) * dx[2])
-                                    pz = is_fake_2d ? 0.0 : (d == 3 ? clamp(face_coord + sgn_in * dist, plo[3], prevfloat(phi[3])) : (plo[3] + (k + rand(rng)) * dx[3]))
-                                    uxi = d == 1 ? (sgn_in * vn_i) : (ui_loc[1] + vthi_loc[1] * randn(rng))
-                                    uyi = d == 2 ? (sgn_in * vn_i) : (ui_loc[2] + vthi_loc[2] * randn(rng))
-                                    uzi = d == 3 ? (sgn_in * vn_i) : (ui_loc[3] + vthi_loc[3] * randn(rng))
-                                    push!(sc_i.new_px, px); push!(sc_i.new_py, py); push!(sc_i.new_pz, pz)
-                                    push!(sc_i.new_up, uxi); push!(sc_i.new_vp, uyi); push!(sc_i.new_wp, uzi)
-                                    push!(sc_i.new_qp, qp_i)
-                                    vn_e = LP.sample_drifting_maxwellian_flux(u_in_e, vthe_loc[d], rng)
-                                    uxe = d == 1 ? (sgn_in * vn_e) : (ue_loc[1] + vthe_loc[1] * randn(rng))
-                                    uye = d == 2 ? (sgn_in * vn_e) : (ue_loc[2] + vthe_loc[2] * randn(rng))
-                                    uze = d == 3 ? (sgn_in * vn_e) : (ue_loc[3] + vthe_loc[3] * randn(rng))
-                                    push!(sc_e.new_px, px); push!(sc_e.new_py, py); push!(sc_e.new_pz, pz)
-                                    push!(sc_e.new_up, uxe); push!(sc_e.new_vp, uye); push!(sc_e.new_wp, uze)
-                                    push!(sc_e.new_qp, qp_e)
-                                end
-                            end
-                        end
+                for d in 1:max_d, side in 1:2
+                    btype = side == 1 ? pbc.lo[d] : pbc.hi[d]
+                    btype == LP.PBC_INFLOW || continue
+                    has_disc_i = disc_bc !== nothing && sp_ion.species_id <= length(disc_bc.state1)
+                    if !has_disc_i && inflow_cfg !== nothing
+                        states = side == 1 ? inflow_cfg.lo[d] : inflow_cfg.hi[d]
+                        (states === nothing || sp_ion.species_id > length(states)) && continue
                     end
+                    face_idx = side == 1 ? dlo[d] : dhi[d]
+                    r_d = d == 1 ? rx : (d == 2 ? ry : rz)
+                    (face_idx in r_d) || continue
+                    area_face = vol_cell / dx[d]
+                    sgn_in = side == 1 ? 1.0 : -1.0
+                    face_coord = side == 1 ? plo[d] : phi[d]
+                    max_dist = 0.5 * (phi[d] - plo[d])
+                    ir = d == 1 ? (face_idx:face_idx) : rx
+                    jr = d == 2 ? (face_idx:face_idx) : ry
+                    kr = d == 3 ? (face_idx:face_idx) : rz
+                    for k in kr, j in jr, i in ir
+                        if cs_arr !== nothing && Bit.is_refined(cs_arr[i, j, k, 1])
+                            continue
+                        end
+                        xc = d == 1 ? face_coord : plo[1] + (i + 0.5) * dx[1]
+                        yc = d == 2 ? face_coord : plo[2] + (j + 0.5) * dx[2]
+                        zc = is_fake_2d ? 0.0 : (d == 3 ? face_coord : plo[3] + (k + 0.5) * dx[3])
+                        pos = (xc, yc, zc)
+                        ni_loc, ui_loc, vthi_loc = LP._resolve_inflow_state_at(
+                            sp_ion, d, side, pos, time, inflow_cfg, disc_bc, wave_bc, ni_default,
+                        )
+                        ni_loc > 0.0 || continue
+                        u_in_i = sgn_in * ui_loc[d]
+                        flux_i = LP.drifting_maxwellian_inward_flux(ni_loc, u_in_i, vthi_loc[d])
+                        (!replenish_thermal_electrons && flux_i <= 0.0) && continue
 
-                    if replenish_thermal_electrons
-                        charge_ratio = q_abs_i / q_abs_e
-                        ne_match = charge_ratio * ni_loc
-                        flux_e_eq = LP.drifting_maxwellian_inward_flux(ne_match, u_in_e, vthe_loc[d])
-                        excess_flux_e = max(0.0, flux_e_eq - charge_ratio * max(flux_i, 0.0))
-                        if excess_flux_e > 0.0
-                            w_macro_e = (ne_match * vol_cell) / ppc_tot_e
-                            if w_macro_e > 0.0
-                                expected_ex = (excess_flux_e * area_face * dt) / w_macro_e
-                                acc_e = get(acc_dict_e, ckey, NaN)
-                                if isnan(acc_e)
-                                    acc_e = rand(rng)
+                        _, ue_loc, vthe_loc = LP._resolve_inflow_state_at(
+                            sp_elec, d, side, pos, time, inflow_cfg, disc_bc, wave_bc, ne_default,
+                        )
+                        u_in_e = sgn_in * ue_loc[d]
+                        ckey = LP._inflow_cell_key(d, side, i, j, k, dlo, is_fake_2d, lev)
+
+                        if flux_i > 0.0
+                            w_macro = (ni_loc * vol_cell) / ppc_tot
+                            if w_macro > 0.0
+                                expected_np = (flux_i * area_face * dt) / w_macro
+                                acc = get(acc_dict, ckey, NaN)
+                                if isnan(acc)
+                                    acc = rand(rng)
                                 end
-                                acc_e += expected_ex
-                                np_ex = floor(Int, acc_e)
-                                acc_dict_e[ckey] = acc_e - np_ex
-                                if np_ex > 0
-                                    qp_ex = q_sign_e * q_abs_e * w_macro_e
-                                    for _ in 1:np_ex
+                                acc += expected_np
+                                np_inject = floor(Int, acc)
+                                acc_dict[ckey] = acc - np_inject
+                                if np_inject > 0
+                                    qp_i = q_sign_i * q_abs_i * w_macro
+                                    qp_e = -qp_i
+                                    for _ in 1:np_inject
+                                        vn_i = LP.sample_drifting_maxwellian_flux(u_in_i, vthi_loc[d], rng)
+                                        dist = vn_i > 0.0 ? min(1.0e-3 * dx[d] + vn_i * rand(rng) * dt, max_dist) : 1.0e-3 * dx[d]
+                                        px = d == 1 ? clamp(face_coord + sgn_in * dist, plo[1], prevfloat(phi[1])) : (plo[1] + (i + rand(rng)) * dx[1])
+                                        py = d == 2 ? clamp(face_coord + sgn_in * dist, plo[2], prevfloat(phi[2])) : (plo[2] + (j + rand(rng)) * dx[2])
+                                        pz = is_fake_2d ? 0.0 : (d == 3 ? clamp(face_coord + sgn_in * dist, plo[3], prevfloat(phi[3])) : (plo[3] + (k + rand(rng)) * dx[3]))
+                                        uxi = d == 1 ? (sgn_in * vn_i) : (ui_loc[1] + vthi_loc[1] * randn(rng))
+                                        uyi = d == 2 ? (sgn_in * vn_i) : (ui_loc[2] + vthi_loc[2] * randn(rng))
+                                        uzi = d == 3 ? (sgn_in * vn_i) : (ui_loc[3] + vthi_loc[3] * randn(rng))
+                                        push!(sc_i.new_px, px); push!(sc_i.new_py, py); push!(sc_i.new_pz, pz)
+                                        push!(sc_i.new_up, uxi); push!(sc_i.new_vp, uyi); push!(sc_i.new_wp, uzi)
+                                        push!(sc_i.new_qp, qp_i)
                                         vn_e = LP.sample_drifting_maxwellian_flux(u_in_e, vthe_loc[d], rng)
-                                        dist_e = vn_e > 0.0 ? min(1.0e-3 * dx[d] + vn_e * rand(rng) * dt, max_dist) : 1.0e-3 * dx[d]
-                                        px = d == 1 ? clamp(face_coord + sgn_in * dist_e, plo[1], prevfloat(phi[1])) : (plo[1] + (i + rand(rng)) * dx[1])
-                                        py = d == 2 ? clamp(face_coord + sgn_in * dist_e, plo[2], prevfloat(phi[2])) : (plo[2] + (j + rand(rng)) * dx[2])
-                                        pz = is_fake_2d ? 0.0 : (d == 3 ? clamp(face_coord + sgn_in * dist_e, plo[3], prevfloat(phi[3])) : (plo[3] + (k + rand(rng)) * dx[3]))
                                         uxe = d == 1 ? (sgn_in * vn_e) : (ue_loc[1] + vthe_loc[1] * randn(rng))
                                         uye = d == 2 ? (sgn_in * vn_e) : (ue_loc[2] + vthe_loc[2] * randn(rng))
                                         uze = d == 3 ? (sgn_in * vn_e) : (ue_loc[3] + vthe_loc[3] * randn(rng))
                                         push!(sc_e.new_px, px); push!(sc_e.new_py, py); push!(sc_e.new_pz, pz)
                                         push!(sc_e.new_up, uxe); push!(sc_e.new_vp, uye); push!(sc_e.new_wp, uze)
-                                        push!(sc_e.new_qp, qp_ex)
+                                        push!(sc_e.new_qp, qp_e)
+                                    end
+                                end
+                            end
+                        end
+
+                        if replenish_thermal_electrons
+                            charge_ratio = q_abs_i / q_abs_e
+                            ne_match = charge_ratio * ni_loc
+                            flux_e_eq = LP.drifting_maxwellian_inward_flux(ne_match, u_in_e, vthe_loc[d])
+                            excess_flux_e = max(0.0, flux_e_eq - charge_ratio * max(flux_i, 0.0))
+                            if excess_flux_e > 0.0
+                                w_macro_e = (ne_match * vol_cell) / ppc_tot_e
+                                if w_macro_e > 0.0
+                                    expected_ex = (excess_flux_e * area_face * dt) / w_macro_e
+                                    acc_e = get(acc_dict_e, ckey, NaN)
+                                    if isnan(acc_e)
+                                        acc_e = rand(rng)
+                                    end
+                                    acc_e += expected_ex
+                                    np_ex = floor(Int, acc_e)
+                                    acc_dict_e[ckey] = acc_e - np_ex
+                                    if np_ex > 0
+                                        qp_ex = q_sign_e * q_abs_e * w_macro_e
+                                        for _ in 1:np_ex
+                                            vn_e = LP.sample_drifting_maxwellian_flux(u_in_e, vthe_loc[d], rng)
+                                            dist_e = vn_e > 0.0 ? min(1.0e-3 * dx[d] + vn_e * rand(rng) * dt, max_dist) : 1.0e-3 * dx[d]
+                                            px = d == 1 ? clamp(face_coord + sgn_in * dist_e, plo[1], prevfloat(phi[1])) : (plo[1] + (i + rand(rng)) * dx[1])
+                                            py = d == 2 ? clamp(face_coord + sgn_in * dist_e, plo[2], prevfloat(phi[2])) : (plo[2] + (j + rand(rng)) * dx[2])
+                                            pz = is_fake_2d ? 0.0 : (d == 3 ? clamp(face_coord + sgn_in * dist_e, plo[3], prevfloat(phi[3])) : (plo[3] + (k + rand(rng)) * dx[3]))
+                                            uxe = d == 1 ? (sgn_in * vn_e) : (ue_loc[1] + vthe_loc[1] * randn(rng))
+                                            uye = d == 2 ? (sgn_in * vn_e) : (ue_loc[2] + vthe_loc[2] * randn(rng))
+                                            uze = d == 3 ? (sgn_in * vn_e) : (ue_loc[3] + vthe_loc[3] * randn(rng))
+                                            push!(sc_e.new_px, px); push!(sc_e.new_py, py); push!(sc_e.new_pz, pz)
+                                            push!(sc_e.new_up, uxe); push!(sc_e.new_vp, uye); push!(sc_e.new_wp, uze)
+                                            push!(sc_e.new_qp, qp_ex)
+                                        end
                                     end
                                 end
                             end
                         end
                     end
                 end
-            end
 
-            n_added_i += _gpu_scatter_scratch_pairs!(sp_ion, backend, lev, gidx, tidx, my_rank, sc_i)
-            n_added_e += _gpu_scatter_scratch_pairs!(sp_elec, backend, lev, gidx, tidx, my_rank, sc_e)
+                n_added_i += _gpu_scatter_scratch_pairs!(sp_ion, backend, lev, gidx, tidx, my_rank, sc_i)
+                n_added_e += _gpu_scatter_scratch_pairs!(sp_elec, backend, lev, gidx, tidx, my_rank, sc_e)
+            end
         end
         is_mpi = AMReX.parallel_nprocs() > 1
         any_i = is_mpi ? (AMReX.parallel_reduce_sum_long(Int64(n_added_i)) > 0) : (n_added_i > 0)

@@ -541,3 +541,51 @@ end
     )::Nothing
     return _ka_ext_missing("_gpu_apply_body_reservoir!")
 end
+
+@noinline function _gpu_dive_extend!(::Any, ::Any, ::Any)::Nothing
+    return _ka_ext_missing("_gpu_dive_extend!")
+end
+
+@noinline function _gpu_dive_fold!(::Any, ::Any, ::Any)::Nothing
+    return _ka_ext_missing("_gpu_dive_fold!")
+end
+
+@noinline function _gpu_fill_fine_lev_edge_from_coarse!(
+        ::Any, ::Any, ::Any, ::Int, ::Int, ::Any,
+    )::Nothing
+    return _ka_ext_missing("_gpu_fill_fine_lev_edge_from_coarse!")
+end
+
+@noinline function _gpu_fill_fine_lev_bny_from_coarse!(
+        ::Any, ::Any, ::Any, ::Int, ::Int, ::Any,
+    )::Nothing
+    return _ka_ext_missing("_gpu_fill_fine_lev_bny_from_coarse!")
+end
+
+@noinline function _gpu_composite_fold!(
+        ::Any, ::Int, ::Any, ::Any, ::Bool,
+    )::Nothing
+    return _ka_ext_missing("_gpu_composite_fold!")
+end
+
+@noinline function _gpu_sum_two_lev_interface_node!(
+        ::Any, ::Any, ::Any, ::Int, ::Any,
+    )::Nothing
+    return _ka_ext_missing("_gpu_sum_two_lev_interface_node!")
+end
+
+@noinline function _gpu_sync_emf_at_interface!(
+        ::Any, ::Any, ::Any, ::Any,
+    )::Nothing
+    return _ka_ext_missing("_gpu_sync_emf_at_interface!")
+end
+
+@noinline function _gpu_relax_covered_B_to_fine!(
+        ::Any, ::Any, ::Int, ::Any, ::Float64, ::Float64, ::Any,
+    )::Nothing
+    return _ka_ext_missing("_gpu_relax_covered_B_to_fine!")
+end
+
+@noinline function _gpu_verify_single_solve_divE_operators(::Any, ::Bool)
+    return _ka_ext_missing("_gpu_verify_single_solve_divE_operators")
+end
