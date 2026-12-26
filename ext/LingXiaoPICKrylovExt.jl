@@ -19,12 +19,20 @@ end
 
 @noinline function _do_gmres!(
         ws::Krylov.GmresWorkspace, A_op, b_dist, x0_dist, P_op,
-        tol::Float64, max_iter::Int, sol_out,
+        tol::Float64, max_iter::Int, sol_out, restart::Bool = false,
     )::Tuple{Int, Float64}
     if x0_dist === nothing
-        Krylov.gmres!(ws, A_op, b_dist; M = P_op, ldiv = false, atol = 0.0, rtol = tol, itmax = max_iter)
+        if restart
+            Krylov.gmres!(ws, A_op, b_dist; M = P_op, ldiv = false, restart = true, atol = 0.0, rtol = tol, itmax = max_iter)
+        else
+            Krylov.gmres!(ws, A_op, b_dist; M = P_op, ldiv = false, atol = 0.0, rtol = tol, itmax = max_iter)
+        end
     else
-        Krylov.gmres!(ws, A_op, b_dist, x0_dist; M = P_op, ldiv = false, atol = 0.0, rtol = tol, itmax = max_iter)
+        if restart
+            Krylov.gmres!(ws, A_op, b_dist, x0_dist; M = P_op, ldiv = false, restart = true, atol = 0.0, rtol = tol, itmax = max_iter)
+        else
+            Krylov.gmres!(ws, A_op, b_dist, x0_dist; M = P_op, ldiv = false, atol = 0.0, rtol = tol, itmax = max_iter)
+        end
     end
     sol_out !== nothing && copyto!(sol_out, ws.x.data)
     stats = ws.stats
@@ -63,6 +71,7 @@ end
 function LingXiaoPIC._krylov_maxwell_solve!(
         holder, A_op, b_dist, x0_dist, P_op,
         use_bicgstab::Bool, tol::Float64, max_iter::Int, sol_out,
+        restart_mem::Int = 0,
     )::Tuple{Int, Float64}
     ndof = length(b_dist)
     MDV = typeof(b_dist)
@@ -76,12 +85,21 @@ function LingXiaoPIC._krylov_maxwell_solve!(
         return _do_bicgstab!(ws_new, A_op, b_dist, x0_dist, P_op, tol, max_iter, sol_out)
     else
         ws = holder.gmres_ws
+        if restart_mem > 0
+            mem = min(restart_mem, max_iter)
+            if ws isa Krylov.GmresWorkspace{Float64, Float64, MDV} && length(ws.x) == ndof && length(ws.V) == mem
+                return _do_gmres!(ws, A_op, b_dist, x0_dist, P_op, tol, max_iter, sol_out, true)
+            end
+            ws_new = Krylov.GmresWorkspace(ndof, ndof, MDV; memory = mem)
+            holder.gmres_ws = ws_new
+            return _do_gmres!(ws_new, A_op, b_dist, x0_dist, P_op, tol, max_iter, sol_out, true)
+        end
         if ws isa Krylov.GmresWorkspace{Float64, Float64, MDV} && length(ws.x) == ndof
-            return _do_gmres!(ws, A_op, b_dist, x0_dist, P_op, tol, max_iter, sol_out)
+            return _do_gmres!(ws, A_op, b_dist, x0_dist, P_op, tol, max_iter, sol_out, false)
         end
         ws_new = Krylov.GmresWorkspace(ndof, ndof, MDV)
         holder.gmres_ws = ws_new
-        return _do_gmres!(ws_new, A_op, b_dist, x0_dist, P_op, tol, max_iter, sol_out)
+        return _do_gmres!(ws_new, A_op, b_dist, x0_dist, P_op, tol, max_iter, sol_out, false)
     end
 end
 

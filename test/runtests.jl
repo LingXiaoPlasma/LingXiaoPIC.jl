@@ -39,6 +39,7 @@ const TEST_SUITES = [
     ("body_tier1", "test_body_tier1.jl", ["body_tier1", "sheath", "reservoir"]),
     ("body_tier2", "test_body_tier2.jl", ["body_tier2", "collar", "relsim", "checkerboard", "subcycle", "pair_bc"]),
     ("amr_splitmerge", "test_amr_splitmerge.jl", ["amr", "constantppv", "amr_equilibrium", "wave_amr_3d", "splitmerge"]),
+    ("amr_implicit_mars", "test_amr_implicit_mars.jl", ["amr", "amr_implicit_mars", "composite", "single_solve", "mars"]),
     ("particle_tracker", "test_particle_tracker.jl", ["tracker", "particle_tracker", "boris"]),
     ("units", "test_units.jl", ["units", "unitful", "normalization"]),
     ("intrinsic_field", "test_intrinsic_field.jl", ["intrinsic_field", "b0", "dipole", "crustal"]),

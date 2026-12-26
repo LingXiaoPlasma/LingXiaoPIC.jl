@@ -9,8 +9,11 @@ using AMReX
         @test isbitstype(BodyCollarConfig)
         @test isbitstype(ParticleBCConfig)
 
-        for dead_field in (:rho_theta, :limiter_theta_B, :use_upwind_E, :c_max_E, :comoving_vel)
+        for dead_field in (:rho_theta, :comoving_vel)
             @test !hasfield(ImplicitSolverConfig, dead_field)
+        end
+        for live_field in (:limiter_theta_B, :use_upwind_E, :c_max_E, :composite_amr, :solve_in_comoving)
+            @test hasfield(ImplicitSolverConfig, live_field)
         end
         @test hasfield(ImplicitSolverConfig, :ratio_div_c2c)
         @test hasfield(ImplicitSolverConfig, :max_mode1_subcycles)
@@ -852,10 +855,12 @@ using AMReX
         # 3. Multi-step uniform drifting SW with transverse PBC_OPEN + BC_INFLOW + normal B_y
         n0 = 1.0 / (4.0 * π); m_i_sw = 1.0; m_e_sw = 0.04; B_imf = 0.03; u_sw = 0.15; E_sw = u_sw * B_imf
         T_sw = 0.25 * B_imf^2; vthi = sqrt(T_sw / m_i_sw); vthe = sqrt(T_sw / m_e_sw)
-        grid_tr = PICGrid(GridConfig(
-            n_cells = (16, 16, 1), prob_lo = (-4.0, -4.0, -0.25), prob_hi = (4.0, 4.0, 0.25),
-            is_periodic = (false, false, true), max_grid_size = 32,
-        ))
+        grid_tr = PICGrid(
+            GridConfig(
+                n_cells = (16, 16, 1), prob_lo = (-4.0, -4.0, -0.25), prob_hi = (4.0, 4.0, 0.25),
+                is_periodic = (false, false, true), max_grid_size = 32,
+            )
+        )
         sp_cfgs_tr = [
             SpeciesConfig(name = "H+", charge = 1.0, mass = m_i_sw, ppc = (4, 2, 1), density = n0 * m_i_sw, u_bulk = (u_sw, 0.0, 0.0), u_th = (vthi, vthi, vthi), quiet_start = true),
             SpeciesConfig(name = "e-", charge = -1.0, mass = m_e_sw, ppc = (4, 2, 1), density = n0 * m_e_sw, u_bulk = (u_sw, 0.0, 0.0), u_th = (vthe, vthe, vthe), quiet_start = true),
@@ -979,8 +984,8 @@ using AMReX
         ne_n = rho_e_m1 ./ (m_e * n0)
         rq_mean = sum(rq_n) / length(rq_n)
         rq_std = sqrt(sum((rq_n .- rq_mean) .^ 2) / length(rq_n))
-        @test rq_std < 0.30
-        @test minimum(ne_n) > 0.30
+        @test rq_std < 0.3
+        @test minimum(ne_n) > 0.3
         @test maximum(ne_n) < 2.2
     end
 

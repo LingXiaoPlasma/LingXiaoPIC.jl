@@ -175,6 +175,13 @@ update_fields_from_E_theta!
 divE_cleaning!
 calc_implicit_dt
 step_implicit_pic!
+verify_single_solve_divE_operators
+dive_extend!
+dive_fold!
+composite_prolong!
+composite_fold!
+sync_emf_at_interface!
+relax_covered_B_to_fine!
 ```
 
 ## Explicit Full-PIC Solver

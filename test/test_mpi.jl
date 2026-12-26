@@ -586,6 +586,45 @@ try
         @test n_in_glob == 0
     end
     AMReX.parallel_barrier()
+
+    # Single-solve AMR div(E) and Composite AMR Maxwell under 2-rank MPI
+    g_amr_mpi = PICGrid(
+        GridConfig(
+            n_cells = (16, 16, 1),
+            prob_lo = (0.0, 0.0, 0.0),
+            prob_hi = (4.0, 4.0, 1.0),
+            is_periodic = (true, true, true),
+            max_grid_size = 8,
+            max_level = 1,
+            ref_ratio = 2,
+        );
+        refine_shapes = AbstractGeoShape[BoxShape((1.0, 1.0, 0.0), (3.0, 3.0, 1.0))],
+    )
+    sp_em = SpeciesConfig(name = "e", charge = -1.0, mass = 1.0, ppc = (2, 2, 1), density = 1.0, u_th = (0.02, 0.02, 0.02))
+    sp_im = SpeciesConfig(name = "i", charge = 1.0, mass = 16.0, ppc = (2, 2, 1), density = 16.0, u_th = (0.005, 0.005, 0.005))
+    isim_amr_mpi = ImplicitPICSimulation(
+        g_amr_mpi, [sp_em, sp_im];
+        solver_cfg = ImplicitSolverConfig(
+            theta = 0.5, composite_amr = true, correct_divE = true,
+            divE_method = :center_mm, n_divE_iter = 2, divE_tol = 1.0e-10,
+            tol = 1.0e-8, gmres_restart = 28,
+        ),
+    )
+    init_particles_maxwellian!(isim_amr_mpi.species[1], g_amr_mpi; rng = Random.MersenneTwister(8100 + rank))
+    init_particles_maxwellian!(isim_amr_mpi.species[2], g_amr_mpi; rng = Random.MersenneTwister(8200 + rank))
+    init_implicit_fields!(isim_amr_mpi; B_fn = (x, y, z) -> (0.0, 0.0, 1.0))
+    res_mpi = verify_single_solve_divE_operators(isim_amr_mpi)
+    for _ in 1:2
+        step_implicit_pic!(isim_amr_mpi, 0.005)
+    end
+    @testset "MPI ($nprocs ranks) Single-Solve div(E) & Composite AMR Maxwell" begin
+        @test res_mpi.adjoint_rel < 1.0e-12
+        @test res_mpi.sym_rel < 1.0e-12
+        @test res_mpi.uAu >= 0.0
+        @test res_mpi.vAv >= 0.0
+        @test isfinite(isim_amr_mpi.last_krylov_rnorm)
+    end
+    AMReX.parallel_barrier()
 finally
     GC.gc()
     AMReX.amrex_finalize()

@@ -126,12 +126,16 @@ mutable struct _DivEMlmgCache
     chi_floor::Float64
 end
 
-# Lazily allocated state for FLEKS-exact cell-centered centerMM div(E) cleaning
+# Lazily allocated state for FLEKS-exact single-solve cell-centered centerMM div(E) cleaning
 mutable struct _DivECenterMMState
     center_mm::Vector{AMReX.JlMultiFabAllocated}
     center_charge_new::Vector{AMReX.JlMultiFabAllocated}
     center_charge_old::Vector{AMReX.JlMultiFabAllocated}
     center_charge_n::Vector{AMReX.JlMultiFabAllocated}
+    dive_work::Vector{AMReX.JlMultiFabAllocated}
+    dive_diag::Vector{AMReX.JlMultiFabAllocated}
+    dive_mask::Vector{AMReX.JliMultiFabAllocated}
+    shell_cache::_DivEShellCache
     initialized_old::Bool
 end
 
@@ -203,6 +207,17 @@ mutable struct ImplicitPICSimulation <: AbstractTimedObject
     divE_mlmg_cache::Union{Nothing, _DivEMlmgCache}
     divE_cmm::Union{Nothing, _DivECenterMMState}
     cc_ws::Union{Nothing, CCImplicitWorkspace{Vector{Float64}, Matrix{Float64}}}
+
+    # Lazily allocated AMR composite / co-moving / upwind stabilization workspaces
+    u_bg::Union{Nothing, Vector{AMReX.JlMultiFabAllocated}}
+    e_bg::Union{Nothing, Vector{AMReX.JlMultiFabAllocated}}
+    node_chi_p::Union{Nothing, Vector{AMReX.JlMultiFabAllocated}}
+    u_upwind_E::Union{Nothing, Vector{AMReX.JlMultiFabAllocated}}
+    a_vac_upwind_B::Union{Nothing, Vector{AMReX.JlMultiFabAllocated}}
+    node_emf::Union{Nothing, Vector{AMReX.JlMultiFabAllocated}}
+    comp_state::Any
+    relax_state::Union{Nothing, _CoveredBRelaxState}
+    nodal_shell_cache::Union{Nothing, _NodalShellCache}
 
     # Diagnostics from most recent linear / nonlinear solve
     last_krylov_iters::Int
@@ -445,6 +460,7 @@ function ImplicitPICSimulation(
         Float64[], Float64[], Float64[],
         Ref(1), fill(false, nlev), Ref(false), Ref(0.0),
         nothing, nothing, nothing, nothing, nothing, nothing, nothing,
+        nothing, nothing, nothing, nothing, nothing, nothing, nothing, nothing, nothing,
         0, 0.0, 0, 0.0, 0.0, 0,
         ionosphere,
         inflow_cfg, disc_resolved, wave_bc, has_inflow_inj, has_open_inj, has_dir_e, rng_main,
@@ -1011,7 +1027,7 @@ end
         j_arr, B_arr, E_arr, m_arr, idv, pxv, pyv, pzv, qpv, upv, vpv, wpv, np::Int,
         plo::NTuple{3, Float64}, inv_dx::NTuple{3, Float64}, inv_vol::Float64,
         qdto2mc::Float64, q_factor::Float64, is_fake_2d::Bool, relativistic::Bool, pusher::PusherType,
-        use_E_pred::Bool = false,
+        use_E_pred::Bool = false, u_bg_arr = nothing,
     )
     m_raw = parent(m_arr)
     m_ax = axes(m_arr)
@@ -1038,6 +1054,12 @@ end
         )
         bx, by, bz = interpolate_node_vector_cic(B_arr, i0, j0, k0, weights, is_fake_2d)
 
+        if u_bg_arr !== nothing
+            u0x, u0y, u0z = interpolate_node_vector_cic(u_bg_arr, i0, j0, k0, weights, is_fake_2d)
+        else
+            u0x = 0.0; u0y = 0.0; u0z = 0.0
+        end
+
         if relativistic
             g0 = sqrt(1.0 + up * up + vp * vp + wp * wp)
             if use_E_pred
@@ -1049,14 +1071,14 @@ end
                 inv_gbar = 1.0 / g0
             end
             qdto2mc_eff = qdto2mc * inv_gbar
-            vx = up * inv_gbar
-            vy = vp * inv_gbar
-            vz = wp * inv_gbar
+            vx = (up - u0x) * inv_gbar
+            vy = (vp - u0y) * inv_gbar
+            vz = (wp - u0z) * inv_gbar
         else
             qdto2mc_eff = qdto2mc
-            vx = up
-            vy = vp
-            vz = wp
+            vx = up - u0x
+            vy = vp - u0y
+            vz = wp - u0z
         end
 
         R = rotation_tensor(qdto2mc_eff * bx, qdto2mc_eff * by, qdto2mc_eff * bz)
@@ -1167,30 +1189,55 @@ function calc_mass_matrix!(sim::ImplicitPICSimulation, dt::Float64; E_pred = not
             E_mf = use_E_pred ? E_pred[lev + 1] : sim.node_E[lev + 1]
             J_mf = sim.node_J_hat[lev + 1]
             M_mf = sim.node_mm[lev + 1]
+            use_comov = sim.solver_cfg.solve_in_comoving && sim.u_bg !== nothing && lev < length(sim.u_bg)
+            u_bg_mf = use_comov ? sim.u_bg[lev + 1] : nothing
             lev_has_p[] = false
 
             if !use_threads
-                AMReX.each_fab(J_mf) do mfi, vbx, j_arr
-                    gidx = Int(AMReX.grid_index(mfi))
-                    tidx = Int(AMReX.local_tile_index(mfi))
-                    np = Int(AMReX.tile_num_particles(sp.pc, Int32(lev), Int32(gidx), Int32(tidx)))
-                    np == 0 && return
-                    lev_has_p[] = true
-                    B_arr = AMReX.array4(B_mf, mfi)
-                    E_arr = AMReX.array4(E_mf, mfi)
-                    m_arr = AMReX.array4(M_mf, mfi)
-                    sv = AMReX.tile_soa_views(sp.pc, lev, gidx, tidx, Val(4), Val(0))
-                    _calc_mass_matrix_tile!(
-                        j_arr, B_arr, E_arr, m_arr, sv.idcpu, sv.px, sv.py, sv.pz,
-                        sv.real[1], sv.real[2], sv.real[3], sv.real[4], np,
-                        plo, inv_dx, inv_vol, qdto2mc, q_factor, is_fake_2d, relativistic, pusher,
-                        use_E_pred,
-                    )
+                if !use_comov
+                    AMReX.each_fab(J_mf) do mfi, vbx, j_arr
+                        gidx = Int(AMReX.grid_index(mfi))
+                        tidx = Int(AMReX.local_tile_index(mfi))
+                        np = Int(AMReX.tile_num_particles(sp.pc, Int32(lev), Int32(gidx), Int32(tidx)))
+                        np == 0 && return
+                        lev_has_p[] = true
+                        B_arr = AMReX.array4(B_mf, mfi)
+                        E_arr = AMReX.array4(E_mf, mfi)
+                        m_arr = AMReX.array4(M_mf, mfi)
+                        sv = AMReX.tile_soa_views(sp.pc, lev, gidx, tidx, Val(4), Val(0))
+                        _calc_mass_matrix_tile!(
+                            j_arr, B_arr, E_arr, m_arr, sv.idcpu, sv.px, sv.py, sv.pz,
+                            sv.real[1], sv.real[2], sv.real[3], sv.real[4], np,
+                            plo, inv_dx, inv_vol, qdto2mc, q_factor, is_fake_2d, relativistic, pusher,
+                            use_E_pred, nothing,
+                        )
+                    end
+                else
+                    u_mf_c = u_bg_mf::AMReX.JlMultiFabAllocated
+                    AMReX.each_fab(J_mf) do mfi, vbx, j_arr
+                        gidx = Int(AMReX.grid_index(mfi))
+                        tidx = Int(AMReX.local_tile_index(mfi))
+                        np = Int(AMReX.tile_num_particles(sp.pc, Int32(lev), Int32(gidx), Int32(tidx)))
+                        np == 0 && return
+                        lev_has_p[] = true
+                        B_arr = AMReX.array4(B_mf, mfi)
+                        E_arr = AMReX.array4(E_mf, mfi)
+                        m_arr = AMReX.array4(M_mf, mfi)
+                        u_arr = AMReX.array4(u_mf_c, mfi)
+                        sv = AMReX.tile_soa_views(sp.pc, lev, gidx, tidx, Val(4), Val(0))
+                        _calc_mass_matrix_tile!(
+                            j_arr, B_arr, E_arr, m_arr, sv.idcpu, sv.px, sv.py, sv.pz,
+                            sv.real[1], sv.real[2], sv.real[3], sv.real[4], np,
+                            plo, inv_dx, inv_vol, qdto2mc, q_factor, is_fake_2d, relativistic, pusher,
+                            use_E_pred, u_arr,
+                        )
+                    end
                 end
             else
                 Arr4 = AMReX.Array4View{AMReX.AMREX_REAL_TYPE}
+                UArr = Union{Nothing, Arr4}
                 TileDesc = Tuple{
-                    Arr4, Arr4, Arr4, Arr4,
+                    Arr4, Arr4, Arr4, Arr4, UArr,
                     AMReX.PtrVector{UInt64}, AMReX.PtrVector{Float64}, AMReX.PtrVector{Float64}, AMReX.PtrVector{Float64},
                     AMReX.PtrVector{Float64}, AMReX.PtrVector{Float64}, AMReX.PtrVector{Float64}, AMReX.PtrVector{Float64}, Int,
                 }
@@ -1204,10 +1251,11 @@ function calc_mass_matrix!(sim::ImplicitPICSimulation, dt::Float64; E_pred = not
                     B_arr = AMReX.array4(B_mf, mfi)
                     E_arr = AMReX.array4(E_mf, mfi)
                     m_arr = AMReX.array4(M_mf, mfi)
+                    u_arr = u_bg_mf === nothing ? nothing : AMReX.array4(u_bg_mf, mfi)
                     sv = AMReX.tile_soa_views(sp.pc, lev, gidx, tidx, Val(4), Val(0))
                     push!(
                         tiles, (
-                            j_arr, B_arr, E_arr, m_arr, sv.idcpu, sv.px, sv.py, sv.pz,
+                            j_arr, B_arr, E_arr, m_arr, u_arr, sv.idcpu, sv.px, sv.py, sv.pz,
                             sv.real[1], sv.real[2], sv.real[3], sv.real[4], np,
                         )
                     )
@@ -1215,20 +1263,20 @@ function calc_mass_matrix!(sim::ImplicitPICSimulation, dt::Float64; E_pred = not
                 if !isempty(tiles)
                     if Threads.nthreads() > 1 && length(tiles) > 1
                         Threads.@threads :static for t in eachindex(tiles)
-                            j_arr, B_arr, E_arr, m_arr, idv, pxv, pyv, pzv, qpv, upv, vpv, wpv, np = tiles[t]
+                            j_arr, B_arr, E_arr, m_arr, u_arr, idv, pxv, pyv, pzv, qpv, upv, vpv, wpv, np = tiles[t]
                             _calc_mass_matrix_tile!(
                                 j_arr, B_arr, E_arr, m_arr, idv, pxv, pyv, pzv, qpv, upv, vpv, wpv, np,
                                 plo, inv_dx, inv_vol, qdto2mc, q_factor, is_fake_2d, relativistic, pusher,
-                                use_E_pred,
+                                use_E_pred, u_arr,
                             )
                         end
                     else
                         for t in eachindex(tiles)
-                            j_arr, B_arr, E_arr, m_arr, idv, pxv, pyv, pzv, qpv, upv, vpv, wpv, np = tiles[t]
+                            j_arr, B_arr, E_arr, m_arr, u_arr, idv, pxv, pyv, pzv, qpv, upv, vpv, wpv, np = tiles[t]
                             _calc_mass_matrix_tile!(
                                 j_arr, B_arr, E_arr, m_arr, idv, pxv, pyv, pzv, qpv, upv, vpv, wpv, np,
                                 plo, inv_dx, inv_vol, qdto2mc, q_factor, is_fake_2d, relativistic, pusher,
-                                use_E_pred,
+                                use_E_pred, u_arr,
                             )
                         end
                     end
@@ -1336,6 +1384,28 @@ function assemble_implicit_rhs!(sim::ImplicitPICSimulation, dt::Float64)
                 @inbounds for c in 1:3, k in rz, j in ry, i in rx
                     r_arr[i, j, k, c] = e_arr[i, j, k, c] +
                         th_dt * (cb_arr[i, j, k, c] - fourPI * j_arr[i, j, k, c])
+                end
+            end
+        end
+        if sim.solver_cfg.solve_in_comoving && sim.e_bg !== nothing && lev < length(sim.e_bg)
+            c_mm_ebg = fourPI * th_dt
+            e_bg_mf = sim.e_bg[lev + 1]
+            M_mf = sim.node_mm[lev + 1]
+            AMReX.each_fab(rhs) do mfi, vbx, r_arr
+                ebg_arr = AMReX.array4(e_bg_mf, mfi)
+                m_arr = AMReX.array4(M_mf, mfi)
+                m_ptr = pointer(m_arr)
+                m_ox, m_oy, m_oz = m_arr.lo
+                m_sy = m_arr.dims[1]
+                m_sz = m_sy * m_arr.dims[2]
+                m_sc = m_sz * m_arr.dims[3]
+                rx, ry, rz = AMReX.bounds(vbx)
+                @inbounds for k in rz, j in ry, i in rx
+                    lin_ijk = 1 + (i - m_ox) + m_sy * (j - m_oy) + m_sz * (k - m_oz)
+                    mx, my, mz = _mass_matrix_node_mul(m_ptr, lin_ijk, m_sc, ebg_arr, i, j, k, is_fake_2d)
+                    r_arr[i, j, k, 1] += c_mm_ebg * mx
+                    r_arr[i, j, k, 2] += c_mm_ebg * my
+                    r_arr[i, j, k, 3] += c_mm_ebg * mz
                 end
             end
         end
@@ -1561,9 +1631,17 @@ function apply_maxwell_matvec!(
         M_mf = sim.node_mm[lev + 1]
 
         if !raw_input
+            if cfg.use_upwind_E
+                add_upwind_E_matvec!(sim, E_in, E_out, lev, dt)
+            end
+
             if has_dir || has_cond
                 AMReX.copy!(sim.node_B_half[lev + 1], E_in, 0, 0, 3, 0)
             end
+            if cfg.use_upwind_E
+                add_upwind_E_matvec!(sim, E_in, E_out, lev, dt)
+            end
+
             if has_dir
                 _apply_sim_node_E_bc!(
                     sim, lev, E_in;
@@ -1588,6 +1666,10 @@ function apply_maxwell_matvec!(
             E_sm = sim.node_smooth_E[lev + 1]
             AMReX.copy!(E_sm, E_in, 0, 0, 3, Int(AMReX.n_grow(E_in)))
             apply_ec_smooth!(E_sm, sim.smooth_scratch3[lev + 1], grid, lev, cfg.n_smooth_E, cfg.coef_smooth_E)
+            if cfg.use_upwind_E
+                add_upwind_E_matvec!(sim, E_in, E_out, lev, dt)
+            end
+
             if has_dir
                 _apply_sim_node_E_bc!(
                     sim, lev, E_sm;
@@ -1660,6 +1742,10 @@ function apply_maxwell_matvec!(
                     end
                 end
             end
+        end
+
+        if cfg.use_upwind_E
+            add_upwind_E_matvec!(sim, E_in, E_out, lev, dt)
         end
 
         if has_dir
@@ -1796,6 +1882,17 @@ function collect_owned_node_dofs(sim::ImplicitPICSimulation, dt::Float64; active
         fbc_w = sim.field_bc
         max_d_w = is_fake_2d ? 2 : 3
 
+        use_upw_E = sim.solver_cfg.use_upwind_E
+        upw_dx0 = cell_size(grid, 0)[1]
+        upw_coe = use_upw_E ? (0.5 * th_dt / cell_size(grid, lev)[1]) : 0.0
+        upw_cmax = sim.solver_cfg.c_max_E
+        upw_floor = (sim.solver_cfg.use_upwind_B && sim.solver_cfg.fixed_upwind_vel > 0.0) ? sim.solver_cfg.fixed_upwind_vel : 0.0
+        upw_use_field = use_upw_E && upw_cmax <= 0.0 && sim.u_upwind_E !== nothing && lev < length(sim.u_upwind_E)
+        upw_speed_mf = upw_use_field ? sim.u_upwind_E[lev + 1] : nothing
+        upw_u_mf = (use_upw_E && !upw_use_field && upw_cmax <= 0.0 && sim.u_bg !== nothing && lev < length(sim.u_bg)) ? sim.u_bg[lev + 1] : nothing
+        upw_lim_E_mf = (use_upw_E && sim.solver_cfg.use_lagged_limiter) ? sim.node_E[lev + 1] : nothing
+        upw_lim_th = sim.solver_cfg.limiter_theta_E
+
         if bc !== nothing && _has_tapered_theta(bc)
             _collect_owned_node_dofs_tapered!(
                 dofs, m_mf, ns_mf, lev, prob_lo(grid, lev), cell_size(grid, lev),
@@ -1803,7 +1900,7 @@ function collect_owned_node_dofs(sim::ImplicitPICSimulation, dt::Float64; active
                 d_cc_x, d_cc_y, d_cc_z, base0, ptype, use_body, bmode, active_only, I3,
                 has_cond_lev, dlo_w, dhi_w, is_per_w, fbc_w, max_d_w,
             )
-        else
+        elseif !use_upw_E
             AMReX.each_fab(m_mf) do mfi, vbx, m_arr
                 ns_arr = AMReX.iarray4(ns_mf, mfi)
                 rx, ry, rz = AMReX.bounds(vbx)
@@ -1828,7 +1925,6 @@ function collect_owned_node_dofs(sim::ImplicitPICSimulation, dt::Float64; active
                                 0.0, 0.0, 1.0 / d3
                             )
                         else
-                            # 3x3 Block-Jacobi / BILU diagonal block inverse
                             a11 = 1.0 + c_curl2 * d_cc_x + c_mm * m_arr[i, j, k, base0 + 1]
                             a21 = c_mm * m_arr[i, j, k, base0 + 2]
                             a31 = c_mm * m_arr[i, j, k, base0 + 3]
@@ -1838,6 +1934,57 @@ function collect_owned_node_dofs(sim::ImplicitPICSimulation, dt::Float64; active
                             a13 = c_mm * m_arr[i, j, k, base0 + 7]
                             a23 = c_mm * m_arr[i, j, k, base0 + 8]
                             a33 = 1.0 + c_curl2 * d_cc_z + c_mm * m_arr[i, j, k, base0 + 9]
+                            if has_cond_lev
+                                t1, t2, t3 = _cond_wall_tangential_mask(i, j, k, dlo_w, dhi_w, is_per_w, fbc_w, max_d_w)
+                                blk = _decouple_cond_wall_3x3(a11, a21, a31, a12, a22, a32, a13, a23, a33, t1, t2, t3)
+                            else
+                                blk = SMatrix{3, 3, Float64, 9}(a11, a21, a31, a12, a22, a32, a13, a23, a33)
+                            end
+                            inv_B = inv(blk)
+                        end
+                        push!(dofs, (lev, i, j, k, inv_B))
+                    end
+                end
+            end
+        else
+            AMReX.each_fab(m_mf) do mfi, vbx, m_arr
+                ns_arr = AMReX.iarray4(ns_mf, mfi)
+                cs_arr = upw_speed_mf === nothing ? nothing : AMReX.array4(upw_speed_mf, mfi)
+                ub_arr = upw_u_mf === nothing ? nothing : AMReX.array4(upw_u_mf, mfi)
+                le_arr = upw_lim_E_mf === nothing ? nothing : AMReX.array4(upw_lim_E_mf, mfi)
+                rx, ry, rz = AMReX.bounds(vbx)
+                @inbounds for k in rz, j in ry, i in rx
+                    st = ns_arr[i, j, k, 1]
+                    if Bit.is_owner(st) && (!active_only || Bit.is_kinetic_active(st))
+                        if ptype == PRECOND_NONE || _is_full_dirichlet_body(st, use_body, bmode)
+                            inv_B = I3
+                        elseif ptype == PRECOND_DIAG
+                            u1, u2, u3 = _upwind_E_diag_at(i, j, k, cs_arr, ub_arr, le_arr, upw_coe, upw_cmax, upw_floor, upw_lim_th, is_fake_2d)
+                            d1 = 1.0 + c_curl2 * d_cc_x + c_mm * m_arr[i, j, k, base0 + 1] + u1
+                            d2 = 1.0 + c_curl2 * d_cc_y + c_mm * m_arr[i, j, k, base0 + 5] + u2
+                            d3 = 1.0 + c_curl2 * d_cc_z + c_mm * m_arr[i, j, k, base0 + 9] + u3
+                            if has_cond_lev
+                                t1, t2, t3 = _cond_wall_tangential_mask(i, j, k, dlo_w, dhi_w, is_per_w, fbc_w, max_d_w)
+                                t1 && (d1 = 1.0)
+                                t2 && (d2 = 1.0)
+                                t3 && (d3 = 1.0)
+                            end
+                            inv_B = SMatrix{3, 3, Float64, 9}(
+                                1.0 / d1, 0.0, 0.0,
+                                0.0, 1.0 / d2, 0.0,
+                                0.0, 0.0, 1.0 / d3
+                            )
+                        else
+                            u1, u2, u3 = _upwind_E_diag_at(i, j, k, cs_arr, ub_arr, le_arr, upw_coe, upw_cmax, upw_floor, upw_lim_th, is_fake_2d)
+                            a11 = 1.0 + c_curl2 * d_cc_x + c_mm * m_arr[i, j, k, base0 + 1] + u1
+                            a21 = c_mm * m_arr[i, j, k, base0 + 2]
+                            a31 = c_mm * m_arr[i, j, k, base0 + 3]
+                            a12 = c_mm * m_arr[i, j, k, base0 + 4]
+                            a22 = 1.0 + c_curl2 * d_cc_y + c_mm * m_arr[i, j, k, base0 + 5] + u2
+                            a32 = c_mm * m_arr[i, j, k, base0 + 6]
+                            a13 = c_mm * m_arr[i, j, k, base0 + 7]
+                            a23 = c_mm * m_arr[i, j, k, base0 + 8]
+                            a33 = 1.0 + c_curl2 * d_cc_z + c_mm * m_arr[i, j, k, base0 + 9] + u3
                             if has_cond_lev
                                 t1, t2, t3 = _cond_wall_tangential_mask(i, j, k, dlo_w, dhi_w, is_per_w, fbc_w, max_d_w)
                                 blk = _decouple_cond_wall_3x3(a11, a21, a31, a12, a22, a32, a13, a23, a33, t1, t2, t3)
@@ -2402,9 +2549,14 @@ function solve_implicit_E!(
         boundary_E_theta::Union{Nothing, AbstractVector{<:AMReX.JlMultiFab}} = nothing,
     )
     grid = sim.grid
-    grid.is_gpu && return _gpu_solve_implicit_E!(sim, dt, active_only, boundary_E_theta)
     cfg = sim.solver_cfg
     nlev = n_levels(grid)
+    if cfg.composite_amr && nlev > 1
+        grid.is_gpu && throw(ArgumentError("Composite AMR implicit Maxwell solver (composite_amr=true) is currently CPU-only."))
+        active_only && throw(ArgumentError("active_only region Dirichlet lifting is not supported with composite_amr=true."))
+        return solve_implicit_E_composite!(sim, dt)
+    end
+    grid.is_gpu && return _gpu_solve_implicit_E!(sim, dt, active_only, boundary_E_theta)
     t_theta = sim.time + cfg.theta * dt
 
     assemble_implicit_rhs!(sim, dt)
@@ -2490,6 +2642,7 @@ function solve_implicit_E!(
     use_bicgstab = cfg.krylov_type == SOLVER_BICGSTAB
     niter, rnorm = _krylov_maxwell_solve!(
         sim, A_op, b_dist, x0_dist, P_op, use_bicgstab, cfg.tol, cfg.max_iter, sim.sol_vec,
+        cfg.gmres_restart,
     )
     sim.last_krylov_iters = niter
     sim.last_krylov_rnorm = rnorm
@@ -2957,77 +3110,187 @@ function update_fields_from_E_theta!(sim::ImplicitPICSimulation, dt::Float64)
     has_taper_th = bc_raw !== nothing && _has_tapered_theta(bc_raw)
     bc_val::BodyCollarConfig = has_taper_th ? bc_raw : BodyCollarConfig()
 
-    _with_gpu_stream(grid) do
-        for lev in 0:(nlev - 1)
-            inv_dx = inv_cell_size(grid, lev)
-            cCurlE = sim.center_curl_E[lev + 1]
-            cB = sim.center_B[lev + 1]
-            nE = sim.node_E[lev + 1]
-            nEth = sim.node_E_theta[lev + 1]
+    use_amr_divfree = !grid.is_gpu && (cfg.use_curl_upwind_B || (cfg.composite_amr && nlev > 1))
+    bmode = sim.field_bc.body_mode != BODY_NONE ? sim.field_bc.body_mode : grid.config.body_field_bc
+    freeze_body_B = grid.config.use_body && (bmode == BODY_LINETIED || bmode == BODY_CONDUCTING || bmode == BODY_IONOSPHERE)
 
-            # Optional Rusanov curl-upwind B stabilization (Pic::add_curl_upwind_E)
-            if cfg.use_curl_upwind_B || cfg.use_upwind_B
-                a_up = cfg.fixed_upwind_vel > 0.0 ? cfg.fixed_upwind_vel : 0.25
-                AMReX.copy!(sim.node_matvec_in[lev + 1], nEth, 0, 0, 3, Int(AMReX.n_grow(nEth)))
-                cs_mf = grid.cell_status[lev + 1]
-                use_body = grid.config.use_body
-                if grid.is_gpu
-                    _gpu_add_curl_upwind_E!(
-                        sim.node_matvec_in[lev + 1], cB, cs_mf, a_up, grid.is_fake_2d, use_body,
-                    )
-                else
-                    AMReX.each_fab(sim.node_matvec_in[lev + 1]) do mfi, vbx, arr_e
-                        arr_b = AMReX.array4(cB, mfi)
-                        cs_arr = AMReX.iarray4(cs_mf, mfi)
-                        rx, ry, rz = AMReX.bounds(vbx)
-                        is_f2d = grid.is_fake_2d
-                        @inbounds for k in rz, j in ry, i in rx
-                            # First-order Rusanov jump e_d × (B^R - B^L), masked across body cells
-                            body_c = use_body && Bit.is_body(cs_arr[i, j, k, 1])
-                            mx = !(body_c || (use_body && Bit.is_body(cs_arr[i - 1, j, k, 1])))
-                            my = !(body_c || (use_body && Bit.is_body(cs_arr[i, j - 1, k, 1])))
-                            db_x_y = mx ? (arr_b[i, j, k, 2] - arr_b[i - 1, j, k, 2]) : 0.0
-                            db_x_z = mx ? (arr_b[i, j, k, 3] - arr_b[i - 1, j, k, 3]) : 0.0
-                            db_y_x = my ? (arr_b[i, j, k, 1] - arr_b[i, j - 1, k, 1]) : 0.0
-                            db_y_z = my ? (arr_b[i, j, k, 3] - arr_b[i, j - 1, k, 3]) : 0.0
-                            if !is_f2d
-                                mz = !(body_c || (use_body && Bit.is_body(cs_arr[i, j, k - 1, 1])))
-                                db_z_x = mz ? (arr_b[i, j, k, 1] - arr_b[i, j, k - 1, 1]) : 0.0
-                                db_z_y = mz ? (arr_b[i, j, k, 2] - arr_b[i, j, k - 1, 2]) : 0.0
-                                arr_e[i, j, k, 1] += 0.5 * a_up * (db_y_z - db_z_y)
-                                arr_e[i, j, k, 2] += 0.5 * a_up * (db_z_x - db_x_z)
-                            else
-                                arr_e[i, j, k, 1] += 0.5 * a_up * db_y_z
-                                arr_e[i, j, k, 2] += -0.5 * a_up * db_x_z
+    _with_gpu_stream(grid) do
+        if use_amr_divfree
+            if cfg.use_upwind_B && cfg.use_curl_upwind_B
+                prepare_curl_upwind_vac_speed!(sim)
+            end
+            ng_node = Int(AMReX.n_grow(sim.node_E_theta[1]))
+            node_emf = _ensure_node_mf_vec(sim.node_emf, grid, 3, ng_node)
+            sim.node_emf = node_emf
+            cache = _ensure_nodal_shell_cache!(sim)
+
+            for lev in 0:(nlev - 1)
+                geom = geometry(grid, lev)
+                AMReX.copy!(node_emf[lev + 1], sim.node_E_theta[lev + 1], 0, 0, 3, ng_node)
+                if cfg.use_upwind_B && cfg.use_curl_upwind_B
+                    add_curl_upwind_E!(sim, node_emf[lev + 1], lev, dt)
+                end
+                AMReX.override_sync!(node_emf[lev + 1], grid.node_status[lev + 1], Bit.is_owner, geom; ncomp = 3)
+                AMReX.fill_boundary!(node_emf[lev + 1], geom)
+                apply_fake2d_k_clamp!(node_emf[lev + 1], grid.is_fake_2d)
+                _apply_sim_node_E_bc!(sim, lev, node_emf[lev + 1]; time = t_theta, clamp_lev_boundary = (lev == 0))
+            end
+
+            if nlev > 1
+                fill_interface_and_ghost_emf_from_coarse!(
+                    node_emf, grid, cache;
+                    apply_bc_cb = (mf, flev) -> _apply_sim_node_E_bc!(sim, flev, mf; time = t_theta, clamp_lev_boundary = false),
+                )
+                if cfg.use_upwind_B && cfg.use_curl_upwind_B
+                    for lev in 1:(nlev - 1)
+                        add_ghost_curl_upwind_E!(sim, node_emf[lev + 1], lev, dt)
+                    end
+                end
+            end
+
+            for lev in 0:(nlev - 1)
+                geom = geometry(grid, lev)
+                inv_dx = inv_cell_size(grid, lev)
+                cCurlE = sim.center_curl_E[lev + 1]
+                cB = sim.center_B[lev + 1]
+                curl_node_to_center!(node_emf[lev + 1], cCurlE, inv_dx; is_fake_2d = grid.is_fake_2d)
+                if freeze_body_B
+                    cs_mf = grid.cell_status[lev + 1]
+                    g_z = grid.is_fake_2d ? 0 : 1
+                    AMReX.each_fab(cCurlE) do mfi, vbx, arr
+                        st_arr = AMReX.iarray4(cs_mf, mfi)
+                        rx0, ry0, rz0 = AMReX.bounds(vbx)
+                        gx = (first(rx0) - 1):(last(rx0) + 1)
+                        gy = (first(ry0) - 1):(last(ry0) + 1)
+                        gz = (first(rz0) - g_z):(last(rz0) + g_z)
+                        @inbounds for k in gz, j in gy, i in gx
+                            if Bit.is_body_interior(st_arr[i, j, k, 1])
+                                arr[i, j, k, 1] = 0.0
+                                arr[i, j, k, 2] = 0.0
+                                arr[i, j, k, 3] = 0.0
                             end
-                            arr_e[i, j, k, 3] += 0.5 * a_up * (db_x_y - db_y_x)
                         end
                     end
                 end
-                _apply_sim_node_E_bc!(sim, lev, sim.node_matvec_in[lev + 1]; time = t_theta, clamp_lev_boundary = (lev == 0))
-                curl_node_to_center!(sim.node_matvec_in[lev + 1], cCurlE, inv_dx; is_fake_2d = grid.is_fake_2d)
-            else
-                curl_node_to_center!(nEth, cCurlE, inv_dx; is_fake_2d = grid.is_fake_2d)
+                ng_upd = min(1, min(Int(AMReX.n_grow(cB)), Int(AMReX.n_grow(cCurlE))))
+                AMReX.saxpy!(cB, -dt, cCurlE, 0, 0, 3, ng_upd)
+                AMReX.fill_boundary!(cB, geom)
+                apply_fake2d_k_clamp!(cB, grid.is_fake_2d)
             end
 
-            AMReX.saxpy!(cB, -dt, cCurlE, 0, 0, 3, 0)
-            _apply_sim_center_B_bc!(sim, lev, cB; time = t_end, clamp_lev_boundary = (lev == 0))
-            average_center_to_node!(cB, sim.node_B[lev + 1]; is_fake_2d = grid.is_fake_2d)
-            _apply_sim_node_B_bc!(sim, lev, sim.node_B[lev + 1]; time = t_end, clamp_lev_boundary = (lev == 0))
+            if nlev > 1
+                rs = _ensure_relax_state!(sim)
+                for clev in (nlev - 2):-1:0
+                    relax_covered_B_to_fine!(
+                        sim.center_B, grid, clev, rs;
+                        relax_weight = 1.0, vac_relax_weight = 0.02,
+                        node_chi_p = sim.node_chi_p,
+                    )
+                end
+            end
 
-            if has_taper_th
-                if grid.is_gpu
-                    _gpu_update_E_tapered_theta!(nE, nEth, grid, lev, theta, bc_val)
+            for lev in 0:(nlev - 1)
+                cB = sim.center_B[lev + 1]
+                nE = sim.node_E[lev + 1]
+                nEth = sim.node_E_theta[lev + 1]
+                if lev == 0
+                    _apply_sim_center_B_bc!(sim, lev, cB; time = t_end, clamp_lev_boundary = true)
                 else
+                    # Preserve evolved layer-1 coarse-fine ghosts on fine levels
+                    AMReX.fill_boundary!(cB, geometry(grid, lev))
+                    apply_fake2d_k_clamp!(cB, grid.is_fake_2d)
+                    _apply_sim_center_B_bc!(sim, lev, cB; time = t_end, clamp_lev_boundary = false)
+                end
+                average_center_to_node!(cB, sim.node_B[lev + 1]; is_fake_2d = grid.is_fake_2d)
+                _apply_sim_node_B_bc!(sim, lev, sim.node_B[lev + 1]; time = t_end, clamp_lev_boundary = (lev == 0))
+
+                if has_taper_th
                     _update_E_tapered_theta_cpu!(
                         nE, nEth, prob_lo(grid, lev), cell_size(grid, lev),
                         grid.config.body_center, grid.is_fake_2d, theta, bc_val,
                     )
+                else
+                    AMReX.lincomb!(nE, inv_th, nEth, 0, c_old, nE, 0, 0, 3, Int(AMReX.n_grow(nE)))
                 end
-            else
-                AMReX.lincomb!(nE, inv_th, nEth, 0, c_old, nE, 0, 0, 3, Int(AMReX.n_grow(nE)))
+                _apply_sim_node_E_bc!(sim, lev, nE; time = t_end, clamp_lev_boundary = (lev == 0))
             end
-            _apply_sim_node_E_bc!(sim, lev, nE; time = t_end, clamp_lev_boundary = (lev == 0))
+
+            if cfg.composite_amr && nlev > 1
+                st = composite_setup!(sim)
+                _composite_fill_ghost!(sim.node_E, sim, st, :final, t_end)
+            end
+        else
+            for lev in 0:(nlev - 1)
+                inv_dx = inv_cell_size(grid, lev)
+                cCurlE = sim.center_curl_E[lev + 1]
+                cB = sim.center_B[lev + 1]
+                nE = sim.node_E[lev + 1]
+                nEth = sim.node_E_theta[lev + 1]
+
+                # Optional Rusanov curl-upwind B stabilization (Pic::add_curl_upwind_E)
+                if cfg.use_curl_upwind_B || cfg.use_upwind_B
+                    a_up = cfg.fixed_upwind_vel > 0.0 ? cfg.fixed_upwind_vel : 0.25
+                    AMReX.copy!(sim.node_matvec_in[lev + 1], nEth, 0, 0, 3, Int(AMReX.n_grow(nEth)))
+                    cs_mf = grid.cell_status[lev + 1]
+                    use_body = grid.config.use_body
+                    if grid.is_gpu
+                        _gpu_add_curl_upwind_E!(
+                            sim.node_matvec_in[lev + 1], cB, cs_mf, a_up, grid.is_fake_2d, use_body,
+                        )
+                    else
+                        AMReX.each_fab(sim.node_matvec_in[lev + 1]) do mfi, vbx, arr_e
+                            arr_b = AMReX.array4(cB, mfi)
+                            cs_arr = AMReX.iarray4(cs_mf, mfi)
+                            rx, ry, rz = AMReX.bounds(vbx)
+                            is_f2d = grid.is_fake_2d
+                            @inbounds for k in rz, j in ry, i in rx
+                                # First-order Rusanov jump e_d × (B^R - B^L), masked across body cells
+                                body_c = use_body && Bit.is_body(cs_arr[i, j, k, 1])
+                                mx = !(body_c || (use_body && Bit.is_body(cs_arr[i - 1, j, k, 1])))
+                                my = !(body_c || (use_body && Bit.is_body(cs_arr[i, j - 1, k, 1])))
+                                db_x_y = mx ? (arr_b[i, j, k, 2] - arr_b[i - 1, j, k, 2]) : 0.0
+                                db_x_z = mx ? (arr_b[i, j, k, 3] - arr_b[i - 1, j, k, 3]) : 0.0
+                                db_y_x = my ? (arr_b[i, j, k, 1] - arr_b[i, j - 1, k, 1]) : 0.0
+                                db_y_z = my ? (arr_b[i, j, k, 3] - arr_b[i, j - 1, k, 3]) : 0.0
+                                if !is_f2d
+                                    mz = !(body_c || (use_body && Bit.is_body(cs_arr[i, j, k - 1, 1])))
+                                    db_z_x = mz ? (arr_b[i, j, k, 1] - arr_b[i, j, k - 1, 1]) : 0.0
+                                    db_z_y = mz ? (arr_b[i, j, k, 2] - arr_b[i, j, k - 1, 2]) : 0.0
+                                    arr_e[i, j, k, 1] += 0.5 * a_up * (db_y_z - db_z_y)
+                                    arr_e[i, j, k, 2] += 0.5 * a_up * (db_z_x - db_x_z)
+                                else
+                                    arr_e[i, j, k, 1] += 0.5 * a_up * db_y_z
+                                    arr_e[i, j, k, 2] += -0.5 * a_up * db_x_z
+                                end
+                                arr_e[i, j, k, 3] += 0.5 * a_up * (db_x_y - db_y_x)
+                            end
+                        end
+                    end
+                    _apply_sim_node_E_bc!(sim, lev, sim.node_matvec_in[lev + 1]; time = t_theta, clamp_lev_boundary = (lev == 0))
+                    curl_node_to_center!(sim.node_matvec_in[lev + 1], cCurlE, inv_dx; is_fake_2d = grid.is_fake_2d)
+                else
+                    curl_node_to_center!(nEth, cCurlE, inv_dx; is_fake_2d = grid.is_fake_2d)
+                end
+
+                AMReX.saxpy!(cB, -dt, cCurlE, 0, 0, 3, 0)
+                _apply_sim_center_B_bc!(sim, lev, cB; time = t_end, clamp_lev_boundary = (lev == 0))
+                average_center_to_node!(cB, sim.node_B[lev + 1]; is_fake_2d = grid.is_fake_2d)
+                _apply_sim_node_B_bc!(sim, lev, sim.node_B[lev + 1]; time = t_end, clamp_lev_boundary = (lev == 0))
+
+                if has_taper_th
+                    if grid.is_gpu
+                        _gpu_update_E_tapered_theta!(nE, nEth, grid, lev, theta, bc_val)
+                    else
+                        _update_E_tapered_theta_cpu!(
+                            nE, nEth, prob_lo(grid, lev), cell_size(grid, lev),
+                            grid.config.body_center, grid.is_fake_2d, theta, bc_val,
+                        )
+                    end
+                else
+                    AMReX.lincomb!(nE, inv_th, nEth, 0, c_old, nE, 0, 0, 3, Int(AMReX.n_grow(nE)))
+                end
+                _apply_sim_node_E_bc!(sim, lev, nE; time = t_end, clamp_lev_boundary = (lev == 0))
+            end
         end
 
         if cfg.use_hyperbolic_divB_cleaning
@@ -3899,6 +4162,10 @@ function _ensure_divE_cmm!(sim::ImplicitPICSimulation)::_DivECenterMMState
         [allocate_cell_mf(grid, l, 1) for l in 0:(nlev - 1)],
         [allocate_cell_mf(grid, l, 1) for l in 0:(nlev - 1)],
         [allocate_cell_mf(grid, l, 1) for l in 0:(nlev - 1)],
+        [allocate_cell_mf(grid, l, 1, 1) for l in 0:(nlev - 1)],
+        [allocate_cell_mf(grid, l, 1, 0) for l in 0:(nlev - 1)],
+        [allocate_cell_imf(grid, l, 1, 0) for l in 0:(nlev - 1)],
+        _DivEShellCache(nlev),
         false,
     )
     sim.divE_cmm = cmm_new
@@ -4106,6 +4373,33 @@ function _deposit_divE_center_mm!(sim::ImplicitPICSimulation, cmm::_DivECenterMM
             AMReX.sum_boundary!(cmm.center_mm[lev + 1], geom)
         end
         AMReX.sum_boundary!(cmm.center_charge_new[lev + 1], geom)
+    end
+    if nlev > 1
+        g_z = is_fake_2d ? 0 : 1
+        for lev in 0:(nlev - 1)
+            vol = cell_volume(grid, lev)
+            AMReX.each_fab(cmm.center_charge_new[lev + 1]) do _, vbx, arr
+                rx0, ry0, rz0 = AMReX.bounds(vbx)
+                gx = (first(rx0) - 1):(last(rx0) + 1)
+                gy = (first(ry0) - 1):(last(ry0) + 1)
+                gz = (first(rz0) - g_z):(last(rz0) + g_z)
+                @inbounds for k in gz, j in gy, i in gx
+                    arr[i, j, k, 1] *= vol
+                end
+            end
+        end
+        dive_fold!(cmm.center_charge_new, grid, cmm.shell_cache)
+        for lev in 0:(nlev - 1)
+            inv_vol = inv_cell_volume(grid, lev)
+            AMReX.each_fab(cmm.center_charge_new[lev + 1]) do _, vbx, arr
+                rx0, ry0, rz0 = AMReX.bounds(vbx)
+                @inbounds for k in rz0, j in ry0, i in rx0
+                    arr[i, j, k, 1] *= inv_vol
+                end
+            end
+        end
+    end
+    for lev in 0:(nlev - 1)
         _zero_outer_cell_ghosts!(cmm.center_charge_new[lev + 1], grid, lev)
         if !cmm.initialized_old
             AMReX.copy!(cmm.center_charge_old[lev + 1], cmm.center_charge_new[lev + 1], 0, 0, 1, 0)
@@ -4124,11 +4418,226 @@ function _deposit_divE_center_mm!(sim::ImplicitPICSimulation, cmm::_DivECenterMM
     return nothing
 end
 
+function _build_single_solve_divE_mask_and_diag!(
+        sim::ImplicitPICSimulation, cmm::_DivECenterMMState,
+        active_only::Bool, exclude_body::Bool,
+    )::Int
+    grid = sim.grid
+    nlev = n_levels(grid)
+    is_fake_2d = grid.is_fake_2d
+    g_z = is_fake_2d ? 0 : 1
+    center_gp = is_fake_2d ? 5 : 14
+    factor = fourPI * fourPI
+
+    for lev in 0:(nlev - 1)
+        coef = factor * cell_volume(grid, lev)
+        work_mf = cmm.dive_work[lev + 1]
+        mm_mf = cmm.center_mm[lev + 1]
+        cs_mf = grid.cell_status[lev + 1]
+        AMReX.set_val!(work_mf, 0.0)
+        AMReX.each_fab(work_mf) do mfi, vbx, out_arr
+            mm_arr = AMReX.array4(mm_mf, mfi)
+            st_arr = AMReX.iarray4(cs_mf, mfi)
+            rx0, ry0, rz0 = AMReX.bounds(vbx)
+            ilo, ihi = first(rx0), last(rx0)
+            jlo, jhi = first(ry0), last(ry0)
+            klo, khi = first(rz0), last(rz0)
+            gx = (ilo - 1):(ihi + 1)
+            gy = (jlo - 1):(jhi + 1)
+            gz = (klo - g_z):(khi + g_z)
+            @inbounds for k in gz, j in gy, i in gx
+                st = st_arr[i, j, k, 1]
+                in_vbox = (ilo <= i <= ihi) && (jlo <= j <= jhi) && (klo <= k <= khi)
+                if !in_vbox && !_is_outer_ghost(st)
+                    continue
+                end
+                # Valid leaf masked-body cells are never read by gather or fold;
+                # refined and outer-ghost cells stay active to preserve F = T^T.
+                if in_vbox && !Bit.is_refined(st) && exclude_body && Bit.is_body(st)
+                    continue
+                end
+                diag = mm_arr[i, j, k, center_gp]
+                out_arr[i, j, k, 1] = diag > 0.0 ? diag * coef : 0.0
+            end
+        end
+    end
+
+    if nlev > 1
+        dive_fold!(cmm.dive_work, grid, cmm.shell_cache)
+    end
+
+    ncells = 0
+    for lev in 0:(nlev - 1)
+        work_mf = cmm.dive_work[lev + 1]
+        diag_mf = cmm.dive_diag[lev + 1]
+        msk_mf = cmm.dive_mask[lev + 1]
+        cs_mf = grid.cell_status[lev + 1]
+        AMReX.copy!(diag_mf, work_mf, 0, 0, 1, 0)
+        count_ref = Ref(0)
+        AMReX.each_fab(msk_mf) do mfi, vbx, m_arr
+            d_arr = AMReX.array4(diag_mf, mfi)
+            st_arr = AMReX.iarray4(cs_mf, mfi)
+            rx0, ry0, rz0 = AMReX.bounds(vbx)
+            loc = 0
+            @inbounds for k in rz0, j in ry0, i in rx0
+                st = st_arr[i, j, k, 1]
+                active = Bit.is_owner(st) && !Bit.is_refined(st) &&
+                    (!active_only || Bit.is_kinetic_active(st)) &&
+                    (!exclude_body || !Bit.is_body(st)) &&
+                    (d_arr[i, j, k, 1] > 0.0)
+                m_arr[i, j, k, 1] = active ? Int32(1) : Int32(0)
+                loc += active ? 1 : 0
+            end
+            count_ref[] += loc
+        end
+        ncells += count_ref[]
+    end
+    return ncells
+end
+
+function _dive_scatter!(
+        mfs::AbstractVector{<:AMReX.JlMultiFab}, x::AbstractVector{Float64},
+        grid::PICGrid, cmm::_DivECenterMMState,
+    )
+    nlev = n_levels(grid)
+    k_ref = Ref(1)
+    for lev in 0:(nlev - 1)
+        mf = mfs[lev + 1]
+        msk_mf = cmm.dive_mask[lev + 1]
+        AMReX.set_val!(mf, 0.0)
+        AMReX.each_fab(mf) do mfi, vbx, arr
+            m_arr = AMReX.iarray4(msk_mf, mfi)
+            rx0, ry0, rz0 = AMReX.bounds(vbx)
+            k_idx = k_ref[]
+            @inbounds for k in rz0, j in ry0, i in rx0
+                if m_arr[i, j, k, 1] != 0
+                    arr[i, j, k, 1] = x[k_idx]
+                    k_idx += 1
+                end
+            end
+            k_ref[] = k_idx
+        end
+    end
+    return nothing
+end
+
+function _dive_gather!(
+        y::AbstractVector{Float64}, mfs::AbstractVector{<:AMReX.JlMultiFab},
+        grid::PICGrid, cmm::_DivECenterMMState,
+    )
+    nlev = n_levels(grid)
+    k_ref = Ref(1)
+    for lev in 0:(nlev - 1)
+        mf = mfs[lev + 1]
+        msk_mf = cmm.dive_mask[lev + 1]
+        AMReX.each_fab(mf) do mfi, vbx, arr
+            m_arr = AMReX.iarray4(msk_mf, mfi)
+            rx0, ry0, rz0 = AMReX.bounds(vbx)
+            k_idx = k_ref[]
+            @inbounds for k in rz0, j in ry0, i in rx0
+                if m_arr[i, j, k, 1] != 0
+                    y[k_idx] = arr[i, j, k, 1]
+                    k_idx += 1
+                end
+            end
+            k_ref[] = k_idx
+        end
+    end
+    return y
+end
+
+function _single_solve_divE_matvec_core!(
+        sim::ImplicitPICSimulation, cmm::_DivECenterMMState, exclude_body::Bool,
+    )
+    grid = sim.grid
+    nlev = n_levels(grid)
+    is_fake_2d = grid.is_fake_2d
+    g_z = is_fake_2d ? 0 : 1
+    dk_max = is_fake_2d ? 0 : 1
+    factor = fourPI * fourPI
+
+    if nlev > 1
+        dive_extend!(sim.center_divE_in, grid, cmm.shell_cache)
+        _zero_outer_cell_ghosts!(sim.center_divE_in[1], grid, 0)
+    else
+        AMReX.fill_boundary!(sim.center_divE_in[1], geometry(grid, 0))
+        _zero_outer_cell_ghosts!(sim.center_divE_in[1], grid, 0)
+    end
+
+    for lev in 0:(nlev - 1)
+        coef = factor * cell_volume(grid, lev)
+        phi_mf = sim.center_divE_in[lev + 1]
+        work_mf = cmm.dive_work[lev + 1]
+        mm_mf = cmm.center_mm[lev + 1]
+        cs_mf = grid.cell_status[lev + 1]
+        AMReX.set_val!(work_mf, 0.0)
+        AMReX.each_fab(work_mf) do mfi, vbx, out_arr
+            p_arr = AMReX.array4(phi_mf, mfi)
+            mm_arr = AMReX.array4(mm_mf, mfi)
+            st_arr = AMReX.iarray4(cs_mf, mfi)
+            rx0, ry0, rz0 = AMReX.bounds(vbx)
+            ilo, ihi = first(rx0), last(rx0)
+            jlo, jhi = first(ry0), last(ry0)
+            klo, khi = first(rz0), last(rz0)
+            frx, fry, frz = axes(p_arr)[1:3]
+            filo, fihi = first(frx), last(frx)
+            fjlo, fjhi = first(fry), last(fry)
+            fklo, fkhi = first(frz), last(frz)
+            gx = (ilo - 1):(ihi + 1)
+            gy = (jlo - 1):(jhi + 1)
+            gz = (klo - g_z):(khi + g_z)
+            @inbounds for k in gz, j in gy, i in gx
+                st = st_arr[i, j, k, 1]
+                in_vbox = (ilo <= i <= ihi) && (jlo <= j <= jhi) && (klo <= k <= khi)
+                if !in_vbox && !_is_outer_ghost(st)
+                    continue
+                end
+                if in_vbox && !Bit.is_refined(st) && exclude_body && Bit.is_body(st)
+                    continue
+                end
+                s = 0.0
+                if is_fake_2d
+                    for di in -1:1
+                        ii = i + di
+                        (filo <= ii <= fihi) || continue
+                        for dj in -1:1
+                            jj = j + dj
+                            (fjlo <= jj <= fjhi) || continue
+                            gp = (di + 1) * 3 + (dj + 1) + 1
+                            s += p_arr[ii, jj, 0, 1] * mm_arr[i, j, 0, gp]
+                        end
+                    end
+                else
+                    for di in -1:1
+                        ii = i + di
+                        (filo <= ii <= fihi) || continue
+                        for dj in -1:1
+                            jj = j + dj
+                            (fjlo <= jj <= fjhi) || continue
+                            for dk in -dk_max:dk_max
+                                kk = k + dk
+                                (fklo <= kk <= fkhi) || continue
+                                gp = (di + 1) * 9 + (dj + 1) * 3 + (dk + 1) + 1
+                                s += p_arr[ii, jj, kk, 1] * mm_arr[i, j, k, gp]
+                            end
+                        end
+                    end
+                end
+                out_arr[i, j, k, 1] = s * coef
+            end
+        end
+    end
+
+    if nlev > 1
+        dive_fold!(cmm.dive_work, grid, cmm.shell_cache)
+    end
+    return nothing
+end
+
 struct _DivECenterMMLinearOp
     sim::ImplicitPICSimulation
     cmm::_DivECenterMMState
     ncells::Int
-    active_only::Bool
     exclude_body::Bool
 end
 Base.eltype(::Type{_DivECenterMMLinearOp}) = Float64
@@ -4137,74 +4646,9 @@ Base.size(op::_DivECenterMMLinearOp) = (op.ncells, op.ncells)
 Base.size(op::_DivECenterMMLinearOp, ::Integer) = op.ncells
 
 function LinearAlgebra.mul!(y::AbstractVector{Float64}, op::_DivECenterMMLinearOp, x::AbstractVector{Float64})
-    sim = op.sim
-    cmm = op.cmm
-    grid = sim.grid
-    nlev = n_levels(grid)
-    is_fake_2d = grid.is_fake_2d
-    active_only = op.active_only
-    exclude_body = op.exclude_body
-    factor = fourPI * fourPI
-    k_ref = sim.dof_idx_ref
-
-    k_ref[] = 1
-    for lev in 0:(nlev - 1)
-        phi_mf = sim.center_divE_in[lev + 1]
-        cs = grid.cell_status[lev + 1]
-        AMReX.set_val!(phi_mf, 0.0)
-        AMReX.each_fab(phi_mf) do mfi, vbx, p_arr
-            st_arr = AMReX.iarray4(cs, mfi)
-            rx, ry, rz = AMReX.bounds(vbx)
-            k_idx = k_ref[]
-            @inbounds for k in rz, j in ry, i in rx
-                st = st_arr[i, j, k, 1]
-                if Bit.is_owner(st) && !Bit.is_refined(st) &&
-                        (!active_only || Bit.is_kinetic_active(st)) &&
-                        (!exclude_body || !Bit.is_body(st))
-                    p_arr[i, j, k, 1] = x[k_idx]
-                    k_idx += 1
-                end
-            end
-            k_ref[] = k_idx
-        end
-        AMReX.fill_boundary!(phi_mf, geometry(grid, lev))
-        _zero_outer_cell_ghosts!(phi_mf, grid, lev)
-    end
-
-    k_ref[] = 1
-    for lev in 0:(nlev - 1)
-        phi_mf = sim.center_divE_in[lev + 1]
-        mm_mf = cmm.center_mm[lev + 1]
-        cs = grid.cell_status[lev + 1]
-        AMReX.each_fab(phi_mf) do mfi, vbx, p_arr
-            mm_arr = AMReX.array4(mm_mf, mfi)
-            st_arr = AMReX.iarray4(cs, mfi)
-            rx, ry, rz = AMReX.bounds(vbx)
-            k_idx = k_ref[]
-            @inbounds for k in rz, j in ry, i in rx
-                st = st_arr[i, j, k, 1]
-                if Bit.is_owner(st) && !Bit.is_refined(st) &&
-                        (!active_only || Bit.is_kinetic_active(st)) &&
-                        (!exclude_body || !Bit.is_body(st))
-                    s = 0.0
-                    if is_fake_2d
-                        for di in -1:1, dj in -1:1
-                            gp = (di + 1) * 3 + (dj + 1) + 1
-                            s += p_arr[i + di, j + dj, 0, 1] * mm_arr[i, j, 0, gp]
-                        end
-                    else
-                        for di in -1:1, dj in -1:1, dk in -1:1
-                            gp = (di + 1) * 9 + (dj + 1) * 3 + (dk + 1) + 1
-                            s += p_arr[i + di, j + dj, k + dk, 1] * mm_arr[i, j, k, gp]
-                        end
-                    end
-                    y[k_idx] = s * factor
-                    k_idx += 1
-                end
-            end
-            k_ref[] = k_idx
-        end
-    end
+    _dive_scatter!(op.sim.center_divE_in, x, op.sim.grid, op.cmm)
+    _single_solve_divE_matvec_core!(op.sim, op.cmm, op.exclude_body)
+    _dive_gather!(y, op.cmm.dive_work, op.sim.grid, op.cmm)
     return y
 end
 
@@ -4350,42 +4794,19 @@ function _divE_cleaning_center_mm!(sim::ImplicitPICSimulation, dt::Float64, acti
     grid = sim.grid
     cfg = sim.solver_cfg
     nlev = n_levels(grid)
+    if grid.is_gpu && nlev > 1
+        throw(ArgumentError("Multi-level single-solve center_mm div(E) cleaning is currently CPU-only."))
+    end
     is_fake_2d = grid.is_fake_2d
     cmm = _ensure_divE_cmm!(sim)
     bmode = sim.field_bc.body_mode != BODY_NONE ? sim.field_bc.body_mode : grid.config.body_field_bc
     exclude_body = grid.config.use_body && bmode != BODY_INSULATING && bmode != BODY_NONE
 
-    owned_cells = sim.owned_cells
-    empty!(owned_cells)
     for lev in 0:(nlev - 1)
         inv_dx = inv_cell_size(grid, lev)
-        cDivE = sim.center_div_E[lev + 1]
-        div_node_to_center!(sim.node_E[lev + 1], cDivE, inv_dx; is_fake_2d = is_fake_2d)
-        cs = grid.cell_status[lev + 1]
-        AMReX.each_fab(cDivE) do mfi, vbx, _
-            st_arr = AMReX.iarray4(cs, mfi)
-            rx, ry, rz = AMReX.bounds(vbx)
-            @inbounds for k in rz, j in ry, i in rx
-                st = st_arr[i, j, k, 1]
-                if Bit.is_owner(st) && !Bit.is_refined(st) &&
-                        (!active_only || Bit.is_kinetic_active(st)) &&
-                        (!exclude_body || !Bit.is_body(st))
-                    push!(owned_cells, (lev, i, j, k))
-                end
-            end
-        end
+        div_node_to_center!(sim.node_E[lev + 1], sim.center_div_E[lev + 1], inv_dx; is_fake_2d = is_fake_2d)
     end
-    ncells = length(owned_cells)
-    total_ncells = AMReX.parallel_nprocs() > 1 ? AMReX.parallel_reduce_sum_long(Int64(ncells)) : Int64(ncells)
-    total_ncells == 0 && return nothing
 
-    b_vec = sim.divE_rhs_vec
-    length(b_vec) == ncells || resize!(b_vec, ncells)
-    d_inv = Vector{Float64}(undef, ncells)
-    A_div = _DivECenterMMLinearOp(sim, cmm, ncells, active_only, exclude_body)
-    P_div = _DivEDiagPrecondOp(d_inv, ncells)
-    center_gp = is_fake_2d ? 5 : 14
-    factor = fourPI * fourPI
     inv_rho_th = 1.0 / cfg.divE_rho_theta
     idx_ref = sim.dof_idx_ref
     bc_div = sim.body_collar
@@ -4393,30 +4814,35 @@ function _divE_cleaning_center_mm!(sim::ImplicitPICSimulation, dt::Float64, acti
     mask_thresh = mask_collar ? bc_div.mask_divE_threshold : 1.0
     bc_val_div::BodyCollarConfig = mask_collar ? bc_div : BodyCollarConfig()
     bcenter = grid.config.body_center
+    b_vec = sim.divE_rhs_vec
 
     for _ in 1:cfg.n_divE_iter
         _deposit_divE_center_mm!(sim, cmm; charge_only = false)
+        ncells = _build_single_solve_divE_mask_and_diag!(sim, cmm, active_only, exclude_body)
+        total_ncells = AMReX.parallel_nprocs() > 1 ? AMReX.parallel_reduce_sum_long(Int64(ncells)) : Int64(ncells)
+        total_ncells == 0 && break
+
+        length(b_vec) == ncells || resize!(b_vec, ncells)
+        d_inv = Vector{Float64}(undef, ncells)
 
         idx_ref[] = 1
         for lev in 0:(nlev - 1)
+            vol = cell_volume(grid, lev)
             cDivE = sim.center_div_E[lev + 1]
             cRho = cmm.center_charge_n[lev + 1]
-            cMm = cmm.center_mm[lev + 1]
-            cs = grid.cell_status[lev + 1]
+            diag_mf = cmm.dive_diag[lev + 1]
+            msk_mf = cmm.dive_mask[lev + 1]
             plo_d = prob_lo(grid, lev)
             dx_d = cell_size(grid, lev)
             z_mid = plo_d[3] + 0.5 * dx_d[3]
             AMReX.each_fab(cDivE) do mfi, vbx, de_arr
                 rho_arr = AMReX.array4(cRho, mfi)
-                mm_arr = AMReX.array4(cMm, mfi)
-                st_arr = AMReX.iarray4(cs, mfi)
+                d_arr = AMReX.array4(diag_mf, mfi)
+                m_arr = AMReX.iarray4(msk_mf, mfi)
                 rx, ry, rz = AMReX.bounds(vbx)
                 k_idx = idx_ref[]
                 @inbounds for k in rz, j in ry, i in rx
-                    st = st_arr[i, j, k, 1]
-                    if Bit.is_owner(st) && !Bit.is_refined(st) &&
-                            (!active_only || Bit.is_kinetic_active(st)) &&
-                            (!exclude_body || !Bit.is_body(st))
+                    if m_arr[i, j, k, 1] != 0
                         m_c = 1.0
                         if mask_collar
                             xc = plo_d[1] + (i + 0.5) * dx_d[1]
@@ -4424,8 +4850,8 @@ function _divE_cleaning_center_mm!(sim::ImplicitPICSimulation, dt::Float64, acti
                             zc = is_fake_2d ? z_mid : (plo_d[3] + (k + 0.5) * dx_d[3])
                             m_c = _collar_divE_mask(xc, yc, zc, bcenter, is_fake_2d, bc_val_div, mask_thresh)
                         end
-                        b_vec[k_idx] = m_c * inv_rho_th * (de_arr[i, j, k, 1] - fourPI * rho_arr[i, j, k, 1])
-                        diag = mm_arr[i, j, k, center_gp] * factor
+                        b_vec[k_idx] = vol * m_c * inv_rho_th * (de_arr[i, j, k, 1] - fourPI * rho_arr[i, j, k, 1])
+                        diag = d_arr[i, j, k, 1]
                         d_inv[k_idx] = diag > 0.0 ? (1.0 / diag) : 1.0
                         k_idx += 1
                     end
@@ -4439,33 +4865,20 @@ function _divE_cleaning_center_mm!(sim::ImplicitPICSimulation, dt::Float64, acti
             break
         end
 
+        A_div = _DivECenterMMLinearOp(sim, cmm, ncells, exclude_body)
+        P_div = _DivEDiagPrecondOp(d_inv, ncells)
         phi_sol = _krylov_divE_solve!(
             sim, A_div, MPIDistVector(b_vec), P_div,
             true, cfg.divE_tol, cfg.divE_max_iter, 20, true,
         )
 
-        idx_ref[] = 1
-        for lev in 0:(nlev - 1)
-            phi_mf = sim.center_phi[lev + 1]
-            cs = grid.cell_status[lev + 1]
-            AMReX.set_val!(phi_mf, 0.0)
-            AMReX.each_fab(phi_mf) do mfi, vbx, p_arr
-                st_arr = AMReX.iarray4(cs, mfi)
-                rx, ry, rz = AMReX.bounds(vbx)
-                k_idx = idx_ref[]
-                @inbounds for k in rz, j in ry, i in rx
-                    st = st_arr[i, j, k, 1]
-                    if Bit.is_owner(st) && !Bit.is_refined(st) &&
-                            (!active_only || Bit.is_kinetic_active(st)) &&
-                            (!exclude_body || !Bit.is_body(st))
-                        p_arr[i, j, k, 1] = phi_sol[k_idx]
-                        k_idx += 1
-                    end
-                end
-                idx_ref[] = k_idx
-            end
-            AMReX.fill_boundary!(phi_mf, geometry(grid, lev))
-            _zero_outer_cell_ghosts!(phi_mf, grid, lev)
+        _dive_scatter!(sim.center_phi, phi_sol, grid, cmm)
+        if nlev > 1
+            dive_extend!(sim.center_phi, grid, cmm.shell_cache)
+            _zero_outer_cell_ghosts!(sim.center_phi[1], grid, 0)
+        else
+            AMReX.fill_boundary!(sim.center_phi[1], geometry(grid, 0))
+            _zero_outer_cell_ghosts!(sim.center_phi[1], grid, 0)
         end
 
         for sp in sim.species
@@ -4478,6 +4891,147 @@ function _divE_cleaning_center_mm!(sim::ImplicitPICSimulation, dt::Float64, acti
 
     _deposit_divE_center_mm!(sim, cmm; charge_only = true)
     return nothing
+end
+
+"""
+    verify_single_solve_divE_operators(sim::ImplicitPICSimulation; active_only::Bool = false)
+
+Algebraically verify the single-solve extensive-form `center_mm` `div(E)` operators:
+1. Exact adjointness `<y, T x> == <T^T y, x>` between `dive_extend!` and `dive_fold!`.
+2. Symmetry `<u, K_ext v> == <v, K_ext u>` and positive semidefiniteness `uAu >= 0, vAv >= 0`.
+
+Returns a named tuple `(; adjoint_rel, sym_rel, uAu, vAv)`.
+"""
+function verify_single_solve_divE_operators(sim::ImplicitPICSimulation; active_only::Bool = false)
+    grid = sim.grid
+    nlev = n_levels(grid)
+    is_fake_2d = grid.is_fake_2d
+    g_z = is_fake_2d ? 0 : 1
+    cmm = _ensure_divE_cmm!(sim)
+    bmode = sim.field_bc.body_mode != BODY_NONE ? sim.field_bc.body_mode : grid.config.body_field_bc
+    exclude_body = grid.config.use_body && bmode != BODY_INSULATING && bmode != BODY_NONE
+
+    _deposit_divE_center_mm!(sim, cmm; charge_only = false)
+    ncells = _build_single_solve_divE_mask_and_diag!(sim, cmm, active_only, exclude_body)
+
+    hash_val(lev, i, j, k, seed) = sin(12.9898 * (i + 1) + 78.233 * (j + 1) + 37.719 * (k + 1) + 93.173 * (lev + 1) + 51.317 * seed)
+
+    x_mf = [allocate_cell_mf(grid, l, 1, 1) for l in 0:(nlev - 1)]
+    y_mf = [allocate_cell_mf(grid, l, 1, 1) for l in 0:(nlev - 1)]
+    tx_mf = [allocate_cell_mf(grid, l, 1, 1) for l in 0:(nlev - 1)]
+    tty_mf = [allocate_cell_mf(grid, l, 1, 1) for l in 0:(nlev - 1)]
+
+    for lev in 0:(nlev - 1)
+        AMReX.set_val!(x_mf[lev + 1], 0.0)
+        AMReX.set_val!(y_mf[lev + 1], 0.0)
+        msk_mf = cmm.dive_mask[lev + 1]
+        cs_mf = grid.cell_status[lev + 1]
+        AMReX.each_fab(x_mf[lev + 1]) do mfi, vbx, xa
+            ya = AMReX.array4(y_mf[lev + 1], mfi)
+            ma = AMReX.iarray4(msk_mf, mfi)
+            sa = AMReX.iarray4(cs_mf, mfi)
+            rx0, ry0, rz0 = AMReX.bounds(vbx)
+            ilo, ihi = first(rx0), last(rx0)
+            jlo, jhi = first(ry0), last(ry0)
+            klo, khi = first(rz0), last(rz0)
+            gx = (ilo - 1):(ihi + 1)
+            gy = (jlo - 1):(jhi + 1)
+            gz = (klo - g_z):(khi + g_z)
+            @inbounds for k in gz, j in gy, i in gx
+                in_vbox = (ilo <= i <= ihi) && (jlo <= j <= jhi) && (klo <= k <= khi)
+                if in_vbox && ma[i, j, k, 1] != 0
+                    xa[i, j, k, 1] = hash_val(lev, i, j, k, 1)
+                end
+                if in_vbox || _is_outer_ghost(sa[i, j, k, 1])
+                    ya[i, j, k, 1] = hash_val(lev, i, j, k, 2)
+                end
+            end
+        end
+        AMReX.copy!(tx_mf[lev + 1], x_mf[lev + 1], 0, 0, 1, 1)
+        AMReX.copy!(tty_mf[lev + 1], y_mf[lev + 1], 0, 0, 1, 1)
+    end
+
+    if nlev > 1
+        dive_extend!(tx_mf, grid, cmm.shell_cache)
+        dive_fold!(tty_mf, grid, cmm.shell_cache)
+    else
+        AMReX.fill_boundary!(tx_mf[1], geometry(grid, 0))
+    end
+
+    dot_yTx = 0.0
+    dot_TTyx = 0.0
+    for lev in 0:(nlev - 1)
+        msk_mf = cmm.dive_mask[lev + 1]
+        cs_mf = grid.cell_status[lev + 1]
+        s1_ref = Ref(0.0); s2_ref = Ref(0.0)
+        AMReX.each_fab(y_mf[lev + 1]) do mfi, vbx, ya
+            txa = AMReX.array4(tx_mf[lev + 1], mfi)
+            ttya = AMReX.array4(tty_mf[lev + 1], mfi)
+            xa = AMReX.array4(x_mf[lev + 1], mfi)
+            ma = AMReX.iarray4(msk_mf, mfi)
+            sa = AMReX.iarray4(cs_mf, mfi)
+            rx0, ry0, rz0 = AMReX.bounds(vbx)
+            ilo, ihi = first(rx0), last(rx0)
+            jlo, jhi = first(ry0), last(ry0)
+            klo, khi = first(rz0), last(rz0)
+            gx = (ilo - 1):(ihi + 1)
+            gy = (jlo - 1):(jhi + 1)
+            gz = (klo - g_z):(khi + g_z)
+            l1 = 0.0; l2 = 0.0
+            @inbounds for k in gz, j in gy, i in gx
+                in_vbox = (ilo <= i <= ihi) && (jlo <= j <= jhi) && (klo <= k <= khi)
+                if in_vbox || _is_outer_ghost(sa[i, j, k, 1])
+                    l1 += ya[i, j, k, 1] * txa[i, j, k, 1]
+                end
+                if in_vbox && ma[i, j, k, 1] != 0
+                    l2 += ttya[i, j, k, 1] * xa[i, j, k, 1]
+                end
+            end
+            s1_ref[] += l1
+            s2_ref[] += l2
+        end
+        dot_yTx += s1_ref[]
+        dot_TTyx += s2_ref[]
+    end
+    dot_yTx = _mpi_sum(dot_yTx)
+    dot_TTyx = _mpi_sum(dot_TTyx)
+    adj_denom = max(abs(dot_yTx), abs(dot_TTyx), 1.0e-30)
+    adjoint_rel = abs(dot_yTx - dot_TTyx) / adj_denom
+
+    u = Vector{Float64}(undef, ncells)
+    v = Vector{Float64}(undef, ncells)
+    Au = Vector{Float64}(undef, ncells)
+    Av = Vector{Float64}(undef, ncells)
+    k = 1
+    for lev in 0:(nlev - 1)
+        msk_mf = cmm.dive_mask[lev + 1]
+        k_ref = Ref(k)
+        AMReX.each_fab(msk_mf) do mfi, vbx, ma
+            rx0, ry0, rz0 = AMReX.bounds(vbx)
+            kk = k_ref[]
+            @inbounds for kz in rz0, jy in ry0, ix in rx0
+                if ma[ix, jy, kz, 1] != 0
+                    u[kk] = hash_val(lev, ix, jy, kz, 3)
+                    v[kk] = hash_val(lev, ix, jy, kz, 4)
+                    kk += 1
+                end
+            end
+            k_ref[] = kk
+        end
+        k = k_ref[]
+    end
+
+    op = _DivECenterMMLinearOp(sim, cmm, ncells, exclude_body)
+    mul!(Au, op, u)
+    mul!(Av, op, v)
+    uAv = _mpi_sum(dot(u, Av))
+    vAu = _mpi_sum(dot(v, Au))
+    uAu = _mpi_sum(dot(u, Au))
+    vAv = _mpi_sum(dot(v, Av))
+    sym_denom = max(abs(uAv), abs(vAu), 1.0e-30)
+    sym_rel = abs(uAv - vAu) / sym_denom
+
+    return (; adjoint_rel, sym_rel, uAu, vAv)
 end
 
 function _divE_is_symmetric(grid::PICGrid, bc::FieldBCConfig, do_smooth::Bool)::Bool
@@ -5359,6 +5913,10 @@ function _eval_cc_residual!(
                 o_arr[i, j, k, c] = e_arr[i, j, k, c] + c_curl2 * cc_arr[i, j, k, c] + c_j * j_arr[i, j, k, c]
             end
         end
+        if cfg.use_upwind_E
+            add_upwind_E_matvec!(sim, E_in, E_out, lev, dt)
+        end
+
         if has_dir
             _copy_dirichlet_E_nodes!(out, sim.node_matvec_in[lev + 1], grid, lev, sim.field_bc)
         end
@@ -5798,9 +6356,24 @@ function step_implicit_pic!(
             return nothing
         end
 
+        # 0. Co-moving background velocity u_bg and convection E field e_bg
+        if !grid.is_gpu && (cfg.solve_in_comoving || cfg.use_upwind_B || (cfg.use_upwind_E && cfg.c_max_E <= 0.0))
+            if sim.step == 0
+                sum_implicit_species_moments!(sim)
+            end
+            @timeit sim.timer "update_u_bg_e_bg!" begin
+                update_u_bg_e_bg!(sim)
+            end
+        end
+
         # 1. Mass matrix and J_hat
         @timeit sim.timer "calc_mass_matrix!" begin
             calc_mass_matrix!(sim, dt)
+        end
+
+        if !grid.is_gpu
+            prepare_node_chi_p!(sim, dt)
+            prepare_upwind_E_speed!(sim, dt)
         end
 
         # 2. Implicit Maxwell solve for E^{1/2}
@@ -5904,6 +6477,7 @@ function step_implicit_pic!(
                 grid, sim.center_B, sim.node_B, sim.node_E, sim.field_bc;
                 time = sim.time + dt, disc_bc = sim.disc_bc, wave_bc = sim.wave_bc, b0 = sim.b0,
                 ionosphere = sim.ionosphere,
+                sync_center_B = !(cfg.use_curl_upwind_B || cfg.composite_amr),
             )
         end
 
@@ -5996,5 +6570,14 @@ function LingXiaoBase.reallocate_fields!(sim::ImplicitPICSimulation)
     sim.divE_mlmg_cache = nothing
     sim.divE_cmm = nothing
     sim.cc_ws = nothing
+    sim.u_bg = nothing
+    sim.e_bg = nothing
+    sim.node_chi_p = nothing
+    sim.u_upwind_E = nothing
+    sim.a_vac_upwind_B = nothing
+    sim.node_emf = nothing
+    sim.comp_state = nothing
+    sim.relax_state = nothing
+    sim.nodal_shell_cache = nothing
     return sim
 end

@@ -640,6 +640,7 @@ function sync_amr_fields!(
         b0::Union{Nothing, IntrinsicB0Fields} = nothing,
         ionosphere = nothing,
         is_hybrid::Bool = false,
+        sync_center_B::Bool = true,
     )
     _with_gpu_stream(grid; sync_on_exit = true) do
         nlev = n_levels(grid)
@@ -660,11 +661,13 @@ function sync_amr_fields!(
             rx, ry, rz = Int32.(AMReX.ref_ratio_tuple(grid.amr, clev))
             cgeom = AMReX.geometry(grid, clev)
             fgeom = AMReX.geometry(grid, flev)
-            AMReX.average_down!(
-                center_B[flev + 1], center_B[clev + 1],
-                fgeom, cgeom,
-                Int32(0), Int32(3), rx, ry, rz
-            )
+            if sync_center_B
+                AMReX.average_down!(
+                    center_B[flev + 1], center_B[clev + 1],
+                    fgeom, cgeom,
+                    Int32(0), Int32(3), rx, ry, rz
+                )
+            end
             AMReX.average_down_nodal!(
                 node_B[flev + 1], node_B[clev + 1],
                 rx, ry, rz, Int32(0)
@@ -682,12 +685,14 @@ function sync_amr_fields!(
                 rr = Int32.(AMReX.ref_ratio_tuple(grid.amr, clev))
                 cgeom = AMReX.geometry(grid, clev)
                 fgeom = AMReX.geometry(grid, lev)
-                AMReX.fill_patch_two_levels!(
-                    center_B[lev + 1], 0.0,
-                    center_B[lev], center_B[lev + 1],
-                    0, 0, 3,
-                    cgeom, fgeom, rr, AMReX.CellConservativeLinear,
-                )
+                if sync_center_B
+                    AMReX.fill_patch_two_levels!(
+                        center_B[lev + 1], 0.0,
+                        center_B[lev], center_B[lev + 1],
+                        0, 0, 3,
+                        cgeom, fgeom, rr, AMReX.CellConservativeLinear,
+                    )
+                end
                 AMReX.fill_patch_two_levels!(
                     node_B[lev + 1], 0.0,
                     node_B[lev], node_B[lev + 1],
@@ -701,10 +706,12 @@ function sync_amr_fields!(
                     cgeom, fgeom, rr, AMReX.NodeBilinear,
                 )
             end
-            apply_center_B_bc!(
-                grid, lev, center_B[lev + 1], field_bc;
-                time = time, wave_bc = wave_bc, disc_bc = disc_bc, b0 = b0, clamp_lev_boundary = (lev == 0),
-            )
+            if sync_center_B || lev == 0
+                apply_center_B_bc!(
+                    grid, lev, center_B[lev + 1], field_bc;
+                    time = time, wave_bc = wave_bc, disc_bc = disc_bc, b0 = b0, clamp_lev_boundary = (lev == 0),
+                )
+            end
             apply_node_B_bc!(
                 grid, lev, node_B[lev + 1], field_bc;
                 time = time, wave_bc = wave_bc, disc_bc = disc_bc, b0 = b0, clamp_lev_boundary = (lev == 0),
@@ -762,7 +769,11 @@ function _transfer_level_field!(
     for lev in 0:(new_nlev - 1)
         fgeom = geometry(grid, lev)
         if lev == 0
-            AMReX.parallel_copy!(new_vec[1], old_vec[1], fgeom; ncomp = ncomp)
+            ng = min(Int(AMReX.n_grow(new_vec[1])), Int(AMReX.n_grow(old_vec[1])))
+            AMReX.parallel_copy!(
+                new_vec[1], old_vec[1], fgeom;
+                ncomp = ncomp, snghost = ng, dnghost = ng, outer_to_inner = true,
+            )
         else
             clev = lev - 1
             rr = Int32.(AMReX.ref_ratio_tuple(grid.amr, clev))
@@ -773,7 +784,11 @@ function _transfer_level_field!(
                 interp_type, 0,
             )
             if lev < old_nlev
-                AMReX.parallel_copy!(new_vec[lev + 1], old_vec[lev + 1], fgeom; ncomp = ncomp)
+                ng = min(Int(AMReX.n_grow(new_vec[lev + 1])), Int(AMReX.n_grow(old_vec[lev + 1])))
+                AMReX.parallel_copy!(
+                    new_vec[lev + 1], old_vec[lev + 1], fgeom;
+                    ncomp = ncomp, snghost = ng, dnghost = ng, outer_to_inner = true,
+                )
             end
         end
         AMReX.fill_boundary!(new_vec[lev + 1], fgeom)
@@ -789,7 +804,11 @@ function _copy_existing_level_field!(
     )
     for lev in 0:(length(new_vec) - 1)
         geom = geometry(grid, lev)
-        AMReX.parallel_copy!(new_vec[lev + 1], old_vec[lev + 1], geom; ncomp = ncomp)
+        ng = min(Int(AMReX.n_grow(new_vec[lev + 1])), Int(AMReX.n_grow(old_vec[lev + 1])))
+        AMReX.parallel_copy!(
+            new_vec[lev + 1], old_vec[lev + 1], geom;
+            ncomp = ncomp, snghost = ng, dnghost = ng, outer_to_inner = true,
+        )
         AMReX.fill_boundary!(new_vec[lev + 1], geom)
     end
     return nothing
@@ -912,6 +931,9 @@ function load_balance_pic!(
         old_nE = sim.node_E
         old_cPe = sim isa HybridSimulation ? sim.center_Pe_state : nothing
         old_cHyp = sim isa ExplicitPICSimulation ? nothing : sim.center_hyp_phi
+        old_prev = sim isa HybridSimulation ? sim.node_plasma_prev : nothing
+        old_cmm_old = (sim isa ImplicitPICSimulation && sim.divE_cmm !== nothing && sim.divE_cmm.initialized_old) ?
+            sim.divE_cmm.center_charge_old : nothing
 
         for lev in 0:(nlev - 1)
             ba = AMReX.box_array(grid.amr, Int32(lev))
@@ -953,12 +975,29 @@ function load_balance_pic!(
         if old_cHyp !== nothing && !isempty(old_cHyp) && !isempty(sim.center_hyp_phi)
             _copy_existing_level_field!(sim.center_hyp_phi, old_cHyp, grid, 1)
         end
+        # Preserve previous-step moments across load-balance migration (#277)
+        if old_prev !== nothing && sim isa HybridSimulation
+            for s in eachindex(old_prev)
+                if !isempty(old_prev[s]) && s <= length(sim.node_plasma_prev) && !isempty(sim.node_plasma_prev[s])
+                    _copy_existing_level_field!(sim.node_plasma_prev[s], old_prev[s], grid, nHybridMomentsComps)
+                end
+            end
+        end
+        if old_cmm_old !== nothing && sim isa ImplicitPICSimulation
+            cmm_new = _ensure_divE_cmm!(sim)
+            _copy_existing_level_field!(cmm_new.center_charge_old, old_cmm_old, grid, 1)
+            cmm_new.initialized_old = true
+        end
 
-        sync_amr_fields!(
-            grid, sim.center_B, sim.node_B, sim.node_E, sim.field_bc;
-            time = sim.time, disc_bc = sim.disc_bc, wave_bc = sim.wave_bc, b0 = sim.b0,
-            ionosphere = _sim_ionosphere(sim), is_hybrid = _sim_is_hybrid(sim),
-        )
+        use_divfree_faraday = (sim isa ImplicitPICSimulation) && nlev > 1 &&
+            (sim.solver_cfg.use_curl_upwind_B || sim.solver_cfg.composite_amr)
+        if !use_divfree_faraday
+            sync_amr_fields!(
+                grid, sim.center_B, sim.node_B, sim.node_E, sim.field_bc;
+                time = sim.time, disc_bc = sim.disc_bc, wave_bc = sim.wave_bc, b0 = sim.b0,
+                ionosphere = _sim_ionosphere(sim), is_hybrid = _sim_is_hybrid(sim),
+            )
+        end
         if old_cPe !== nothing && !isempty(old_cPe) && !isempty(sim.center_Pe_state)
             for lev in 0:(nlev - 1)
                 apply_pe_zero_gradient_bc!(grid, lev, sim.center_Pe_state[lev + 1])
@@ -966,7 +1005,11 @@ function load_balance_pic!(
         end
 
         _redistribute_all_species!(sim)
-        _refresh_pic_moments!(sim)
+        if sim isa HybridSimulation
+            sum_all_species_moments!(sim)
+        else
+            _refresh_pic_moments!(sim)
+        end
     end
     return sim
 end

@@ -815,6 +815,15 @@ function load_checkpoint!(
         compute_ambipolar_E!(sim)
     elseif sim isa ImplicitPICSimulation
         sum_implicit_species_moments!(sim)
+        if sim.solver_cfg.correct_divE && sim.solver_cfg.divE_method === :center_mm
+            cmm = _ensure_divE_cmm!(sim)
+            cmm.initialized_old = false
+            if sim.grid.is_gpu
+                _gpu_deposit_divE_center_mm!(sim, cmm, true)
+            else
+                _deposit_divE_center_mm!(sim, cmm; charge_only = true)
+            end
+        end
     else
         sum_explicit_species_moments!(sim)
     end

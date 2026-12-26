@@ -521,7 +521,9 @@ Base.@kwdef struct ImplicitSolverConfig
     n_divE_iter::Int = 10
     divE_tol::Float64 = 1.0e-6
     divE_max_iter::Int = 100
-    divE_method::Symbol = :nodal_chi
+    divE_solver::Symbol = :gmres
+    smooth_E::Bool = false
+    divE_method::Symbol = (divE_solver === :mlmg || smooth_E) ? :nodal_chi : :center_mm
     divE_rho_theta::Float64 = 0.51
     use_hyperbolic_divB_cleaning::Bool = false
     hyp_decay::Float64 = 0.1
@@ -531,13 +533,11 @@ Base.@kwdef struct ImplicitSolverConfig
     solve_em::Bool = true
     cfl::Float64 = 0.5
     fixed_umax::Float64 = -1.0
-    smooth_E::Bool = false
     n_smooth_E::Int = 1
     coef_smooth_E::Float64 = 0.5
     pusher::PusherType = PUSHER_BORIS
     relativistic::Bool = false
     shape_order::Int = 1
-    divE_solver::Symbol = :gmres
     divE_shift_mode::Symbol = :sign
     divE_max_shift::Float64 = 0.1
     vacuum_density::Float64 = 0.0
@@ -545,6 +545,18 @@ Base.@kwdef struct ImplicitSolverConfig
     dt_growth_max::Float64 = 0.0
     ratio_div_c2c::Float64 = 0.0
     max_mode1_subcycles::Int = 1
+    composite_amr::Bool = false
+    solve_in_comoving::Bool = false
+    n_smooth_u_bg::Int = 5
+    use_upwind_E::Bool = false
+    limiter_theta_E::Float64 = 1.0
+    use_lagged_limiter::Bool = true
+    c_max_E::Float64 = -1.0
+    limiter_theta_B::Float64 = 1.0
+    smooth_J::Bool = false
+    n_smooth_J::Int = 1
+    coef_smooth_J::Float64 = 0.5
+    gmres_restart::Int = 28
 
     function ImplicitSolverConfig(
             theta::Real, tol::Real, max_iter::Integer,
@@ -553,17 +565,23 @@ Base.@kwdef struct ImplicitSolverConfig
             anderson_m::Integer, subcycle_cfl::Real, subcycle_wc_dt::Real,
             use_jfnk::Bool, jfnk_eps::Real,
             correct_divE::Bool, n_divE_iter::Integer, divE_tol::Real, divE_max_iter::Integer,
+            divE_solver::Symbol, smooth_E::Bool,
             divE_method::Symbol, divE_rho_theta::Real,
             use_hyperbolic_divB_cleaning::Bool, hyp_decay::Real,
             use_upwind_B::Bool, use_curl_upwind_B::Bool, fixed_upwind_vel::Real,
             solve_em::Bool,
             cfl::Real, fixed_umax::Real,
-            smooth_E::Bool, n_smooth_E::Integer, coef_smooth_E::Real,
+            n_smooth_E::Integer, coef_smooth_E::Real,
             pusher::PusherType, relativistic::Bool, shape_order::Integer,
-            divE_solver::Symbol,
             divE_shift_mode::Symbol, divE_max_shift::Real,
             vacuum_density::Real, umax_cap::Real, dt_growth_max::Real,
             ratio_div_c2c::Real, max_mode1_subcycles::Integer,
+            composite_amr::Bool,
+            solve_in_comoving::Bool, n_smooth_u_bg::Integer,
+            use_upwind_E::Bool, limiter_theta_E::Real, use_lagged_limiter::Bool, c_max_E::Real,
+            limiter_theta_B::Real,
+            smooth_J::Bool, n_smooth_J::Integer, coef_smooth_J::Real,
+            gmres_restart::Integer,
         )
         th = Float64(theta)
         (0.5 <= th <= 1.0) || throw(
@@ -599,6 +617,12 @@ Base.@kwdef struct ImplicitSolverConfig
         (0.0 <= rdc <= 1.0) || throw(ArgumentError("ImplicitSolverConfig requires 0.0 <= ratio_div_c2c <= 1.0 (got $rdc)."))
         ms = Int(max_mode1_subcycles)
         ms >= 1 || throw(ArgumentError("ImplicitSolverConfig requires max_mode1_subcycles >= 1 (got $ms)."))
+        nsub = Int(n_smooth_u_bg)
+        nsub >= 0 || throw(ArgumentError("ImplicitSolverConfig requires n_smooth_u_bg >= 0 (got $nsub)."))
+        nsj = Int(n_smooth_J)
+        nsj >= 0 || throw(ArgumentError("ImplicitSolverConfig requires n_smooth_J >= 0 (got $nsj)."))
+        gmr = Int(gmres_restart)
+        gmr >= 0 || throw(ArgumentError("ImplicitSolverConfig requires gmres_restart >= 0 (got $gmr)."))
         return new(
             th, Float64(tol), Int(max_iter),
             krylov_type, precond_type,
@@ -606,16 +630,23 @@ Base.@kwdef struct ImplicitSolverConfig
             Int(anderson_m), Float64(subcycle_cfl), Float64(subcycle_wc_dt),
             use_jfnk, Float64(jfnk_eps),
             correct_divE, Int(n_divE_iter), Float64(divE_tol), Int(divE_max_iter),
+            divE_solver, smooth_E,
             divE_method, drt,
             use_hyperbolic_divB_cleaning, Float64(hyp_decay),
             use_upwind_B, use_curl_upwind_B, Float64(fixed_upwind_vel),
             solve_em,
             Float64(cfl), Float64(fixed_umax),
-            smooth_E, Int(n_smooth_E), Float64(coef_smooth_E),
-            pusher, relativistic, so, divE_solver,
+            Int(n_smooth_E), Float64(coef_smooth_E),
+            pusher, relativistic, so,
             divE_shift_mode, dmax,
             Float64(vacuum_density), Float64(umax_cap), Float64(dt_growth_max),
             rdc, ms,
+            composite_amr,
+            solve_in_comoving, nsub,
+            use_upwind_E, Float64(limiter_theta_E), use_lagged_limiter, Float64(c_max_E),
+            Float64(limiter_theta_B),
+            smooth_J, nsj, Float64(coef_smooth_J),
+            gmr,
         )
     end
 end

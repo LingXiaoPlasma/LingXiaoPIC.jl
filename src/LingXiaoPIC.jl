@@ -70,8 +70,10 @@ include("discontinuity_bc.jl")
 include("bc.jl")
 include("particles.jl")
 include("body_boundary.jl")
+include("amr_composite.jl")
 include("hybrid_solver.jl")
 include("implicit_solver.jl")
+include("implicit_amr.jl")
 include("explicit_solver.jl")
 include("test_particles.jl")
 include("split_merge.jl")
@@ -160,7 +162,8 @@ export update_B_hybrid!, step_hybrid!, calc_B_energy, calc_E_energy
 export ImplicitPICSimulation, init_implicit_fields!, sum_implicit_species_moments!
 export calc_mass_matrix!, assemble_implicit_rhs!, apply_maxwell_matvec!
 export solve_implicit_E!, push_particles_implicit_pc!, update_fields_from_E_theta!
-export divE_cleaning!, step_implicit_pic!
+export divE_cleaning!, step_implicit_pic!, verify_single_solve_divE_operators
+export dive_extend!, dive_fold!, composite_prolong!, composite_fold!, sync_emf_at_interface!, relax_covered_B_to_fine!
 
 export ExplicitSolverConfig, ExplicitPICSimulation, init_explicit_fields!, sum_explicit_species_moments!
 export push_and_deposit_explicit!, finalize_explicit_current!, update_EB_explicit_leapfrog!
