@@ -666,9 +666,6 @@ Base.@kwdef struct SplitMergeConfig
     merge_limit::Float64 = 1.2
     n_part_combine::Int = 6
     n_part_new::Int = 5
-    merge_threshold_distance::Float64 = 2.0
-    fast_merge::Bool = false
-    separate_velocity::Bool = false
     vacuum_density::Float64 = 0.0
     max_weight_ratio::Float64 = 0.0
 end
