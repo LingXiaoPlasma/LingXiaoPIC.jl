@@ -11,6 +11,7 @@ on:
       - 'docs/**'
       - 'examples/**'
 permissions:
+  contents: read          # needed to clone private repo
   pull-requests: write    # action needs to post a comment
 
 jobs:
