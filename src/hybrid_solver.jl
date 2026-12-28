@@ -217,7 +217,7 @@ function HybridSimulation(
     _is_sheath_body_pbc(part_bc) && throw(
         ArgumentError("HybridSimulation uses fluid massless electrons and does not support kinetic electron logical sheath body BCs.")
     )
-    bmode_eff = field_bc.body_mode != BODY_NONE ? field_bc.body_mode : grid.config.body_field_bc
+    bmode_eff = _resolve_body_field_bc(grid, field_bc)
     bmode_eff == BODY_IONOSPHERE && _require_spherical_body(grid, "BODY_IONOSPHERE")
     (1 <= solver_cfg.shape_order <= 3) || throw(
         ArgumentError("HybridSolverConfig: shape_order must be 1, 2, or 3 (got $(solver_cfg.shape_order))")

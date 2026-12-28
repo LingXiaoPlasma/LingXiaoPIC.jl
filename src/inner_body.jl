@@ -121,6 +121,19 @@ finite dimensions.
     return nothing
 end
 
+function _resolve_body_field_bc(grid::PICGrid, field_bc::FieldBCConfig)::BodyFieldBCType
+    grid_mode = grid.config.body_field_bc
+    mode = field_bc.body_mode
+    mode == BODY_NONE && return grid_mode
+    (grid_mode == BODY_NONE || grid_mode == mode) || throw(
+        ArgumentError(
+            "conflicting body field BCs: GridConfig.body_field_bc = $grid_mode but " *
+                "FieldBCConfig.body_mode = $mode; set only one, or set both to the same value.",
+        ),
+    )
+    return mode
+end
+
 """
     is_inside_body(grid::PICGrid, x, y, z) -> Bool
 

@@ -108,6 +108,28 @@
             end
         end
 
+        @testset "conflicting body_field_bc & body_mode" begin
+            sp = SpeciesConfig(; name = "p", ppc = (1, 1, 1))
+            body_grid(mode) = PICGrid(
+                GridConfig(;
+                    n_cells = (8, 8, 1),
+                    prob_lo = (-1.5, -1.5, 0.0),
+                    prob_hi = (1.5, 1.5, 1.0),
+                    use_body = true,
+                    body_radius = 0.4,
+                    body_field_bc = mode,
+                )
+            )
+            for Sim in (HybridSimulation, ExplicitPICSimulation, ImplicitPICSimulation)
+                build(grid_mode, bc_mode) =
+                    Sim(body_grid(grid_mode), [sp]; field_bc = FieldBCConfig(; body_mode = bc_mode))
+                @test_throws "conflicting body field BCs" build(BODY_LINETIED, BODY_CONDUCTING)
+                @test build(BODY_LINETIED, BODY_LINETIED) isa Sim
+                @test build(BODY_LINETIED, BODY_NONE) isa Sim
+                @test build(BODY_NONE, BODY_CONDUCTING) isa Sim
+            end
+        end
+
         @testset "body_rarefaction: Absorbing vs specularly reflecting spherical obstacle & wake cavity" begin
             cfg = GridConfig(
                 n_cells = (24, 24, 1),

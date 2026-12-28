@@ -128,6 +128,8 @@ end
     FieldBCConfig(; kwargs...)
 
 Configuration for domain and internal body electromagnetic field boundary conditions.
+`body_mode = BODY_NONE` defers to `GridConfig.body_field_bc`; simulation constructors throw an
+`ArgumentError` if both are set to different modes.
 """
 Base.@kwdef struct FieldBCConfig
     lo::NTuple{3, FieldBCType} = (BC_PERIODIC, BC_PERIODIC, BC_PERIODIC)
