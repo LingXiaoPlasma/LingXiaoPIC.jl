@@ -23,6 +23,7 @@
 # ```
 
 using AMReX
+using ErrorFunctions: erfinv
 using LingXiaoPIC
 using Unitful
 using CairoMakie
@@ -86,13 +87,6 @@ pert_iaw = 0.02
 ic_iaw = WaveIC(us, :ionacousticwave; B_guide = 0.0u"nT", wave_mode = 1, pert = pert_iaw)
 ric_iaw = apply_initial_condition!(sim_iaw, ic_iaw; rng = MersenneTwister(2026))
 
-function inv_erf_approx(x::Float64)
-    a = 0.147
-    ln1mx2 = log(1.0 - x * x)
-    t1 = 2.0 / (π * a) + 0.5 * ln1mx2
-    return sign(x) * sqrt(sqrt(t1 * t1 - ln1mx2 / a) - t1)
-end
-
 function radical_inverse_base2(n::Int)
     val = 0.0
     inv_base = 0.5
@@ -109,7 +103,7 @@ sp = sim_iaw.species[1]
 nx_p = sp.config.ppc[1]
 npairs = nx_p ÷ 2
 vth = sp.config.u_th[1]
-u_pairs = [sqrt(2.0) * vth * inv_erf_approx(clamp(radical_inverse_base2(m), 1.0e-6, 1.0 - 1.0e-6)) for m in 1:npairs]
+u_pairs = [sqrt(2.0) * vth * erfinv(clamp(radical_inverse_base2(m), 1.0e-6, 1.0 - 1.0e-6)) for m in 1:npairs]
 u_pairs .*= vth / sqrt(mean(abs2, u_pairs))
 
 AMReX.each_particle_tile(sp.pc, 0) do pti

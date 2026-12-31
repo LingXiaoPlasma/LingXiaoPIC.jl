@@ -1411,15 +1411,6 @@ end
 # Flux-Weighted Particle Inflow & Open-Boundary Replenishment (ParticlesBC.cpp)
 # ---------------------------------------------------------------------------
 
-@inline function _erfc_approx(x::Float64)::Float64
-    # Abramowitz & Stegun 7.1.26 (max error 1.5e-7) — avoids SpecialFunctions dep
-    ax = abs(x)
-    t = 1.0 / (1.0 + 0.3275911 * ax)
-    poly = t * (0.254829592 + t * (-0.284496736 + t * (1.421413741 + t * (-1.453152027 + t * 1.061405429))))
-    r = poly * exp(-ax * ax)
-    return x >= 0.0 ? r : (2.0 - r)
-end
-
 """
     drifting_maxwellian_inward_flux(n::Float64, u_in::Float64, vth::Float64) -> Float64
 
@@ -1432,7 +1423,7 @@ with density `n`, inward bulk speed `u_in`, and thermal velocity `vth = sqrt(kT/
         return u_in > 0.0 ? n * u_in : 0.0
     end
     s = u_in / (sqrt(2.0) * vth)
-    return n * (0.5 * u_in * _erfc_approx(-s) + (vth / sqrt(2.0 * π)) * exp(-s * s))
+    return n * (0.5 * u_in * erfc(-s) + (vth / sqrt(2.0 * π)) * exp(-s * s))
 end
 
 """
