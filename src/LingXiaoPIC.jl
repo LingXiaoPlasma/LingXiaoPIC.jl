@@ -36,6 +36,7 @@ module LingXiaoPIC
 using AMReX
 import AMReX: allocate_cell_imf, allocate_cell_mf, allocate_node_imf, allocate_node_mf
 using BorisPushersCore: update_velocity_boris, update_velocity_vay, update_velocity_higuera_cary
+using ErrorFunctions: erfc
 using StaticArrays
 using LinearAlgebra
 using LingXiaoBase: AbstractAMReXGrid, AbstractGeoShape, AbstractPlasmaUnits, AbstractTimedObject,

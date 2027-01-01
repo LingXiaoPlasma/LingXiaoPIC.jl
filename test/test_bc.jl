@@ -475,6 +475,18 @@
     end
 
     @testset "Particle Flux Inflow (PBC_INFLOW) & Open Replenishment (PBC_OPEN)" begin
+        # Exact drifting Maxwellian one-sided inward flux checks
+        @test isapprox(drifting_maxwellian_inward_flux(2.5, 0.0, 0.8), 2.5 * 0.8 / sqrt(2.0 * π); rtol = 1.0e-14)
+        @test isapprox(drifting_maxwellian_inward_flux(1.0, 10.0, 0.5), 10.0; rtol = 1.0e-14)
+        for (n_f, u_f, vth_f) in ((1.0, 0.3, 0.7), (2.2, 1.5, 0.4), (0.8, 3.0, 1.2))
+            @test isapprox(
+                drifting_maxwellian_inward_flux(n_f, u_f, vth_f) -
+                    drifting_maxwellian_inward_flux(n_f, -u_f, vth_f),
+                n_f * u_f;
+                rtol = 1.0e-14,
+            )
+        end
+
         # Exact flux sampler mean check for supersonic flow
         rng = MersenneTwister(555)
         u_in = 3.0; vth = 0.5
