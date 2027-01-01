@@ -80,7 +80,7 @@ function ExplicitPICSimulation(
     _is_sheath_body_pbc(part_bc) && _require_spherical_body(
         grid, "BODY_PBC_LOGICAL_SHEATH / BODY_PBC_IONO_SHEATH",
     )
-    bmode_eff = field_bc.body_mode != BODY_NONE ? field_bc.body_mode : grid.config.body_field_bc
+    bmode_eff = _resolve_body_field_bc(grid, field_bc)
     bmode_eff == BODY_IONOSPHERE && _require_spherical_body(grid, "BODY_IONOSPHERE")
     solver_cfg.n_subcycle >= 1 || throw(ArgumentError("ExplicitSolverConfig: n_subcycle must be >= 1"))
     (1 <= solver_cfg.shape_order <= 3) || throw(

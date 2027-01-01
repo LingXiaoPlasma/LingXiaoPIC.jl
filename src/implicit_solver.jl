@@ -381,7 +381,7 @@ function ImplicitPICSimulation(
     _is_sheath_body_pbc(part_bc) && _require_spherical_body(
         grid, "BODY_PBC_LOGICAL_SHEATH / BODY_PBC_IONO_SHEATH",
     )
-    bmode_eff = field_bc.body_mode != BODY_NONE ? field_bc.body_mode : grid.config.body_field_bc
+    bmode_eff = _resolve_body_field_bc(grid, field_bc)
     bmode_eff == BODY_IONOSPHERE && _require_spherical_body(grid, "BODY_IONOSPHERE")
     solver_cfg.shape_order == 1 || throw(
         ArgumentError("ImplicitPICSimulation ECsim mass matrix currently supports shape_order == 1 (CIC); got $(solver_cfg.shape_order)")
